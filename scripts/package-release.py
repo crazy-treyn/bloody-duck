@@ -42,7 +42,7 @@ REQUIRED = {
         "test-consumer.sh test-docs.sh test-engine-tsan.sh test-native.sh test-ownership.sh test.sh verify-release.sh "
         "windows-clang.c with-duckdb.py with-duckdb.sh"
     ),
-    "tests": "arrow_layout.c bulk.c native_stress.c vector_views.c",
+    "tests": "arrow_layout.c bulk.c native_bundle.py native_stress.c vector_views.c",
     "tests/consumer": "main.blood package.blood.in",
 }
 

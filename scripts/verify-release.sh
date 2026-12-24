@@ -40,6 +40,7 @@ cd "$work/${name%.tar.gz}"
 second=$(./scripts/package-release.py "$work/second")
 cmp "$archive" "$second"
 cmp "$archive.sha256" "$second.sha256"
+python3 tests/native_bundle.py
 version=$(blood --version)
 echo "$version"
 if [[ $version != 'blood 0.0.22 '* ]]; then

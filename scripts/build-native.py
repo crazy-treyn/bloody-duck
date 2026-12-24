@@ -26,14 +26,20 @@ def capture(*args, **kwargs):
     return result.stdout
 
 
+def windows_imports(deps):
+    # Collect whole names before checking them. A restricted filename pattern
+    # would silently drop imports such as libstdc++-6.dll from dumpbin output.
+    imports = [line.strip() for line in deps.splitlines() if line.strip().lower().endswith(".dll")]
+    system = {"kernel32.dll", "rstrtmgr.dll", "bcrypt.dll", "advapi32.dll", "ws2_32.dll",
+              "api-ms-win-core-synch-l1-2-0.dll"}
+    if not imports or any(dep.lower() not in system for dep in imports):
+        raise SystemExit(f"Unexpected Windows imports\n{deps}")
+    return imports
+
+
 def inspect(exe):
     if sys.platform == "win32":
-        deps = capture("dumpbin.exe", "/nologo", "/dependents", exe)
-        imports = re.findall(r"(?im)^\s*([\w.\-]+\.dll)\s*$", deps)
-        system = {"kernel32.dll", "rstrtmgr.dll", "bcrypt.dll", "advapi32.dll", "ws2_32.dll"}
-        if not imports or any(dep.lower() not in system and not dep.lower().startswith("api-ms-win-core-")
-                              for dep in imports):
-            raise SystemExit(f"Unexpected Windows imports\n{deps}")
+        imports = windows_imports(capture("dumpbin.exe", "/nologo", "/dependents", exe))
         with exe.open("rb") as image:
             image.seek(60)
             image.seek(struct.unpack("<I", image.read(4))[0])
