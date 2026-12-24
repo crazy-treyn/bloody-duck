@@ -1,3 +1,4 @@
+import { tableFromIPC } from 'apache-arrow'
 import { bindings, checkSize, checkStream, copyInput, frame, schemaSize, text } from './wire.mjs'
 
 // Rejections belong to individual operations. A failed SQL statement must
@@ -19,7 +20,7 @@ export function serial() {
   }
 }
 
-export function connection({ db, id, limit, run, available, control, onClose }) {
+export function connection({ db, id, limit, run, available, control, exclusive, onClose }) {
   const queue = serial()
   let closing
   let active
@@ -116,11 +117,19 @@ export function connection({ db, id, limit, run, available, control, onClose }) 
   // Even materialized calls use the streaming API. Stop asking the worker
   // for batches once the total would exceed maxBytes. The worker may still
   // allocate an individual oversized batch before we can measure it.
-  async function execute(begin, stream) {
+  async function execute(begin, mode) {
     const header = await begin()
     try {
+      if (mode === 'exec') {
+        // DDL and DML can return data even when no output was requested.
+        // Drain it without applying the delivery limit to an executed write.
+        while (await fetchBatch()) {
+          /* discard one batch at a time */
+        }
+        return
+      }
       let size = schemaSize(header, limit)
-      if (stream) return cursor(header, size)
+      if (mode === 'stream') return cursor(header, size)
       const chunks = []
       for (;;) {
         const chunk = await fetchBatch()
@@ -137,17 +146,20 @@ export function connection({ db, id, limit, run, available, control, onClose }) 
 
   function prepared(statement) {
     let ending
-    async function submit(params, stream) {
+    async function submit(params, mode) {
       if (ending) throw Error('DuckDB statement is closed')
       const args = bindings(params)
-      return schedule(() => execute(() => db.sendPrepared(id, statement, args), stream))
+      return schedule(() => execute(() => db.sendPrepared(id, statement, args), mode))
     }
     return {
+      exec(params = []) {
+        return submit(params, 'exec')
+      },
       query(params = []) {
-        return submit(params, false)
+        return submit(params, 'query')
       },
       stream(params = []) {
-        return submit(params, true)
+        return submit(params, 'stream')
       },
       close() {
         if (closing) return closing
@@ -163,28 +175,15 @@ export function connection({ db, id, limit, run, available, control, onClose }) 
   const api = {
     async exec(sql) {
       text(sql, 'SQL')
-      return schedule(async () => {
-        // DDL, DML and transaction commands can return a batch even when the
-        // caller expects no data. Do not fail an executed write merely because
-        // this discarded output exceeds the result delivery limit.
-        await start(sql)
-        try {
-          while (await fetchBatch()) {
-            /* drain one batch at a time */
-          }
-        } catch (error) {
-          await discard().catch(() => {})
-          throw error
-        }
-      })
+      return schedule(() => execute(() => start(sql), 'exec'))
     },
     async query(sql) {
       text(sql, 'SQL')
-      return schedule(() => execute(() => start(sql), false))
+      return schedule(() => execute(() => start(sql), 'query'))
     },
     async stream(sql) {
       text(sql, 'SQL')
-      return schedule(() => execute(() => start(sql), true))
+      return schedule(() => execute(() => start(sql), 'stream'))
     },
     async prepare(sql) {
       text(sql, 'SQL')
@@ -194,9 +193,24 @@ export function connection({ db, id, limit, run, available, control, onClose }) 
       if (!text(name, 'Table name') || typeof create !== 'boolean')
         throw TypeError('Invalid Arrow insert options')
       const data = copyInput(bytes, limit)
-      checkStream(data)
-      return schedule(async () => {
+      const schema = checkStream(data)
+      if (closing || !available()) throw Error('DuckDB connection is closed')
+      // Hold the control queue across both calls so that another connection
+      // cannot replace the table between checking its schema and appending.
+      return exclusive(async () => {
+        if (active) throw Error('Close the active DuckDB stream first')
         if (insertFailed) throw Error('Open a fresh connection after a malformed Arrow stream')
+        if (!create) {
+          // The pinned worker executes INSERT ... SELECT * by position. Refuse
+          // an accidental permutation before it can write valid but wrong data.
+          const table = '"' + name.replaceAll('"', '""') + '"'
+          const result = await db.runQuery(id, 'SELECT * FROM ' + table + ' LIMIT 0')
+          const columns = tableFromIPC(result).schema.fields
+          const fields = schema.header().fields
+          if (columns.length !== fields.length || fields.some((field, i) => field.name !== columns[i].name)) {
+            throw Error('Arrow append requires matching column names in table order')
+          }
+        }
         try {
           await db.insertArrowFromIPCStream(id, data, { name, create })
         } catch (error) {

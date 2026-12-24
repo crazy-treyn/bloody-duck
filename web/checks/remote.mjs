@@ -24,7 +24,7 @@ function verifyReads(responses, url, size, partial) {
   const bytes = gets.reduce((total, response) => total + response.length, 0)
   assert(bytes > 0 && Number.isSafeInteger(bytes))
   if (partial) assert(bytes < size, 'Expected a partial read of the large file')
-  console.log({ url, gets: gets.length, bytes, size })
+  console.log({ url, gets: gets.length, bytes, size, ranges: gets.map((response) => response.contentRange) })
 }
 
 await matrix(

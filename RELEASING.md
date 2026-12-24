@@ -44,7 +44,7 @@ For a downloaded artifact, compare its SHA-256 to the hash printed by the build 
 
 ## Browser package and static site
 
-The [browser workflow](.github/workflows/browser.yml) checks the separate [web workspace](web/README.md). It builds the site, checks the generated Git package, installs into a new application and restores it offline. The tests run the installed application in Chromium, Firefox and WebKit in a network-disabled container. The demo and packaged site must have identical bytes. Push and manual builds keep the ZIP for 14 days. Pull request checks skip artifact upload and live public data.
+The [browser workflow](.github/workflows/browser.yml) checks the separate [web workspace](web/README.md). It builds the site, checks the generated Git package, installs into a new application and restores it offline. The tests run the installed application in Chromium, Firefox and WebKit in a network-disabled container. The demo and packaged site must have identical bytes. Push and manual builds keep the ZIP for 14 days. Manual runs verifying a published site skip artifact upload because they exercise the already distributed files. Pull request checks skip artifact upload and live public data.
 
 For a local release build, use Linux, the official Blood 0.0.22 compiler with its notices, Node.js 22.16+ and Info-ZIP. Start in a clean checkout. These are maintainer commands.
 
@@ -71,7 +71,7 @@ npm run bench
 
 Run `npm run test:remote` or dispatch the browser workflow with `live` enabled to [test real S3 reads](web/README.md#query-a-public-s3-object). This sends requests to two public object URLs. Record HTTP ranges, byte totals and query results. If an object changes, verify the new data independently before updating assertions. Use `node checks/server.mjs --remote` for local interactive testing, or omit `--remote` for a policy that only allows requests to the static origin.
 
-Publish the prepared `build/web/package/` tree on `pkg/wasm32`, preserving the previous package commit and binary attributes. Use the same source, generated tree and `npm run test:install -- <full-package-commit>` for a clean GitHub installation. Rerun the installed browser tests. Keep development on the source branch.
+Publish the prepared `build/web/package/` tree on `pkg/wasm32`, preserving the previous package commit and binary attributes. Use the same source, generated tree and `npm run test:install -- <full-package-commit>` for a clean GitHub installation. Rerun the installed browser tests. Dispatch the browser workflow at the same source revision with `published` and `live` enabled to verify the published package checksums, compare its contents and test the exact distributed binaries. Blood uses the host Clang and `wasm-ld`, so locally compiled application binaries and ZIP checksums can vary across LLVM versions. Keep development on the source branch.
 
 ## Linux source release
 

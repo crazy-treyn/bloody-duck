@@ -8,7 +8,7 @@ const WASM = new URL('duckdb-base.wasm', import.meta.url)
 const WORKER = new URL('duckdb-browser-base.worker.js', import.meta.url)
 const MiB = 1024 * 1024
 
-// Only startup metadata is decoded on the JS side. Application queries
+// Only metadata is decoded on the JS side. Application queries
 // deliver Arrow IPC without materializing rows in JavaScript.
 function scalar(bytes) {
   const table = tableFromIPC(bytes)
@@ -168,19 +168,26 @@ export async function openEngine({
   let closing
   const available = () => !closing && !worker.stopped
 
-  // File operations wait for earlier SQL on every connection. Later SQL
-  // waits for this control queue. An open cursor keeps its input files live.
+  // Snapshot earlier SQL on every connection before queuing a multi-step
+  // operation. Later SQL sees the new control.idle promise and waits for it.
+  function exclusive(work) {
+    const earlier = Promise.all(Array.from(connections, (conn) => conn.idle))
+    return control.add(async () => {
+      await earlier
+      return run(work)
+    })
+  }
+
+  // An open cursor keeps its input files live.
   async function fileOperation(name, work) {
     if (!available()) throw Error('DuckDB is closed')
     if (!files) throw Error('Enable files to use in-memory file buffers')
     const path = filePath(name)
-    const earlier = Promise.all(Array.from(connections, (conn) => conn.idle))
-    return control.add(async () => {
-      await earlier
+    return exclusive(() => {
       for (const conn of connections) {
         if (conn.busy) throw Error('Close active DuckDB streams before accessing files')
       }
-      return run(() => work(path))
+      return work(path)
     })
   }
 
@@ -198,6 +205,7 @@ export async function openEngine({
           run,
           available,
           control,
+          exclusive,
           onClose: () => connections.delete(conn),
         })
         connections.add(conn)

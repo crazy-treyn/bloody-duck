@@ -58,14 +58,16 @@ export function bind(engine, channel, onEvent) {
     if (fatal) return
     try {
       channel.send(request.id, response)
-      count--
-      bytes -= request.size
-      if (request.op !== 'cancel') busy = false
+      // Keep the completion pending until its callback succeeds. A reentrant
+      // drain must not resolve the cycle before a callback error reaches stop.
       const returned = onEvent?.(request.id, response?.status ?? 0)
       if (typeof returned?.then === 'function') {
         Promise.resolve(returned).catch(() => {})
         throw TypeError('onEvent must be synchronous')
       }
+      count--
+      bytes -= request.size
+      if (request.op !== 'cancel') busy = false
       pump()
     } catch (error) {
       stop(error)

@@ -22,7 +22,7 @@ There is no installer, separate DuckDB download, CDN or build step for the demo.
 
 ## Build your app
 
-In the new `sales_web` library, replace `lib.blood` with [the starter](example/app.blood), also available as `starter/app.blood` under `cache_path`. Inside `Package { … }` in `package.blood`, keep the Git dependency added above and declare these exports.
+Use a Blood toolchain with Clang's WebAssembly target and `wasm-ld` available. In the new `sales_web` library, replace `lib.blood` with [the starter](example/app.blood), also available as `starter/app.blood` under `cache_path`. Inside `Package { … }` in `package.blood`, keep the Git dependency added above and declare these exports.
 
 ```text
 ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }
@@ -112,7 +112,7 @@ Read the [client methods](duckdb.web/src/client.blood), [events and errors](duck
 | --- | --- |
 | `connect()` | `.Connected(conn)` |
 | `query(conn, sql)`, `execute(stmt, params)` | `.Result` with a complete Arrow IPC stream |
-| `exec(conn, sql)`, `begin(conn)`, `commit(conn)`, `rollback(conn)` | `.Done`. Use `exec` for commands where returned records can be discarded |
+| `exec(conn, sql)`, `exec_prepared(stmt, params)`, `begin(conn)`, `commit(conn)`, `rollback(conn)` | `.Done`. Use these when returned records can be discarded |
 | `prepare(conn, sql)` | `.Prepared(stmt)` |
 | `stream(conn, sql)`, `stream_prepared(stmt, params)` | `.Opened(cursor)` with the schema |
 | `next(cursor)` | `.Batch` with one independently readable IPC stream or `.End` |
@@ -123,7 +123,11 @@ Read the [client methods](duckdb.web/src/client.blood), [events and errors](duck
 
 **Parameters.** Bind values through `?` placeholders with `.Null`, `.Bool`, `.Int`, `.Double` or `.Text`. The worker binds JSON numbers as DOUBLE. It can round certain decimal tokens, so the bridge rejects ambiguous values, nonfinite numbers, negative zero and integers outside ±9,007,199,254,740,991. For exact parameters use `.Text("9223372036854775807")` with `?::BIGINT` or an appropriate explicit `DECIMAL` or `DOUBLE` cast. The [browser tests](checks/through-blood.mjs) cover both rejection and the text fallback.
 
-**Results.** Each completion buffer is borrowed for the duration of `duckdb_receive`. Decode it there or copy it into Blood-owned memory. `duckdb.web.scalar_i64(data)` reads one non-null BIGINT. `scalar_bigint(data)` supports signed and unsigned integers through 128 bits, including `sum(BIGINT)`. `duckdb.web.reader(data)` returns an Arrow stream reader. Use `next_layout(data)` and `primitive_view` for borrowed flat columns or `next_batch(data)` for owned batches. Add `blood pkg add arrow` to your app if you name the `arrow` namespace directly. Results cross into Blood memory as binary IPC, with no per-row JavaScript conversion. Upload one complete modern IPC stream, including its end marker. Reconnect after a malformed upload.
+**Results.** Each completion buffer is borrowed for the duration of `duckdb_receive`. Decode it there or copy it into Blood-owned memory. `duckdb.web.scalar_i64(data)` reads one non-null BIGINT. `scalar_bigint(data)` supports signed and unsigned integers through 128 bits, including `sum(BIGINT)`. `duckdb.web.reader(data)` returns an Arrow stream reader. Use `next_layout(data)` and `primitive_view` for borrowed flat columns or `next_batch(data)` for owned batches, including lists, structs and dictionaries. Blood 0.0.22's Arrow reader cannot decode MAP, UNION or INTERVAL fields. Use `map_entries`, select specific fields, cast to VARCHAR or retain the raw IPC. Add `blood pkg add arrow` to your app if you name the `arrow` namespace directly. Results cross into Blood memory as binary IPC, with no per-row JavaScript conversion.
+
+**Arrow uploads.** Supply one complete modern IPC stream, including its end marker. Reconnect after a malformed upload. The worker appends by position and can cast values. To prevent accidental column swaps, a direct append checks that field names match the destination exactly, in order. Do not change the table schema concurrently. For other column orders, create a staging table with `insert_arrow` and execute `INSERT INTO sales BY NAME SELECT * FROM staging`, then drop the staging table.
+
+**Writes.** Prefer `exec` or `exec_prepared` when you can discard results. A failure to deliver a large `RETURNING` result from `query`, `execute` or `next` can occur after a write has committed. Never assume rollback or retry blindly. When you need to verify results before committing, start an explicit transaction and roll it back on failure.
 
 **Streaming and limits.** Request each batch explicitly and finish or close the stream before other work on its connection. An end or a failed read releases the stream. The host allows up to 1,024 open resources, 256 outstanding commands and 32 MiB of queued frames. Request headers can use 1 MiB. Each materialized reply, individual stream batch including its schema, file or upload can use 16 MiB. Lower the data limit through `maxBytes`. The limit controls delivery. The worker can allocate larger internal data structures or a large batch before the size is known. Prefer a SQL aggregate when you only need a total.
 

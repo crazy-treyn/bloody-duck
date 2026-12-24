@@ -146,6 +146,35 @@ export async function testEngine(openEngine) {
     await inserting
     same(await b.query('SELECT * FROM snapshot'), expected, 'input snapshot')
 
+    await b.exec('CREATE TABLE "a""b" (k BIGINT, amount BIGINT)')
+    const swapped = await a.query('SELECT 750::BIGINT AS amount, 1::BIGINT AS k')
+    await rejects(b.insertArrow('a"b', swapped, false), /matching column names/)
+    await rejects(b.insertArrow('a"b', expected, false), /matching column names/)
+    await b.insertArrow('a"b', await a.query('SELECT 1::BIGINT AS k, 750::BIGINT AS amount'), false)
+    await b.insertArrow('staging', swapped)
+    await b.exec('INSERT INTO "a""b" BY NAME SELECT * FROM staging')
+    same(
+      await b.query('SELECT sum(k)::BIGINT AS k, sum(amount)::BIGINT AS total FROM "a""b"'),
+      await a.query('SELECT 2::BIGINT AS k, 1500::BIGINT AS total'),
+      'reject reordered columns, then append by name'
+    )
+    // The table replacement must execute entirely before or after the
+    // two-step name check and insert, including on separate connections.
+    await a.exec('CREATE TABLE changes(amount BIGINT, k BIGINT)')
+    const replacing = 'CREATE OR REPLACE TABLE changes(k BIGINT, amount BIGINT)'
+    await Promise.all([a.insertArrow('changes', swapped, false), b.exec(replacing)])
+    same(
+      await a.query('SELECT count(*) AS n FROM changes'),
+      await b.query('SELECT 0::BIGINT AS n'),
+      'schema replacement waits for append'
+    )
+    const restore = b.exec('CREATE OR REPLACE TABLE changes(amount BIGINT, k BIGINT)')
+    await Promise.all([restore, a.insertArrow('changes', swapped, false)])
+    same(await b.query('SELECT * FROM changes'), swapped, 'append observes preceding schema change')
+    const active = await a.stream('SELECT * FROM changes')
+    await rejects(a.insertArrow('changes', swapped, false), /stream/)
+    await active.close()
+
     await a.query('BEGIN')
     await a.query('CREATE TABLE rolled_back (i INTEGER)')
     const early = await a.stream('SELECT i FROM range(10000000) t(i)')
@@ -192,6 +221,15 @@ export async function testEngine(openEngine) {
     await c.exec('DELETE FROM tally')
     await c.exec('ROLLBACK')
     await c.exec("SELECT IF(count(*) = 10000 AND sum(n) = 49995000, 1, error('Lost rows')) FROM tally")
+    const insert = await c.prepare('INSERT INTO tally SELECT ?::BIGINT FROM range(300) RETURNING n')
+    await insert.exec([5])
+    await insert.exec([6])
+    await c.exec(
+      "SELECT IF(count(*) = 10600 AND sum(n) = 49998300, 1, error('Lost prepared rows')) FROM tally"
+    )
+    await rejects(insert.exec(['invalid']), /convert|conversion/i)
+    await insert.close()
+    await rejects(insert.exec([5]), /closed/)
     await rejects(
       c.exec("SELECT IF(i>8000, error('late failure'), i) FROM range(10000) t(i)"),
       /late failure/

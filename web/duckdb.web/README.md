@@ -12,7 +12,7 @@ blood pkg info duckdb.web --json
 
 Open the reported `cache_path`. The **browser/** folder in the distribution is a complete static site with both a working demo and a small `sales.html` example. Copy it to your static host. Serve `.wasm` as `application/wasm`, using HTTPS or localhost. The demo reads a public Parquet object only when you run **Amazon S3**. No installer, package manager for JavaScript, CDN, AWS key or database server is required.
 
-To replace the sample with your own app, copy `starter/app.blood` from the installed package into a new Blood library named `sales_web`. Replace its initial library source. Keep the dependency that `blood pkg add` wrote and include `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` in your **app** manifest for its exports. Build into the copy of the site you control.
+To replace the sample with your own app, start with `blood new --lib sales_web` and `cd sales_web`, then add the package as above. Replace `lib.blood` with `starter/app.blood` from the installed package. Keep the dependency that `blood pkg add` wrote and include `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` in your **app** manifest for its exports. Use Blood with Clang's WebAssembly target and `wasm-ld` available. Build into your own copy of the site.
 
 ```sh
 blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm

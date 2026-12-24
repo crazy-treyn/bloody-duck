@@ -164,6 +164,19 @@ test(
   }
 )
 
+test('draining in a callback cannot hide an error on the last response', async () => {
+  for (const shouldThrow of [true, false]) {
+    const h = harness(() => {
+      const pending = h.host.drain()
+      if (shouldThrow) throw Error('Rejected last response')
+      return pending
+    })
+    h.issue(1)
+    await assert.rejects(h.host.drain(), shouldThrow ? /last response/ : /synchronous/)
+    assert.equal(h.stopped(), 1)
+  }
+})
+
 test('unexpected command replay stops the host', async () => {
   const h = harness()
   h.issue(5)

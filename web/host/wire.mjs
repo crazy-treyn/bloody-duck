@@ -79,13 +79,15 @@ export function copyInput(bytes, limit) {
 export function checkStream(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let pos = 0
+  let schema
   while (pos + 8 <= bytes.length && view.getInt32(pos, true) === -1) {
     const length = view.getInt32(pos + 4, true)
     const start = pos + 8
-    if (length === 0 && pos > 0 && start === bytes.length) return
+    if (length === 0 && pos > 0 && start === bytes.length) return schema
     if (length < 8 || length % 8 || start + length > bytes.length) break
     const message = Message.decode(bytes.subarray(start, start + length))
     if (pos === 0 ? !message.isSchema() : !(message.isRecordBatch() || message.isDictionaryBatch())) break
+    if (pos === 0) schema = message
     const body = message.bodyLength
     if (!Number.isSafeInteger(body) || body < 0 || body % 8 || body > bytes.length - start - length) break
     pos = start + length + body

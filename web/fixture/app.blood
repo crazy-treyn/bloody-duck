@@ -47,6 +47,7 @@ priv fn request(mut s: State, action: str, text: str) -> duckdb.web.Request fail
         "commit" => s.client.commit(conn)?
         "rollback" => s.client.rollback(conn)?
         "prepare" => s.client.prepare(conn, text)?
+        "exec_prepared" => s.client.exec_prepared(s.stmt ?? fail .InvalidResponse, [.Int(37)])?
         "execute" => s.client.execute(s.stmt ?? fail .InvalidResponse, [
             .Int(250), .Text("Café 🦆 東京"), .Double(1.25), .Bool(true), .Null
         ])?

@@ -57,8 +57,15 @@ pub fn Client.prepare(mut c: Client, conn: Connection, sql: str) -> Request fail
     command(mut c, "prepare", conn.raw, .Prepared, sql)?
 }
 
+/// Read the result of a prepared statement. A delivery error does not imply
+/// that a write was rolled back. Use exec_prepared when no data is needed.
 pub fn Client.execute(mut c: Client, stmt: Statement, params: [Param]) -> Request fails { Error } {
     submit(mut c, "execute", stmt.raw, .Result, "", params, "", false, [])?
+}
+
+/// Execute a prepared command and discard any result batches.
+pub fn Client.exec_prepared(mut c: Client, stmt: Statement, params: [Param]) -> Request fails { Error } {
+    submit(mut c, "exec_prepared", stmt.raw, .Done, "", params, "", false, [])?
 }
 
 /// The Opened event supplies the stream handle and its Arrow schema.
@@ -94,6 +101,9 @@ pub fn Client.close_stream(mut c: Client, stream: Stream) -> Request fails { Err
 }
 
 /// Queue a complete Arrow IPC stream, including the end-of-stream marker.
+/// A direct append requires matching field names in destination order.
+/// DuckDB applies SQL insertion casts. For arbitrary order stage a new table
+/// and INSERT INTO the destination BY NAME.
 pub fn Client.insert_arrow(mut c: Client, conn: Connection, name: str, ipc: [u8], create: bool)
     -> Request fails { Error } {
     let _ = check_stream(ipc)?

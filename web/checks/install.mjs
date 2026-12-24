@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -15,7 +15,14 @@ const sha = async (file) =>
   createHash('sha256')
     .update(await readFile(file))
     .digest('hex')
-const work = await mkdtemp(join(tmpdir(), 'blood-web-'))
+// Blood's local Git fixtures require an unescaped file URL outside the project.
+const checkout = fileURLToPath(new URL('../../', import.meta.url))
+let base = await realpath(tmpdir())
+if (!/^\/[a-zA-Z0-9._/-]+$/.test(base) || (base + '/').startsWith(checkout)) {
+  if (process.platform === 'win32') throw Error('Run the browser release checks on Linux')
+  base = '/tmp'
+}
+const work = await mkdtemp(join(base, 'blood-web-'))
 const env = {
   ...process.env,
   GIT_TERMINAL_PROMPT: '0',

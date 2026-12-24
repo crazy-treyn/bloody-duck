@@ -49,6 +49,8 @@ export function resources(db) {
       }
       case 'execute':
         return { data: await stmt().query(params) }
+      case 'exec_prepared':
+        return stmt().exec(params)
       case 'stream':
       case 'stream_prepared': {
         const resource = reserve()

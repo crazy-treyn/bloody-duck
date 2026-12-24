@@ -118,6 +118,12 @@ test "bind finite scalar parameters, preserve JSON escapes and reject lossy inpu
     assert std.text.contains(json, "[null,true,-9007199254740991,0.25,\"é\\\"\\n\\\\\"]")
     let wire = fixture([.Some(700)])?
     assert c.complete(exec.id(), 0, 0, wire.view_of())?.outcome is .Result
+    let discard = c.exec_prepared(stmt, [.Int(12)])?
+    let header = take(mut c, "exec_prepared")?
+    assert std.text.contains(header, "\"target\":91")
+    assert std.text.contains(header, "\"params\":[12]")
+    assert (try c.complete(discard.id(), 0, 0, wire.view_of())) is .Err(.InvalidResponse)
+    assert c.complete(discard.id(), 0, 0, [])?.outcome is .Done
     let stream = c.stream_prepared(stmt, [])?
     let _ = take(mut c, "stream_prepared")?
     assert c.complete(stream.id(), 0, 45, wire.view_of())?.outcome is .Opened(_)
