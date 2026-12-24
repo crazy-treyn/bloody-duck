@@ -1,4 +1,5 @@
 """Maintainer tests for installing a prepared package with stock Blood."""
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,11 @@ def invoke(env, cwd, *command, fails=False):
     return result.stdout + result.stderr if fails else result.stdout
 
 
+def fixture_git(env, cwd, *args):
+    return invoke(env, cwd, "git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=fixture",
+                  "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", *args).strip()
+
+
 class Installation(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -43,22 +49,19 @@ class Installation(unittest.TestCase):
             cls.env.pop(name, None)
         for name in ("BLOOD_DB", "BLOOD_DAEMON", "BLOOD_TEST_VM", "BLOOD_CC", "BLOOD_DIRECT_LD",
                      "BLOOD_WIN_DIRECT_LLD", "LIBRARY_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
-                     "DUCKDB_LINK", "DUCKDB_SHARED_LIBRARY", "LDFLAGS"):
+                     "DUCKDB_LINK", "DUCKDB_SHARED_LIBRARY", "LDFLAGS", "BLOOD_NO_VERDICT_CACHE"):
             cls.env.pop(name, None)
-        cls.env.update(BLOOD_PKG_ALLOW_LOCAL="1", GIT_TERMINAL_PROMPT="0", BLOOD_NO_VERDICT_CACHE="1",
+        cls.env.update(BLOOD_PKG_ALLOW_LOCAL="1", GIT_TERMINAL_PROMPT="0",
                        BLOOD_PKG_CACHE=str(cls.work / "cache"), BLOOD_OBJ_CACHE=str(cls.work / "objects"))
 
         repo = cls.work / "fixture"
         shutil.copytree(os.environ["DUCKDB_BLOOD_PACKAGE"], repo, ignore=shutil.ignore_patterns(".git", ".blood"))
         cls.url = repo.as_uri()
 
-        def git(*args):
-            return invoke(cls.env, repo, "git", "-c", "core.hooksPath=/dev/null", *args).strip()
-
+        git = partial(fixture_git, cls.env, repo)
         git("init", "-q", "--template=", "--object-format=sha1", "--initial-branch=" + BRANCH)
         git("add", "-f", "--", ".")
-        git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
-            "-c", "commit.gpgsign=false", "commit", "-qm", "Installation fixture")
+        git("commit", "-qm", "Installation fixture")
         cls.rev = git("rev-parse", "HEAD")
 
         # Restrict the Linux consumer to the ordinary compiler and Git tools.
@@ -143,6 +146,29 @@ class Installation(unittest.TestCase):
         shutil.copyfile(ROOT / "tests/consumer/main.blood", self.app / "main.blood")
         self.blood("run", "--release")
         self.assertTrue((self.app / "sales.parquet").read_bytes().startswith(b"PAR1"))
+
+    def test_add_adapter_after_branch_advances(self):
+        # Move only this test's branch. An unchanged tree isolates the revision
+        # check from version or API changes and reuses the large native blobs.
+        repo = self.base / "revisions.git"
+        fixture_git(self.env, self.base, "clone", "--bare", "--template=", "--local", self.work / "fixture", repo)
+        self.url = repo.as_uri()
+        self.add("duckdb", "--allow-ffi")
+        self.add("duckdb.arrow", "--allow-ffi")
+        git = partial(fixture_git, self.env, repo)
+        new = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Next package revision")
+        self.assertNotEqual(new, self.rev)
+        git("update-ref", "refs/heads/" + BRANCH, new, self.rev)
+        self.info("duckdb")
+        self.info("duckdb.arrow")
+
+        self.blood("pkg", "update")
+        self.rev = new
+        self.blood("pkg", "add", "sql", "--caps", "Clock")
+        self.add("duckdb.sql", "--allow-ffi", "--caps", "Clock")
+        self.info("duckdb")
+        self.info("duckdb.arrow")
+        self.assertEqual(self.info("duckdb.sql")["caps"], ["Clock"])
 
     def test_ffi_requires_explicit_permission(self):
         manifest = self.app / "package.blood"

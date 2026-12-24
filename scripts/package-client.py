@@ -25,7 +25,7 @@ LIBS = ["duckdb_static", "core_functions_extension", "parquet_extension", "json_
 def native_inputs(target, work):
     """Rebuild the Linux inputs for local release checks, or use pinned CI inputs."""
     if os.environ.get("DUCKDB_BLOOD_LIBRARIES"):
-        return Path(os.environ["DUCKDB_BLOOD_LIBRARIES"]).resolve(strict=True)
+        return Path(os.environ["DUCKDB_BLOOD_LIBRARIES"])
     if target != HOST or target == "windows-x64":
         raise SystemExit("Supply the prepared native directory with --libraries")
     helpers = ROOT / "scripts"
@@ -76,6 +76,22 @@ def assemble(folder, target, libraries, revision):
     # tools and client setup scripts, including any untracked package files.
     release = runpy.run_path(str(ROOT / "scripts/package-release.py"))
     source = release["sources"]()
+    if revision != "master":
+        # Match the actual bytes, including tracked files with local edits.
+        # Do not use checkout filters to establish release provenance.
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        if revision != head:
+            raise SystemExit("The requested source revision must be the checked-out commit")
+        tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", head], cwd=ROOT)
+        tracked = {}
+        for line in tree.split(b"\0"):
+            if line:
+                meta, name = line.split(b"\t", 1)
+                tracked[Path(os.fsdecode(name))] = meta.split()[2].decode()
+        for path, data in source.items():
+            oid = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+            if tracked.get(path) != oid:
+                raise SystemExit(f"Release input differs from the source commit: {path}")
     folder.mkdir()
     for src, dst in PACKAGES.items():
         for path, data in source.items():
@@ -114,6 +130,10 @@ DuckDB install is needed. For the optional adapters, add the driver first.
 blood pkg add sql --caps Clock
 {command} --path duckdb.sql --allow-ffi --caps Clock
 ```
+
+Keep all DuckDB packages at one revision. If the branch has advanced, review
+the changes from `blood pkg update` before adding an adapter, or pin all three
+to the driver's existing commit. See the [upgrade guide](https://github.com/crazy-treyn/duckdb-blood/tree/{revision}#optional-adapters).
 
 [Source and guide](https://github.com/crazy-treyn/duckdb-blood/tree/{revision}) ·
 [Sales example](examples/sales/main.blood) · [Agent skill](duckdb/skills/duckdb-blood/SKILL.md) ·

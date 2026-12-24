@@ -14,13 +14,17 @@ Run [package-client.py](scripts/package-client.py) with the checked libraries fo
 python3 scripts/package-client.py --test --source "$(git rev-parse HEAD)" -o build/packages/linux-x64
 ```
 
-Choose `--target` when assembling a tree for a different host. Supply an existing directory with `--libraries PATH` or set `DUCKDB_BLOOD_LIBRARIES` to use prebuilt archives. Only the exact filenames and SHA-256 digests in [client-libraries.json](scripts/client-libraries.json) are accepted. The builder checks the Git file and Blood package size limits. The native test mode is for the matching host. It runs the distribution workspace and [fresh Git installs](tests/installation.py) before copying any files into the output tree.
+Use a clean checkout at the full commit named by `--source`. The builder checks every source byte against that commit. Choose `--target` when assembling a tree for a different host. Supply an existing directory with `--libraries PATH` or set `DUCKDB_BLOOD_LIBRARIES` to use prebuilt archives. Only the exact filenames and SHA-256 digests in [client-libraries.json](scripts/client-libraries.json) are accepted. The builder checks the Git file and Blood package size limits. The native test mode is for the matching host. It runs the distribution workspace and [fresh Git installs](tests/installation.py) before copying any files into the output tree.
+
+The workflow checks out [the pinned native inputs](https://github.com/crazy-treyn/duckdb-blood/tree/0c1d2306d61a80d1d39a3913bd5be3dc44f6bf81) with sparse checkout. To reuse them locally, fetch that commit, extract the target subdirectory with `git archive` into a separate directory, and pass that target directory to `--libraries`.
 
 - **Linux x64** uses the pinned static archives. [compact-linux.sh](scripts/compact-linux.sh) uses LLVM tools to shorten redundant ELF section names, strip unused local symbols and remove stale address-significance metadata. Different LLVM versions can produce different archive indexes. Use the published inputs or repeat the binary verification before updating pins.
 - **macOS arm64** uses the four original static archives from DuckDB.
 - **Windows x64** needs a separate build when updating DuckDB. Run the manual native workflow with `windows-engine`. [build-windows-engine.ps1](scripts/build-windows-engine.ps1) verifies the upstream source tarball and builds the core, core functions, Parquet and JSON with the same DLL C runtime as Blood. Verify the workflow artifact digest, extract the four libraries into an empty directory, then run `python3 scripts/repack_windows.py INPUT NEW_OUTPUT`. It verifies that the x64 COFF objects and the symbols in each output archive still match the input.
 
-For an engine update, verify the DuckDB license and third-party notices against the pinned upstream source. Keep the native checksums, vendored headers and library version checks in sync. Publish only the prepared trees, preserving the layout and binary attributes, and verify each branch from a fresh application. Check that both optional adapters and the driver resolve to the same revision.
+The Windows 2.0.1 [engine build](https://github.com/crazy-treyn/duckdb-blood/actions/runs/51656223242) produced SHA-256 `1b757daafa0a6919536c63d0bb1df7c58577228b6810bc0181b1f54de2c9ccbb` before repacking.
+
+For an engine update, verify the DuckDB license and third-party notices against the pinned upstream source. Keep the native checksums, vendored headers and library version checks in sync. Publish only the prepared trees, preserving the layout, previous package commits and binary attributes, and verify each branch from a fresh application. Check that both optional adapters and the driver resolve to the same revision.
 
 ## Native binary bundles
 

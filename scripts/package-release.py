@@ -92,6 +92,9 @@ def sources():
     vendor = files[Path("pkg/duckdb/src/duckdb/LICENSE")]
     if sha256(vendor).hexdigest() != "075c33400ffcb0c586dd106a029d3e733e9da3693f8fcb9cebfc651c8a2f14e3":
         raise SystemExit("Expected the original DuckDB v2.0.1 license")
+    notices = files[Path("pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt")]
+    if sha256(notices).hexdigest() != "1dc8e1064d36247dcd04b5e40fcae95b12f3fb857da7a7034702499115cd6777":
+        raise SystemExit("Expected the verified DuckDB v2.0.1 third-party notices")
     return files
 
 

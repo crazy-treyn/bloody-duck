@@ -57,10 +57,19 @@ jobs:
             '["ubuntu-24.04","macos-15","windows-2025"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    env:
+      PACKAGE_TARGET: ${{ matrix.runner == 'ubuntu-24.04' && 'linux-x64' || matrix.runner == 'macos-15' && 'macos-arm64' || 'windows-x64' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Fetch only the target's pinned package archives
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: 0c1d2306d61a80d1d39a3913bd5be3dc44f6bf81 # native/2.0.1
+          path: build/engine
+          sparse-checkout: ${{ env.PACKAGE_TARGET }}
       - name: Install pinned Blood on Linux or macOS
         if: runner.os != 'Windows'
         shell: bash
@@ -90,12 +99,14 @@ jobs:
           clang --version
       - name: Test static and shared clients, native bridge and installation
         if: runner.os == 'Linux'
+        env:
+          DUCKDB_BLOOD_LIBRARIES: ${{ github.workspace }}/build/engine/${{ env.PACKAGE_TARGET }}
         run: ./scripts/ci-linux.sh
       - name: Build and test on Apple Silicon
         if: runner.os == 'macOS'
         run: |
           python3 scripts/build-native.py
-          python3 scripts/package-client.py --test
+          python3 scripts/package-client.py --test --libraries "build/engine/$PACKAGE_TARGET"
       - name: Install pinned Blood and build with the x64 Windows SDK
         if: runner.os == 'Windows'
         shell: pwsh
@@ -128,7 +139,7 @@ jobs:
           python scripts/build-native.py
           if ($LASTEXITCODE -ne 0) { throw 'Build or validation failed' }
           & ./tests/windows-install.ps1
-          python scripts/package-client.py --test
+          python scripts/package-client.py --test --libraries "build/engine/$env:PACKAGE_TARGET"
           if ($LASTEXITCODE -ne 0) { throw 'External installation failed' }
       - name: Keep the tested binary bundle
         if: github.event_name == 'workflow_dispatch'

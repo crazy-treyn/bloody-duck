@@ -14,13 +14,14 @@ Use this skill for the experimental Blood client. This snapshot targets Blood 0.
 
 | Build target | Command |
 | --- | --- |
-| Linux x86-64 glibc | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb --allow-ffi` |
+| Linux x86-64 glibc, AVX2 | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb --allow-ffi` |
 | macOS 15+ Apple Silicon | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/macos-arm64 --path duckdb --allow-ffi` |
-| Windows x64 | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path duckdb --allow-ffi` |
+| Windows x64, AVX2 | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path duckdb --allow-ffi` |
 
 - Blood exposes the `duckdb` namespace directly. Commit `package.blood` and `package.lock`. On a fresh checkout run `blood pkg fetch`. A lockfile selects a platform. Keep the same platform and revision for every adapter. Confirm the requested target before changing an existing pin.
 - For Arrow, repeat the matching command with `--path duckdb.arrow` in place of `--path duckdb`. For SQL, add `blood pkg add sql --caps Clock`, then repeat the driver command with `--path duckdb.sql` and append `--caps Clock`. Keep `--allow-ffi` on DuckDB packages. Leave unrelated grants alone.
-- Run ordinary `blood test`, `blood run` and `blood build --release` from the app. When modifying the driver's source checkout on `master`, use its [contributor instructions](https://github.com/crazy-treyn/duckdb-blood#build-from-source).
+- When the branch advances, use the driver's `source.commit` from `blood pkg info duckdb --json`. To stay on that commit, change the DuckDB dependencies from `branch` to the same `rev`, run `blood pkg lock`, and add adapters with `--rev <SHA>`. For an intentional upgrade, `blood pkg update` updates all branch dependencies together. Review the whole lockfile.
+- Run ordinary `blood test`, `blood run` and `blood build --release` from the app. Large native archives can disable Blood’s test verdict cache. The tests still run. When modifying the driver's source checkout on `master`, use its [contributor instructions](https://github.com/crazy-treyn/duckdb-blood#build-from-source).
 
 ## Pick the smallest API that fits
 

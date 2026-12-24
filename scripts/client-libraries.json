@@ -11,5 +11,12 @@
     "libjson_extension.a": "012af7566f8768a7653eb1271fb3b0bbbec43b5d8817f2d711ed6788b32e6d36",
     "libparquet_extension.a": "865d22fd26f135cd18d2c80796a58b41d64d1d268bd5010f632976eb708ddfbe"
   },
-  "windows-x64": {}
+  "windows-x64": {
+    "core_functions_extension.lib": "3af571f3a0b9e9b567b56a693d6b2e879313bb652e55efcaa951f37e65e610b3",
+    "duckdb_static_0.lib": "eb7367cbf9e9d267726237cf827617db8ddb0dd253c3a6ed1a2c35fff72bf7b3",
+    "duckdb_static_1.lib": "7c02ac99a5f360c8c4b1688a3f9d37fe740e7616f5c37566f075298650a904e6",
+    "duckdb_static_2.lib": "8b03733215e00beeb2a43f7aa8ee0232cdd7d68b8bcd0dc96e2c59032ef1b65b",
+    "json_extension.lib": "836fa4fd1afd8f38afddc0bfaf2a721fa512bdbd8282db6553396087ae295c82",
+    "parquet_extension.lib": "09c3693e8c57fb74b2e524cf0f380a8361e5b90f70dae41749f395e059d8cd7b"
+  }
 }

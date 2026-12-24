@@ -58,7 +58,7 @@ test "total sales" {
 }
 ```
 
-Use `blood run` and `blood build --release` as usual. They run or build your application's `main`. The test above leaves a new project's greeting unchanged. See the [sales program](examples/sales/main.blood) for a complete executable.
+Use `blood run` and `blood build --release` as usual. They run or build your application's `main`. The test above leaves a new project's greeting unchanged. See the [sales program](examples/sales/main.blood) for a complete executable. Blood 0.0.22 may report that its test verdict cache is disabled because a native archive exceeds 16 MiB. This means the tests run again. No environment changes are needed.
 
 ### Optional adapters
 
@@ -76,6 +76,8 @@ For [typed SQL](pkg/sql-duckdb/README.md), grant `Clock` to Blood SQL and its ad
 blood pkg add sql --caps Clock
 blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb.sql --allow-ffi --caps Clock
 ```
+
+**Adding an adapter later** requires the same Git commit as the driver. If the branch has advanced, `blood pkg update` refreshes all branch dependencies together. Review the resulting lockfile before adding the adapter. To keep the installed version, get `source.commit` from `blood pkg info duckdb --json`. Use that same full SHA in `rev: "…"` in place of each DuckDB `branch` in `package.blood`, run `blood pkg lock`, and replace `--branch pkg/linux-x64` with `--rev <SHA>` in the commands above.
 
 The [external application](tests/consumer/main.blood) uses all three packages with a Parquet round trip. See the [native guide](research/developer-experience.md) for configuration, exact types, ownership, transactions and bulk inserts.
 
@@ -131,7 +133,7 @@ The wrappers download the [official DuckDB archives](https://github.com/duckdb/d
 
 ## Deployment and iteration
 
-**The package embeds DuckDB in the executable.** Ship your app without a DuckDB DLL, shared library, server or package cache. Ordinary Blood builds still use the platform's system runtimes, including libstdc++ on Linux and the Microsoft Visual C++ runtime on Windows. The [source checkout](#build-from-source) also supports a fully static glibc build on Linux and a static Microsoft runtime build on Windows. Include the [license notices](pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt) when distributing your application.
+**The package embeds DuckDB in the executable.** Ship your app without a DuckDB DLL, shared library, server or package cache. Ordinary Blood builds still use the platform's system runtimes, including libstdc++ on Linux and the Microsoft Visual C++ runtime on Windows. The [source checkout](#build-from-source) also supports a fully static glibc build on Linux and a static Microsoft runtime build on Windows. Include the [client license](LICENSE), [DuckDB license](pkg/duckdb/src/duckdb/LICENSE) and [third-party notices](pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt) when distributing your application.
 
 Call `duckdb.enable_json()?` or `duckdb.enable_parquet()?` before opening the first database to use those extensions. Core functions, including `sum`, are always registered. By default the client disables automatic extension installation. DuckDB can still access files, even for an in-memory database. Keep SQL trusted, use bound parameters and consider `external_access: false`.
 
