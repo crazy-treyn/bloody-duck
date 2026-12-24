@@ -47,7 +47,10 @@ jobs:
           "$dest/blood" --version
           echo "$dest" >> "$GITHUB_PATH"
           clang --version
-          wasm-ld --version
+          # Blood can resolve a versioned Wasm linker without a plain wasm-ld.
+          for linker in wasm-ld-{23..16} wasm-ld; do
+            if command -v "$linker"; then "$linker" --version; break; fi
+          done
       - name: Build and verify the package and a fresh Wasm application
         working-directory: web
         run: |
