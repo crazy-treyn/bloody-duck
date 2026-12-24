@@ -5,6 +5,9 @@ if (( $# == 0 )); then
     echo "Usage: $0 COMMAND [ARGS...]" >&2
     exit 2
 fi
+if [[ $(uname -s) == Darwin ]]; then
+    exec python3 "$(dirname "$0")/with-duckdb.py" "$@"
+fi
 if [[ $(uname -sm) != 'Linux x86_64' ]] || ! getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
     echo 'The pinned DuckDB build requires Linux x86-64 with glibc.' >&2
     exit 1

@@ -3,11 +3,20 @@
 #include "duckdb/duckdb_v2.h"
 #include "duckdb/duckdb_static_extension.h"
 
-extern int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor *);
 #include <stdio.h>
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+extern int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor *);
 
 _Static_assert(DUCKDB_V2_STATEMENT_TYPE_TRANSACTION == 9 && DUCKDB_V2_STATEMENT_TYPE_EXPLAIN == 14 &&
                DUCKDB_V2_STATEMENT_TYPE_PRAGMA == 17, "Update statement_kind");
@@ -23,12 +32,20 @@ typedef struct {
     size_t owners;
 } environment;
 
-static pthread_mutex_t root_lock = PTHREAD_MUTEX_INITIALIZER;
 static environment root;
+#ifdef _WIN32
+static SRWLOCK root_lock = SRWLOCK_INIT;
+static void lock_root(void) { AcquireSRWLockExclusive(&root_lock); }
+static void unlock_root(void) { ReleaseSRWLockExclusive(&root_lock); }
+#else
+static pthread_mutex_t root_lock = PTHREAD_MUTEX_INITIALIZER;
+static void lock_root(void) { pthread_mutex_lock(&root_lock); }
+static void unlock_root(void) { pthread_mutex_unlock(&root_lock); }
+#endif
 
 int32_t bloodduck_create(environment **out, duckdb_v2_error_info_handle *err) {
     int32_t code = 0;
-    pthread_mutex_lock(&root_lock);
+    lock_root();
     if (!root.env) {
         duckdb_v2_str version = {0};
         code = duckdb_v2_library_version(&version, err);
@@ -40,20 +57,20 @@ int32_t bloodduck_create(environment **out, duckdb_v2_error_info_handle *err) {
         root.owners++;
         *out = &root;
     }
-    pthread_mutex_unlock(&root_lock);
+    unlock_root();
     return code;
 }
 
 void bloodduck_retain(environment *owner) {
-    pthread_mutex_lock(&root_lock);
+    lock_root();
     owner->owners++;
-    pthread_mutex_unlock(&root_lock);
+    unlock_root();
 }
 
 void bloodduck_release(environment *owner) {
-    pthread_mutex_lock(&root_lock);
+    lock_root();
     if (--owner->owners == 0) duckdb_v2_environment_destroy(&owner->env);
-    pthread_mutex_unlock(&root_lock);
+    unlock_root();
 }
 
 static duckdb_v2_str option_bool(bool flag) {

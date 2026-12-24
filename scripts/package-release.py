@@ -16,7 +16,8 @@ NAME = f"duckdb-blood-{VERSION}"
 
 # Require a complete checkout, even when packaging before the first Git commit.
 REQUIRED = {
-    ".": ".gitignore README.md RELEASING.md LICENSE workspace.blood package.lock",
+    ".": ".gitattributes .gitignore README.md RELEASING.md LICENSE workspace.blood package.lock",
+    ".github/workflows": "native.yml",
     "assets": "icon.svg",
     "bench": "README.md compile.py main.blood native.c package.blood run.sh streaming.py workloads.blood workloads.sh",
     "examples/sales": "example_tests.blood main.blood package.blood",
@@ -37,8 +38,8 @@ REQUIRED = {
     "research": "architecture.md developer-experience.md",
     "research/probe": ".gitignore lib.blood package.blood reference.c run.sh",
     "scripts": (
-        "check-abi.py measure-size.sh package-release.py shared-clang static-clang test-cache.sh "
-        "test-consumer.sh test-docs.sh test-engine-tsan.sh test-native.sh test-ownership.sh test.sh verify-release.sh with-duckdb.sh"
+        "build-native.py check-abi.py measure-size.sh package-release.py shared-clang static-clang test-cache.sh "
+        "test-consumer.sh test-docs.sh test-engine-tsan.sh test-native.sh test-ownership.sh test.sh verify-release.sh with-duckdb.py with-duckdb.sh"
     ),
     "tests": "arrow_layout.c bulk.c native_stress.c vector_views.c",
     "tests/consumer": "main.blood package.blood.in",
@@ -66,7 +67,7 @@ def sources():
                 if name == "AGENTS.md":
                     continue
                 if name == "LICENSE" or name.endswith((
-                    ".md", ".blood", ".blood.in", ".c", ".h", ".py", ".sh", ".svg", "-clang",
+                    ".md", ".blood", ".blood.in", ".c", ".h", ".py", ".sh", ".svg", ".yml", ".yaml", "-clang",
                 )):
                     raise SystemExit(f"Source outside the release allowlist: {path}")
                 continue

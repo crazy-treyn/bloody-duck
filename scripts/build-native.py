@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Build, execute, inspect and package the standalone sales example."""
+import hashlib
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from tempfile import TemporaryDirectory
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+LINK = [sys.executable, str(ROOT / "scripts/with-duckdb.py"), "blood"]
+VERSION = "0.1.0"
+
+
+def capture(*args, **kwargs):
+    result = subprocess.run(args, text=True, stdout=subprocess.PIPE, **kwargs)
+    if result.returncode:
+        print(result.stdout, flush=True)
+        result.check_returncode()
+    return result.stdout
+
+
+def inspect(exe):
+    if sys.platform == "win32":
+        deps = capture("dumpbin.exe", "/nologo", "/dependents", exe)
+        imports = re.findall(r"(?im)^\s*([\w.\-]+\.dll)\s*$", deps)
+        if not imports or any("duckdb" in dep.lower() for dep in imports):
+            raise SystemExit(f"Unexpected Windows imports\n{deps}")
+        if b"PE\0\0\x64\x86" not in exe.read_bytes()[:4096]:
+            raise SystemExit("Expected an x64 Windows executable")
+    elif sys.platform == "darwin":
+        if capture("lipo", "-archs", exe).strip() != "arm64":
+            raise SystemExit("Expected native Apple Silicon code")
+        deps = capture("otool", "-L", exe)
+        imports = [line.strip().split(" (", 1)[0] for line in deps.splitlines()[1:]]
+        if not imports or any(not dep.startswith(("/usr/lib/", "/System/Library/")) for dep in imports):
+            raise SystemExit(f"Unexpected macOS imports\n{deps}")
+        subprocess.run(["codesign", "--verify", "--strict", exe], check=True)
+    else:
+        deps = capture("readelf", "-Wld", exe)
+        if "NEEDED" in deps or "INTERP" in deps:
+            raise SystemExit("Expected a static Linux executable")
+        imports = []
+    print("Dynamic dependencies", imports, flush=True)
+    return imports
+
+
+def package(work, host, exe, imports, blood):
+    stem = f"duckdb-blood-{VERSION}-{host}"
+    app = ".\\" + exe.name if os.name == "nt" else "./" + exe.name
+    licenses = {"LICENSE": ROOT / "LICENSE", "LICENSE-DuckDB": ROOT / "pkg/duckdb/src/duckdb/LICENSE"}
+    for filename in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
+        licenses["Blood-" + filename] = blood / filename
+    for name, path in licenses.items():
+        shutil.copyfile(path, work / name)
+    (work / "README.txt").write_text(
+        f"{stem}\n\n"
+        f"Open a terminal here and run {app}\nExpected output: Revenue: 750 cents\n\n"
+        "This is the sales example compiled with Blood 0.0.22 and embedded DuckDB 2.0.1.\n"
+        "It uses an in-memory database. No DuckDB installation or network access is needed.\n"
+        "This is an unsigned development build for local testing.\n\n"
+        f"Dynamic dependencies: {', '.join(imports) or 'none'}\n", encoding="utf-8")
+    checks = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(work.iterdir())]
+    (work / "SHA256SUMS.txt").write_text("".join(checks), encoding="ascii")
+    output = ROOT / "build/native"
+    output.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        bundle = output / (stem + ".zip")
+        with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            for p in sorted(work.iterdir()):
+                z.write(p, stem + "/" + p.name)
+    else:
+        bundle = output / (stem + ".tar.gz")
+        with tarfile.open(bundle, "w:gz") as tar:
+            for p in sorted(work.iterdir()):
+                tar.add(p, arcname=stem + "/" + p.name)
+    print(f"{hashlib.sha256(bundle.read_bytes()).hexdigest()}  {bundle.name}", flush=True)
+
+
+def main():
+    os.chdir(ROOT)
+    host = {("win32", "amd64"): "windows-x64", ("darwin", "arm64"): "macos-arm64",
+            ("linux", "x86_64"): "linux-x64"}.get((sys.platform, platform.machine().lower()))
+    if not host:
+        raise SystemExit("Unsupported host")
+    os.environ.update(DUCKDB_LINK="static", BLOOD_NO_VERDICT_CACHE="1")
+    tool = shutil.which("blood")
+    if not tool or not capture(tool, "--version").startswith("blood 0.0.22 "):
+        raise SystemExit("Install Blood 0.0.22 first")
+    blood = Path(tool).resolve().parent
+    if os.name == "nt":
+        blood = blood.parent
+    subprocess.run([tool, "pkg", "fetch"], check=True)
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp).resolve()
+        exe = work / ("sales.exe" if os.name == "nt" else "sales")
+        subprocess.run([*LINK, "build", "sales.main", "--release", "-o", exe], check=True)
+        imports = inspect(exe)
+        with TemporaryDirectory() as clean:
+            if capture(exe, cwd=clean, timeout=30) != "Revenue: 750 cents\n":
+                raise SystemExit("Incorrect sales output")
+        print(f"Verified {host} sales example ({exe.stat().st_size:,} bytes)", flush=True)
+        result = capture(*LINK, "test", "--release")
+        print(result, end="", flush=True)
+        if not re.search(r"(?m)^ok listed=0 picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0$", result):
+            raise SystemExit("Missing or incomplete Blood test results")
+        package(work, host, exe, imports, blood)
+
+
+if __name__ == "__main__":
+    main()

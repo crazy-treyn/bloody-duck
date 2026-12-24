@@ -1,0 +1,79 @@
+name: Native DuckDB examples
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Native target
+        type: choice
+        default: both
+        options: [both, macos, windows]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.platform == 'windows' && '["windows-2025"]' || inputs.platform == 'macos' && '["macos-15"]' || '["macos-15","windows-2025"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install pinned Blood and build on Apple Silicon
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          dest="$RUNNER_TEMP/blood"
+          mkdir "$dest"
+          curl --proto '=https' -fsSL --retry 3 -o "$dest/compiler.tar.gz" \
+            https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-macos-arm64.tar.gz
+          echo "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  $dest/compiler.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$dest/compiler.tar.gz" -C "$dest"
+          export PATH="$dest:$PATH"
+          blood --version
+          clang --version
+          python3 scripts/build-native.py
+      - name: Install pinned Blood and build with the x64 Windows SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ tools required' }
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $zip = 'blood-0.0.22-windows-x86_64.zip'
+          $archive = Join-Path $env:RUNNER_TEMP $zip
+          $install = Join-Path $env:RUNNER_TEMP 'install.ps1'
+          $dest = Join-Path $env:RUNNER_TEMP 'blood'
+          $sha = '52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff'
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v0.0.22/$zip" -OutFile $archive -MaximumRetryCount 3
+          Invoke-WebRequest 'https://raw.githubusercontent.com/anomalyco/blood/0d07ddcf89721ce27cff19f8a346029fc0f28937/tools/install/install.ps1' -OutFile $install -MaximumRetryCount 3
+          if ((Get-FileHash $install).Hash -ne 'da5754a5722f46c3a09663583363e41b76fb5e22ee559320ab98e50e41f2ea63') { throw 'Installer checksum mismatch' }
+          if ((Get-FileHash $archive).Hash -ne $sha) { throw 'Compiler checksum mismatch' }
+          $checks = Join-Path $env:RUNNER_TEMP 'SHA256SUMS.txt'
+          "$sha  $zip" | Set-Content -Encoding ascii -Path $checks
+          pwsh -NoProfile -File $install -ArchivePath $archive -ChecksumsPath $checks -InstallRoot $dest -NoPathUpdate -SkipDoctor
+          if ($LASTEXITCODE -ne 0) { throw 'Blood installation failed' }
+          $env:PATH = "$dest\bin;C:\Program Files\LLVM\bin;$env:PATH"
+          blood --version
+          clang --version
+          lld-link --version
+          python scripts/build-native.py
+          if ($LASTEXITCODE -ne 0) { throw 'Build or validation failed' }
+      - name: Keep the tested binary bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: build/native/*
+          if-no-files-found: error
+          archive: false
+          retention-days: 14
