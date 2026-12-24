@@ -34,7 +34,7 @@ try {
     $env:CC = 'clang-cl'
     $env:CXX = 'clang-cl'
     clang-cl.exe --version
-    cmake.exe -S $src -B obj -G Ninja -DCMAKE_BUILD_TYPE=Release "-DDUCKDB_EXPLICIT_VERSION=v$version" -DBUILD_UNITTESTS=OFF -DBUILD_SHELL=OFF -DSKIP_EXTENSIONS=icu -DENABLE_JEMALLOC=OFF -DEXPORT_DLL_SYMBOLS=OFF
+    cmake.exe -S $src -B obj -G Ninja -DCMAKE_BUILD_TYPE=Release "-DDUCKDB_EXPLICIT_VERSION=v$version" -DGIT_COMMIT_HASH=8d78114e90a53823803660bf821f6073ac87da8c -DBUILD_UNITTESTS=OFF -DBUILD_SHELL=OFF -DSKIP_EXTENSIONS=icu -DENABLE_JEMALLOC=OFF -DEXPORT_DLL_SYMBOLS=OFF
     $commands = [IO.File]::ReadAllText((Resolve-Path 'obj/compile_commands.json'))
     if ($commands -notmatch ' [-/]MD ' -or $commands -match ' [-/]MT ' -or $commands -notmatch 'DUCKDB_STATIC_BUILD') {
         throw 'Expected /MD throughout the engine and extensions'

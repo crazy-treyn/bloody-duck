@@ -17,7 +17,8 @@ concurrency:
 jobs:
   windows-engine:
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'windows-engine'
-    runs-on: windows-2025
+    # VS 2022 headers support the hosted LLVM 20 toolchain.
+    runs-on: windows-2022
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
