@@ -1,4 +1,5 @@
 """Exercise the standalone launcher against a throwaway Git snapshot."""
+from importlib.machinery import PathFinder
 import json
 import os
 from pathlib import Path
@@ -67,7 +68,7 @@ class Installation(unittest.TestCase):
         self.lock = self.app / "package.lock"
 
     def launch(self, *args, fails=False, **env):
-        return invoke(dict(self.env, **env), self.app, sys.executable, ROOT / "duckdb.py", *args, fails=fails)
+        return invoke(dict(self.env, **env), self.app, sys.executable, ROOT / "duckdb-blood.py", *args, fails=fails)
 
     def info(self, name):
         return json.loads(invoke(self.env, self.app, "blood", "pkg", "info", name, "--json"))
@@ -77,8 +78,10 @@ class Installation(unittest.TestCase):
         source += '\ntest "sales total" { provide { duckdb.Engine } { assert total()? == 750 } }\n'
         source += 'test "standalone pure test" { assert 1i64 + 2 == 3 }\n'
         (self.app / "main.blood").write_text(source)
-        shutil.copyfile(ROOT / "duckdb.py", self.app / "duckdb.py")
-        invoke(self.env, self.app, sys.executable, "duckdb.py", "add")
+        shutil.copyfile(ROOT / "duckdb-blood.py", self.app / "duckdb-blood.py")
+        invoke(self.env, self.app, sys.executable, "duckdb-blood.py", "add")
+        # Applications can also use DuckDB's Python package in the same directory.
+        self.assertIsNone(PathFinder.find_spec("duckdb", [str(self.app)]))
         self.assertEqual(self.lock.read_text().count("LockedDep {"), 1)
         client = self.info("duckdb")
         self.assertEqual(client["source"]["commit"], self.rev)
@@ -111,10 +114,10 @@ class Installation(unittest.TestCase):
         # Only version-controlled files travel to a different machine.
         fresh = self.base / "fresh checkout"
         fresh.mkdir()
-        for name in ("package.blood", "package.lock", "main.blood", "duckdb.py"):
+        for name in ("package.blood", "package.lock", "main.blood", "duckdb-blood.py"):
             shutil.copyfile(self.app / name, fresh / name)
         env = dict(self.env, BLOOD_PKG_CACHE=str(self.base / "fresh-cache"))
-        output = invoke(env, fresh, sys.executable, "duckdb.py", "run", "--dev")
+        output = invoke(env, fresh, sys.executable, "duckdb-blood.py", "run", "--dev")
         self.assertEqual(output, "Revenue: 750 cents\n")
         self.assertEqual(initial, ((fresh / "package.blood").read_bytes(), (fresh / "package.lock").read_bytes()))
 

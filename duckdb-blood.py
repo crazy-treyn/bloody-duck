@@ -107,7 +107,7 @@ def pinned(url, revision=None):
 def verified_package(url, revision=None):
     source = pinned(url, revision)
     if not source:
-        raise SystemExit("Run 'python duckdb.py add' in the application directory first.")
+        raise SystemExit("Run 'python duckdb-blood.py add' in the application directory first.")
     # info reads the lock and package metadata without checking file contents.
     # fetch verifies provenance and bytes and restores a clean clone's project mount.
     verified = pkg("fetch")["deps"]
@@ -193,7 +193,7 @@ def package_edits():
 
 
 def add(url, argv):
-    parser = argparse.ArgumentParser(prog="duckdb.py add", allow_abbrev=False,
+    parser = argparse.ArgumentParser(prog="duckdb-blood.py add", allow_abbrev=False,
                                      description="Add the native DuckDB dependency with FFI.")
     parser.add_argument("--rev", type=str.lower, help="40-character Git revision, defaults to existing pin or master")
     parser.add_argument("--arrow", action="store_true", help="add Blood Arrow and duckdb.arrow with FFI")
@@ -234,7 +234,7 @@ def add(url, argv):
 
 
 def skill(url, argv):
-    parser = argparse.ArgumentParser(prog="duckdb.py skill", allow_abbrev=False,
+    parser = argparse.ArgumentParser(prog="duckdb-blood.py skill", allow_abbrev=False,
                                      description="Show the agent skill shipped with this client.")
     parser.add_argument("--path", action="store_true", help="print the absolute path to SKILL.md")
     args = parser.parse_args(argv)
@@ -255,10 +255,10 @@ def skill(url, argv):
 
 def main(argv):
     if not argv or argv[0] in ("--help", "-h"):
-        print("Usage: python duckdb.py add [--arrow] [--sql] [--rev SHA]\n"
-              "       python duckdb.py run|build|test [BLOOD_ARGS...]\n"
-              "       python duckdb.py exec COMMAND [ARGS...]\n"
-              "       python duckdb.py skill [--path]")
+        print("Usage: python duckdb-blood.py add [--arrow] [--sql] [--rev SHA]\n"
+              "       python duckdb-blood.py run|build|test [BLOOD_ARGS...]\n"
+              "       python duckdb-blood.py exec COMMAND [ARGS...]\n"
+              "       python duckdb-blood.py skill [--path]")
         return 0 if argv else 2
     url = repository()
     if argv[0] == "skill":

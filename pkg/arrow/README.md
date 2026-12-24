@@ -1,6 +1,6 @@
 # DuckDB and Blood Arrow
 
-Add this optional adapter with `python3 duckdb.py add --arrow` from your [application](../../README.md#install-in-your-application). It uses DuckDB 2.0.1’s v2 Arrow execution API and Blood’s `arrow` package. No IPC serialization is required for queries or appends.
+Add this optional adapter with `python3 duckdb-blood.py add --arrow` from your [application](../../README.md#install-in-your-application). It uses DuckDB 2.0.1’s v2 Arrow execution API and Blood’s `arrow` package. No IPC serialization is required for queries or appends.
 
 ## Choose what to keep
 

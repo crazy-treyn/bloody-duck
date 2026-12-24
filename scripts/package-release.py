@@ -16,7 +16,7 @@ NAME = f"duckdb-blood-{VERSION}"
 
 # Require a complete checkout, even when packaging before the first Git commit.
 REQUIRED = {
-    ".": ".gitattributes .gitignore README.md RELEASING.md LICENSE workspace.blood package.lock duckdb.py",
+    ".": ".gitattributes .gitignore README.md RELEASING.md LICENSE workspace.blood package.lock duckdb-blood.py",
     ".github/workflows": "native.yml",
     "assets": "icon.svg",
     "bench": "README.md compile.py main.blood native.c package.blood run.sh streaming.py workloads.blood workloads.sh",
