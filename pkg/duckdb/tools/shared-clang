@@ -3,6 +3,14 @@ set -eu
 for arg in "$@"; do
     case "$arg" in
         -c|-E|-S|--version) exec clang "$@" ;;
+        @*/.k2-cohort.blood-tmp-*|@*/.k2-test.blood-tmp-*)
+            # Blood 0.0.22 runs pure tests without LD_LIBRARY_PATH. A test
+            # executable can also contain tests that reference the driver.
+            # Never bake a developer's cache path into a distributed binary.
+            if [[ $OSTYPE == linux* ]]; then
+                exec clang -L"${LIBRARY_PATH%%:*}" -Xlinker -rpath -Xlinker "${LIBRARY_PATH%%:*}" "$@"
+            fi
+            ;;
     esac
 done
 # LIBRARY_PATH alone is searched after system libraries by Clang.

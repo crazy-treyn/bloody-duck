@@ -7,7 +7,7 @@
 
 Embed DuckDB in a Blood application and ship one executable. Pick the native client alone or add SQL and Apache Arrow independently.
 
-**0.1.0 experimental** · Blood 0.0.22 · DuckDB 2.0.1 · Linux x86-64 · Apple Silicon macOS · Windows x64 · [MIT license](LICENSE)
+**0.1.0 experimental** · Blood 0.0.22 · DuckDB 2.0.1 · Linux x86-64 · Apple Silicon macOS · Windows x64 · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/duckdb-blood/SKILL.md)
 
 | Package | Use it for |
 | --- | --- |
@@ -23,7 +23,7 @@ Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) 
 python3 duckdb.py add
 ```
 
-Paste the [first query](#first-query) below your namespace in `main.blood`, then run it as a test.
+Paste the [first query](#first-query) below your namespace in `main.blood`. The `test` command runs the query. The `run` and `build` commands use your application’s `main`, which still prints a greeting in a new project. For a complete program, see the [sales example](examples/sales/main.blood).
 
 ```sh
 python3 duckdb.py test
@@ -36,6 +36,19 @@ The launcher uses Blood’s package manager to pin the current `master` commit o
 - `python3 duckdb.py add --arrow` adds Blood Arrow and the Arrow adapter.
 - `python3 duckdb.py add --sql` adds Blood SQL and its adapter with the `Clock` capability. Combine both flags to install all three packages.
 - `python3 duckdb.py exec bash` opens a project shell for ordinary `blood run`, `blood test` and `blood build` commands. Use `exec pwsh` on Windows. Exit the shell to restore your usual environment.
+
+To upgrade an existing pin, set the same full `rev` on the driver and every installed adapter in the workspace’s package manifests. Run `blood pkg lock`, then `python3 duckdb.py add` to verify the new tools. Review the changes to the lockfile before committing.
+
+## AI agents
+
+Point an agent at the [DuckDB for Blood skill](pkg/duckdb/skills/duckdb-blood/SKILL.md) for package setup, linear handles, query selection, Arrow ownership and runnable tests. The driver ships the skill with each revision. From an installed app, these commands read the version pinned in your lockfile.
+
+```sh
+python3 duckdb.py skill
+python3 duckdb.py skill --path
+```
+
+The first command prints the instructions. The second prints the file path to share with an agent. For a skill manager, install the containing `duckdb-blood` directory. In Codex, invoke it with `$duckdb-blood`. Installing the client leaves your agent configuration untouched.
 
 ## First query
 

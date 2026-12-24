@@ -21,7 +21,7 @@ printf 'INPUT(-lduckdb)\n' >"$work/lib/libduckdb_static.a"
 for extension in core_functions json parquet; do
     ar rcs "$work/lib/lib${extension}_extension.a"
 done
-export LIBRARY_PATH="$work/lib" LD_LIBRARY_PATH="$work/lib" BLOOD_CC="$PWD/pkg/duckdb/tools/shared-clang"
+export BLOOD_DIRECT_LD=0 LIBRARY_PATH="$work/lib" LD_LIBRARY_PATH="$work/lib" BLOOD_CC="$PWD/pkg/duckdb/tools/shared-clang"
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_OBJ_CACHE="$work/objects" TSAN_OPTIONS=halt_on_error=1
 unset BLOOD_TEST_VM BLOOD_DB
 echo "Running TSan with instrumented DuckDB at $lib"

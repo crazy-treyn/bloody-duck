@@ -27,6 +27,8 @@ REQUIRED = {
         "nested_read_tests.blood nested_write_tests.blood view_tests.blood"
     ),
     "pkg/duckdb": "LICENSE README.md package.blood",
+    "pkg/duckdb/skills/duckdb-blood": "SKILL.md",
+    "pkg/duckdb/skills/duckdb-blood/agents": "openai.yaml",
     "pkg/duckdb/tools": "shared-clang static-clang windows-clang.c with-duckdb.py with-duckdb.sh",
     "pkg/duckdb/src": (
         "arrow.c arrow_bridge.blood bridge.c bulk.blood bulk.c client.blood columns.c control.blood "

@@ -33,7 +33,8 @@ import sys
 
 examples = []
 documents = sorted([*Path(".").glob("*.md"), *Path("research").glob("*.md"),
-                    *Path("pkg").glob("*/*.md"), *Path("bench").glob("*.md")])
+                    *Path("pkg").glob("*/*.md"), *Path("bench").glob("*.md"),
+                    *Path("pkg/duckdb/skills").glob("*/SKILL.md")])
 for doc in documents:
     text = doc.read_text()
     for link in re.findall(r'\[[^\]\n]+\]\(([^)\s]+)\)', text):

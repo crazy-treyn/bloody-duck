@@ -1,0 +1,104 @@
+---
+name: duckdb-blood
+description: Embed DuckDB in Blood applications with duckdb-blood. Use for package setup, static linking, parameterized queries, transactions, Blood SQL, Arrow views or batch ingestion, and tests of those integrations.
+---
+
+# DuckDB for Blood
+
+Use this skill for the experimental Blood client. This snapshot targets Blood 0.0.22 and DuckDB 2.0.1, including unstable v2 C functions. Respect the app’s pinned versions. The client checks its engine version at startup.
+
+## Work from the app package
+
+- Check `blood --version`, `package.blood`, any enclosing `workspace.blood` and its lock. For an installed client, `blood pkg info duckdb --json` gives the exact commit and `cache_path`. Read public definitions in `cache_path/src/` for the native driver. Query `duckdb.arrow` or `duckdb.sql` separately for adapter signatures. Their `.blood` files are directly in the respective `cache_path` directories. Edit application sources outside the package cache.
+- For a new dependency, place the [project launcher](https://github.com/crazy-treyn/duckdb-blood/blob/master/duckdb.py) beside the app’s `package.blood`. Use the copy from the requested checkout when available. Run `python3 duckdb.py add`. It pins a Git commit and grants the driver FFI. Use `--rev FULL_SHA` for a specific initial revision. Keep the launcher, manifest and lock together.
+- Add `--arrow` for `duckdb.arrow` and Blood `arrow`. Add `--sql` for `duckdb.sql` and Blood `sql`, including their Clock grants. Repeating `add` reuses the existing pin. Leave unrelated capabilities alone.
+- Use `python3 duckdb.py test`, `python3 duckdb.py run` and `python3 duckdb.py build --release` in a consumer. In the driver checkout use `./scripts/with-duckdb.sh blood test --release`. Windows uses `python` and `python scripts/with-duckdb.py blood test --release` in an x64 Developer PowerShell with LLVM. The launcher restores locked dependencies and supplies checked native libraries. Static DuckDB linking is the default. Linux supports `DUCKDB_LINK=shared` for local iteration.
+
+## Pick the smallest API that fits
+
+| Need | Use |
+| --- | --- |
+| One statement or one value | `conn.exec_params(sql, params)?`, `conn.scalar(sql, params)?` or `conn.scalar_i64_params(sql, params)?` |
+| Repeated lookups | Prepare once, reuse the statement and defer its close |
+| A small result to retain | `conn.query(sql, params)?` returns owned `names` and `rows` |
+| Scan or aggregate many rows | Prefer a SQL aggregate, or `conn.each_chunk` with vector operations for client-side work |
+| Bulk insert | `conn.column_batch` for flat columns, `conn.column_tree` for nested vectors, or `duckdb.arrow.append` for an existing batch |
+| An app already using `sql.Db` | Provide `duckdb.sql.Memory` or `duckdb.sql.Open(path)` alongside `duckdb.Engine` |
+
+Add tests under the package’s existing `namespace`. Provide services at a test or application boundary. Native helpers usually declare `needs { duckdb.Engine } fails { duckdb.Error }`. Close each linear resource exactly once. Declare a consuming `defer` immediately after a successful open.
+
+```blood
+test "bind a value and reuse an embedded statement" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE orders(id BIGINT, cents BIGINT)")?
+        let _ = conn.exec_params("INSERT INTO orders VALUES (?, ?)", [.Int(7), .Int(250)])?
+        let stmt = conn.prepare("SELECT count(*) FROM orders WHERE id = ?")?
+        defer duckdb.Statement.close(move stmt)
+        assert stmt.scalar_i64([.Int(7)])? == 1
+        assert stmt.scalar_i64([.Int(8)])? == 0
+    }
+}
+```
+
+- Use `duckdb.open(path)?` for a database file. For JSON or Parquet, call `duckdb.enable_json()?` or `duckdb.enable_parquet()?` before opening the first database. In-memory databases also have filesystem access by default.
+- Bind values through `?` and `duckdb.Value`. For a borrowed `str` parameter use `.Text(customer.clone())` to supply an owned value. In Blood SQL use `sql"… $value …"` for binding. Handle identifiers separately. `exec_script` is for trusted SQL and gives no implicit transaction.
+- `scalar_i64` requires exactly one non-null BIGINT. DuckDB widens `sum(BIGINT)` to HUGEINT. Use the native `scalar` for exact results, or `sum(cents)::BIGINT` when the total fits. Handle empty-input NULL explicitly.
+- Use one connection per concurrent worker. Finish or close a cursor or reader before reusing its connection. Inside `conn.tx { tx: duckdb.Connection => … }?`, operate on `tx` and propagate failures with `?` for rollback. Use `tx.each_chunk` for a scoped scan. DuckDB 2.0.1 has no savepoints. Keep managed transactions flat.
+
+## Use typed SQL when the app provides sql.Db
+
+Give each result column the derived field’s name. Use `Option<T>` for nullable fields. Helpers that run a Blood SQL literal usually declare `needs { sql.Db } fails { sql.Error }`.
+
+```blood
+@derive(sql.Row)
+priv struct OrderSummary {
+    pub customer: str
+    pub orders: i64
+}
+
+test "read a typed order summary" {
+    provide { duckdb.Engine, duckdb.sql.Memory } {
+        let customer = "O'Brien"
+        let row = sql"SELECT $customer AS customer, count(*) AS orders FROM range(3)".query_one<OrderSummary>()?
+        assert row.customer == customer && row.orders == 3
+    }
+}
+```
+
+The SQL layer owns its connection and materializes rows. Use `sql.tx` and the transaction handle it supplies when grouping SQL operations. A separate native in-memory database has its own tables.
+
+## Choose Arrow ownership explicitly
+
+```blood
+test "read list values through borrowed Arrow columns" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = duckdb.arrow.query(mut conn, "SELECT [i, NULL] AS xs FROM range(5) t(i)", 2)?
+        defer duckdb.arrow.Reader.close(move reader)
+        let total: i64 = 0
+        while reader.next_view()? is .Some(batch) {
+            let xs = batch.column(0)?
+            let items = xs.child(0)?
+            total += (items.sum_i64()? ?? 0)
+        }
+        assert total == 10
+    }
+}
+```
+
+- For parameterized reads use `duckdb.arrow.query_prepared(mut stmt, params, batch_size)?`. Arrow helpers can also fail with `arrow.Error`.
+- `next_view` borrows the current batch. `column.visit` lends typed views over DuckDB’s buffers synchronously. Return an owned value. Finish with all views before advancing or closing the reader. Check parent validity before interpreting nested children. A dictionary key indexes `column.dictionary()?`.
+- `sum_i64()` expects a BIGINT column. Cast integer list literals to `BIGINT[]` if needed. To sum only present lists, normalize null parents with `coalesce(payments, []::BIGINT[])` before flattening.
+- `column.to_array()?` retains one column. `reader.next_batch()?` **advances** and returns the next owned `arrow.RecordBatch`. Use it from the start if you need the whole batch later.
+- `duckdb.arrow.append(conn, table, batch)?` stages values by field name and inserts the whole batch atomically into an existing table. Use a second connection for the sink if the reader is still active. Maps, unions and Arrow extension metadata need an explicit conversion before export.
+
+## Verify the change
+
+Run the relevant tests with the launcher, then `blood check`, `blood lint` and a release build for executables. Include null, empty and failure cases when relevant. For linker errors, confirm the wrapper, native target and pinned versions using the [build requirements](https://github.com/crazy-treyn/duckdb-blood#build-from-source). Use the packaged `tools/` from the same commit as the client.

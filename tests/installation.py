@@ -75,6 +75,7 @@ class Installation(unittest.TestCase):
     def test_native_project_and_clean_clone(self):
         source = (ROOT / "examples/sales/main.blood").read_text().replace("namespace sales", "namespace consumer")
         source += '\ntest "sales total" { provide { duckdb.Engine } { assert total()? == 750 } }\n'
+        source += 'test "standalone pure test" { assert 1i64 + 2 == 3 }\n'
         (self.app / "main.blood").write_text(source)
         shutil.copyfile(ROOT / "duckdb.py", self.app / "duckdb.py")
         invoke(self.env, self.app, sys.executable, "duckdb.py", "add")
@@ -82,6 +83,10 @@ class Installation(unittest.TestCase):
         client = self.info("duckdb")
         self.assertEqual(client["source"]["commit"], self.rev)
         self.assertTrue(client["allow_ffi"])
+        skill = Path(self.launch("skill", "--path", GIT_ALLOW_PROTOCOL="none").strip())
+        self.assertTrue(skill.is_absolute() and skill.is_relative_to(self.app / ".blood" / "pkgs"))
+        self.assertEqual(skill.read_bytes(), (ROOT / "pkg/duckdb/skills/duckdb-blood/SKILL.md").read_bytes())
+        self.assertEqual(self.launch("skill", GIT_ALLOW_PROTOCOL="none"), skill.read_text(encoding="utf-8"))
         self.manifest.write_text(self.manifest.read_text().replace("Dep {", "Dep {\n        // Native driver\n       "))
         initial = self.manifest.read_bytes(), self.lock.read_bytes()
         self.lock.unlink()
@@ -91,7 +96,12 @@ class Installation(unittest.TestCase):
         self.launch("add", GIT_ALLOW_PROTOCOL="none")
         self.assertIn("Conflicting", self.launch("add", "--rev", "a" * 40, fails=True))
         self.assertIn("40-character", self.launch("add", "--rev", "master", fails=True))
-        self.assertIn("passed=1 failed=0", self.launch("test", "--release"))
+        self.assertIn("passed=2 failed=0", self.launch("test", "--release"))
+        self.assertIn("passed=2 failed=0", self.launch("test", "--release", DUCKDB_LINK="shared"))
+        self.launch("build", "--release", "-o", "sales-dev", DUCKDB_LINK="shared")
+        shared = invoke(self.env, self.app, "readelf", "-Wld", "sales-dev")
+        self.assertIn("[libduckdb.so]", shared)
+        self.assertNotRegex(shared, "RPATH|RUNPATH")
         self.launch("build", "--release", "-o", "sales")
         elf = invoke(self.env, self.app, "readelf", "-Wld", "sales")
         self.assertNotRegex(elf, "INTERP|NEEDED")
@@ -127,6 +137,8 @@ class Installation(unittest.TestCase):
             self.assertTrue(package["allow_ffi"])
         self.assertEqual(self.info("duckdb.sql")["caps"], ["Clock"])
         self.assertFalse(self.info("arrow")["allow_ffi"])
+        skill = Path(self.launch("skill", "--path").strip())
+        self.assertEqual(self.launch("skill"), skill.read_text(encoding="utf-8"))
         self.launch("run", "--release")
         self.assertTrue((self.app / "sales.parquet").read_bytes().startswith(b"PAR1"))
 
@@ -169,6 +181,15 @@ class Installation(unittest.TestCase):
         tool.chmod(0o444)
         self.assertIn("Cannot execute", self.launch("add", fails=True))
         self.assertIn("Cannot execute", self.launch("run", fails=True))
+
+    def test_refuse_modified_skill(self):
+        self.launch("add")
+        skill = Path(self.launch("skill", "--path").strip())
+        skill.chmod(0o644)
+        skill.write_text("Unexpected replacement")
+        skill.chmod(0o444)
+        for args in [("skill",), ("skill", "--path")]:
+            self.assertIn("differs from its locked tree", self.launch(*args, fails=True))
 
     def test_refuse_unverified_tools(self):
         self.launch("add")

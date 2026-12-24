@@ -1,0 +1,4 @@
+interface:
+  display_name: "DuckDB for Blood"
+  short_description: "Embed DuckDB in Blood with native, SQL and Arrow APIs"
+  default_prompt: "Use $duckdb-blood to add an embedded DuckDB query to this Blood application and verify it with a test."

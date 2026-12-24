@@ -101,6 +101,9 @@ fingerprint() (
 ) 9>> "$cache/$mode.lock"
 
 if [[ $mode == shared ]]; then
+    # The shared wrapper sets a loader path only for Blood's temporary test
+    # executables. Ensure the compiler driver also handles direct-link builds.
+    export BLOOD_DIRECT_LD=0
     export LD_LIBRARY_PATH="$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export DUCKDB_SHARED_LIBRARY="$libs/libduckdb.so"
 else

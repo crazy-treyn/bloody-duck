@@ -104,7 +104,7 @@ def pinned(url, revision=None):
     return core
 
 
-def verified_tools(url, revision=None):
+def verified_package(url, revision=None):
     source = pinned(url, revision)
     if not source:
         raise SystemExit("Run 'python duckdb.py add' in the application directory first.")
@@ -137,7 +137,7 @@ def verified_tools(url, revision=None):
             raise SystemExit(f"This DuckDB revision does not include the native build tools ({name})")
         if name != "with-duckdb.py" and os.name == "posix" and not os.access(tool, os.X_OK):
             raise SystemExit(f"Cannot execute {tool}. Restore its executable permissions or use an executable filesystem.")
-    return tools / "with-duckdb.py"
+    return mount
 
 
 def snapshot(paths):
@@ -229,17 +229,40 @@ def add(url, argv):
             if not has_direct_dependency("sql"):
                 edit("add", "sql", "--caps", "Clock")
             client("duckdb.sql", "--caps", "Clock")
-        verified_tools(url, rev)
+        verified_package(url, rev)
     print(f"Ready with duckdb-blood at {rev}")
+
+
+def skill(url, argv):
+    parser = argparse.ArgumentParser(prog="duckdb.py skill", allow_abbrev=False,
+                                     description="Show the agent skill shipped with this client.")
+    parser.add_argument("--path", action="store_true", help="print the absolute path to SKILL.md")
+    args = parser.parse_args(argv)
+    here = Path.cwd()
+    if (here == Path(__file__).resolve().parent and (here / "workspace.blood").is_file()
+            and not (here / "package.blood").exists() and (here / "pkg/duckdb/package.blood").is_file()):
+        package = here / "pkg/duckdb"
+    else:
+        package = verified_package(url)
+    source = package / "skills/duckdb-blood/SKILL.md"
+    if not source.is_file() or source.resolve() != source:
+        raise SystemExit("This DuckDB revision does not include an agent skill")
+    if args.path:
+        print(source)
+    else:
+        sys.stdout.buffer.write(source.read_bytes())
 
 
 def main(argv):
     if not argv or argv[0] in ("--help", "-h"):
         print("Usage: python duckdb.py add [--arrow] [--sql] [--rev SHA]\n"
               "       python duckdb.py run|build|test [BLOOD_ARGS...]\n"
-              "       python duckdb.py exec COMMAND [ARGS...]")
+              "       python duckdb.py exec COMMAND [ARGS...]\n"
+              "       python duckdb.py skill [--path]")
         return 0 if argv else 2
     url = repository()
+    if argv[0] == "skill":
+        return skill(url, argv[1:])
     if argv[0] == "add":
         return add(url, argv[1:])
     if argv[0] in ("run", "build", "test"):
@@ -247,8 +270,8 @@ def main(argv):
     elif argv[0] == "exec" and len(argv) > 1:
         command = argv[1:]
     else:
-        raise SystemExit("Expected add, run, build, test or exec COMMAND. See --help.")
-    tool = verified_tools(url)
+        raise SystemExit("Expected add, run, build, test, exec COMMAND or skill. See --help.")
+    tool = verified_package(url) / "tools/with-duckdb.py"
     args = [sys.executable, "-I", "-B", tool, *command]
     if os.name == "posix":
         os.execv(sys.executable, args)
