@@ -2,7 +2,25 @@
 
 ## Pull request checks
 
-Every pull request runs the [native workflow](.github/workflows/native.yml) on Ubuntu x86-64, Apple Silicon macOS and Windows x64. A newer revision cancels the preceding run for the same pull request. Checkout is read-only and does not persist credentials. The workflow builds, inspects and runs the sales example, tests the statically linked client and installs all three packages into a separate application on each platform. Linux also runs [shared linking, ABI, ownership, packaging and documentation checks](scripts/ci-linux.sh). The tests use a local Git snapshot, so contributors do not need a token for the driver repository. Pull requests do not publish binary artifacts.
+Every pull request runs the [native workflow](.github/workflows/native.yml) on Ubuntu x86-64, Apple Silicon macOS and Windows x64. A newer revision cancels the preceding run for the same pull request. Checkout is read-only and does not persist credentials. The workflow builds, inspects and runs the sales example, tests the statically linked client and installs all three packages into a separate application on each platform. Linux also runs [shared linking, ABI, ownership, packaging and documentation checks](scripts/ci-linux.sh). The distribution and consumer tests use a local Git snapshot. They run the same Blood commands used by applications, without compiler overrides. Pull requests do not publish binary artifacts.
+
+## Native Blood packages
+
+The platform branches `pkg/linux-x64`, `pkg/macos-arm64` and `pkg/windows-x64` are generated distributions. Keep development on the source branch. The packaging and verification tools below use Python 3.9+ on the maintainer machine. No scripts are shipped with the consumer packages.
+
+Run [package-client.py](scripts/package-client.py) with the checked libraries for your target and an unused destination directory. For example, from a clean Linux checkout with the matching LLVM tools, run the following.
+
+```sh
+python3 scripts/package-client.py --test --source "$(git rev-parse HEAD)" -o build/packages/linux-x64
+```
+
+Choose `--target` when assembling a tree for a different host. Supply an existing directory with `--libraries PATH` or set `DUCKDB_BLOOD_LIBRARIES` to use prebuilt archives. Only the exact filenames and SHA-256 digests in [client-libraries.json](scripts/client-libraries.json) are accepted. The builder checks the Git file and Blood package size limits. The native test mode is for the matching host. It runs the distribution workspace and [fresh Git installs](tests/installation.py) before copying any files into the output tree.
+
+- **Linux x64** uses the pinned static archives. [compact-linux.sh](scripts/compact-linux.sh) uses LLVM tools to shorten redundant ELF section names, strip unused local symbols and remove stale address-significance metadata. Different LLVM versions can produce different archive indexes. Use the published inputs or repeat the binary verification before updating pins.
+- **macOS arm64** uses the four original static archives from DuckDB.
+- **Windows x64** needs a separate build when updating DuckDB. Run the manual native workflow with `windows-engine`. [build-windows-engine.ps1](scripts/build-windows-engine.ps1) verifies the upstream source tarball and builds the core, core functions, Parquet and JSON with the same DLL C runtime as Blood. Verify the workflow artifact digest, extract the four libraries into an empty directory, then run `python3 scripts/repack_windows.py INPUT NEW_OUTPUT`. It verifies that the x64 COFF objects and the symbols in each output archive still match the input.
+
+For an engine update, verify the DuckDB license and third-party notices against the pinned upstream source. Keep the native checksums, vendored headers and library version checks in sync. Publish only the prepared trees, preserving the layout and binary attributes, and verify each branch from a fresh application. Check that both optional adapters and the driver resolve to the same revision.
 
 ## Native binary bundles
 
@@ -10,7 +28,7 @@ Use the [manual GitHub Actions build](.github/workflows/native.yml) to prepare t
 
 For a local build, use a native [development environment](README.md#build-from-source) with Blood 0.0.22 installed from the official archive. Keep the compiler's license and notice files in the installation. Run `python3 scripts/build-native.py` from Linux or macOS, or `python scripts/build-native.py` from an x64 Developer PowerShell on Windows. This builds for the current machine.
 
-The [builder](scripts/build-native.py) compiles the application, inspects the executable, runs it in a fresh directory and checks its exact output. It runs the release suite with the verdict cache disabled and requires every selected test to pass. Each bundle under `build/native/` contains the executable, run instructions, license notices and SHA-256 checksums. The package contains a working example of the embedded client. Link the Blood packages from source for other applications.
+The [builder](scripts/build-native.py) compiles the application, inspects the executable, runs it in a fresh directory and checks its exact output. It runs the release suite with the verdict cache disabled and requires every selected test to pass. Each bundle under `build/native/` contains the executable, run instructions, license notices and SHA-256 checksums. These bundles are standalone examples. Applications install the [native Blood package](README.md#install-in-your-application).
 
 | Bundle suffix | Runtime check |
 | --- | --- |
@@ -22,7 +40,7 @@ For a downloaded artifact, compare its SHA-256 to the hash printed by the build 
 
 ## Linux source release
 
-Use the toolchain listed in the [README](README.md), including Git and binutils. The full verification also needs Clang's address, undefined behavior and thread sanitizer runtimes, an executable temporary filesystem and enough space for several builds. Install Bubblewrap and enable unprivileged user namespaces to run the empty-filesystem check.
+Use the toolchain listed in the [README](README.md), including Git, binutils and Python 3.9+. The local Linux repacker also uses llvm-readelf, llvm-objcopy, llvm-ar and llvm-nm. The full verification also needs Clang's address, undefined behavior and thread sanitizer runtimes, an executable temporary filesystem and enough space for several builds. Install Bubblewrap and enable unprivileged user namespaces to run the empty-filesystem check.
 
 ```sh
 ./scripts/verify-release.sh
@@ -34,7 +52,7 @@ The verifier builds a deterministic source archive, unpacks it into a clean dire
 - **Prerequisites and pins.** Blood 0.0.22, all package versions, MIT notices, vendored header digests, FFI call shapes against Clang's C declarations and locked Blood dependencies.
 - **Full workspace.** Static and shared release tests, check and lint. Each test run must report the same positive number executed and passed with no skips or refusals. Blood's test verdict cache is disabled.
 - **Memory and threads.** Shared ASan with leak detection, UBSan, client-scoped TSan, guard pages and underflow guards. Separate C probes exercise vector aliases, Arrow layout checks, concurrent file opens, interruption, partial initialization, scalar encodings, deferred schemas and bulk writes under static, shared and ASan/UBSan builds.
-- **Consumers.** Two valid programs and twelve compiler rejection cases, including borrowed Arrow views. The launcher tests cover initial setup, a fresh checkout, optional adapters, repeated installation, workspace rollback and modified helpers. Concurrent installation and cache recovery tests. A fresh external Git consumer discovers the local candidate at a temporary commit, checks the upstream package pins, fetches offline after locking, builds both ways and runs a Parquet, SQL and Arrow round trip. Independent dependency resolution contacts GitHub on each full verification, even with a warm compiler cache.
+- **Consumers.** Check two valid programs and twelve compiler rejection cases, including borrowed Arrow views. Run the packaged driver through Blood's own package manager. Check missing FFI approvals, offline lockfile restores, corruption detection, the versioned skill, SQL, Arrow and Parquet. Also test source builds in static and shared mode. With Bubblewrap, run the fully static executable without host files or network access.
 - **Distribution.** Compile and run the documentation and agent skill examples. Verify skill discovery from an installed package. Check the original C and Blood probe, inspect ELF dependencies, run each extension combination, time checked application workloads, compare peak memory during long scans and measure real clean builds, unchanged builds, edits and linking. See [benchmark methodology](bench/README.md).
 
 `DUCKDB_TEST_ISOLATED=1` requires Bubblewrap and runs the external static consumer in an empty filesystem with no network. The default enables it when `bwrap` is installed. Set `DUCKDB_TEST_ISOLATED=0` only when skipping this coverage intentionally. `DUCKDB_COMPILE_SAMPLES` controls the number of compile trials and defaults to five. Set `TMPDIR` to an executable directory outside the repository on the filesystem you normally build on. A slow or busy host can dominate build measurements.

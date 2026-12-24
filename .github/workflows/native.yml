@@ -95,7 +95,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           python3 scripts/build-native.py
-          python3 tests/installation.py Installation.test_existing_app_with_optional_adapters
+          python3 scripts/package-client.py --test
       - name: Install pinned Blood and build with the x64 Windows SDK
         if: runner.os == 'Windows'
         shell: pwsh
@@ -127,7 +127,8 @@ jobs:
           lld-link --version
           python scripts/build-native.py
           if ($LASTEXITCODE -ne 0) { throw 'Build or validation failed' }
-          python tests/installation.py Installation.test_existing_app_with_optional_adapters
+          & ./tests/windows-install.ps1
+          python scripts/package-client.py --test
           if ($LASTEXITCODE -ne 0) { throw 'External installation failed' }
       - name: Keep the tested binary bundle
         if: github.event_name == 'workflow_dispatch'

@@ -14,7 +14,8 @@ from tempfile import TemporaryDirectory
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LINK = [sys.executable, str(ROOT / "scripts/with-duckdb.py"), "blood"]
+LINK = (["pwsh", "-NoProfile", "-File", str(ROOT / "scripts/with-duckdb.ps1"), "blood"]
+        if os.name == "nt" else [str(ROOT / "scripts/with-duckdb.sh"), "blood"])
 VERSION = "0.1.0"
 
 
@@ -65,7 +66,8 @@ def inspect(exe):
 def package(work, host, exe, imports, blood):
     stem = f"duckdb-blood-{VERSION}-{host}"
     app = ".\\" + exe.name if os.name == "nt" else "./" + exe.name
-    licenses = {"LICENSE": ROOT / "LICENSE", "LICENSE-DuckDB": ROOT / "pkg/duckdb/src/duckdb/LICENSE"}
+    licenses = {"LICENSE": ROOT / "LICENSE", "LICENSE-DuckDB": ROOT / "pkg/duckdb/src/duckdb/LICENSE",
+                "DuckDB-THIRD-PARTY-NOTICES.txt": ROOT / "pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt"}
     for filename in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
         licenses["Blood-" + filename] = blood / filename
     if set(work.iterdir()) != {exe} or not exe.is_file() or exe.is_symlink():

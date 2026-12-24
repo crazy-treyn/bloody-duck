@@ -1,6 +1,6 @@
 # duckdb.sql
 
-Use Blood's [SQL package](https://github.com/anomalyco/blood/tree/v0.0.22/pkg/sql) against an embedded DuckDB 2.0.1 database. This optional package supplies the `sql.Db` capability and `duckdb.sql.Diagnostics`. The native driver remains independent of Blood SQL and Arrow.
+Follow the [package instructions](https://github.com/crazy-treyn/duckdb-blood#optional-adapters) to grant Clock and install this adapter. Use Blood's [SQL package](https://github.com/anomalyco/blood/tree/v0.0.22/pkg/sql) against an embedded DuckDB 2.0.1 database. This optional package supplies the `sql.Db` capability and `duckdb.sql.Diagnostics`. The native driver remains independent of Blood SQL and Arrow.
 
 ```blood
 @derive(sql.Row)

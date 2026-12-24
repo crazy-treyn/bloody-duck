@@ -17,40 +17,31 @@ Embed DuckDB in a Blood application and ship one executable. Pick the native cli
 
 ## Install in your application
 
-Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and the [native build tools](#build-from-source). Start with an existing package or run `blood new my_app` and `cd my_app`. Save [duckdb-blood.py](duckdb-blood.py) beside your `package.blood`. You need Git access to this repository over HTTPS. On Windows use `python` in an x64 Developer PowerShell.
+Start in a [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) project with Git access to this repository and the usual native compiler for your platform. For a new project, run `blood new my_app` and `cd my_app`. **Run one command for your target.** The package includes the compiled DuckDB engine. No installer, Python, environment setup or separate DuckDB download is needed.
+
+**Linux x86-64** with AVX2, glibc, Clang and the libstdc++ development files
 
 ```sh
-python3 duckdb-blood.py add
+blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb --allow-ffi
 ```
 
-Paste the [first query](#first-query) below your namespace in `main.blood`. The `test` command runs the query. The `run` and `build` commands use your application’s `main`, which still prints a greeting in a new project. For a complete program, see the [sales example](examples/sales/main.blood).
+**macOS 15+ on Apple Silicon** with the Xcode Command Line Tools
 
 ```sh
-python3 duckdb-blood.py test
-python3 duckdb-blood.py run
-python3 duckdb-blood.py build --release
+blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/macos-arm64 --path duckdb --allow-ffi
 ```
 
-The launcher uses Blood’s package manager to pin the current `master` commit on first install and grant FFI to the driver. Use `add --rev <40-character-commit>` to choose the initial pin. Repeating `add` keeps it. Commit `duckdb-blood.py`, `package.blood` and `package.lock`. On a fresh checkout, `run`, `test` and `build` restore the locked packages and verify their contents before using the packaged build tools. The first native build downloads and checks the matching DuckDB archives. Later builds reuse them.
+**Windows x64** with AVX2, LLVM and the Windows SDK, in an x64 Developer PowerShell
 
-- `python3 duckdb-blood.py add --arrow` adds Blood Arrow and the Arrow adapter.
-- `python3 duckdb-blood.py add --sql` adds Blood SQL and its adapter with the `Clock` capability. Combine both flags to install all three packages.
-- `python3 duckdb-blood.py exec bash` opens a project shell for ordinary `blood run`, `blood test` and `blood build` commands. Use `exec pwsh` on Windows. Exit the shell to restore your usual environment.
-
-To upgrade an existing pin, set the same full `rev` on the driver and every installed adapter in the workspace’s package manifests. Run `blood pkg lock`, then `python3 duckdb-blood.py add` to verify the new tools. Review the changes to the lockfile before committing.
-
-## AI agents
-
-Point an agent at the [DuckDB for Blood skill](pkg/duckdb/skills/duckdb-blood/SKILL.md) for package setup, linear handles, query selection, Arrow ownership and runnable tests. The driver ships the skill with each revision. From an installed app, these commands read the version pinned in your lockfile.
-
-```sh
-python3 duckdb-blood.py skill
-python3 duckdb-blood.py skill --path
+```powershell
+blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path duckdb --allow-ffi
 ```
 
-The first command prints the instructions. The second prints the file path to share with an agent. For a skill manager, install the containing `duckdb-blood` directory. In Codex, invoke it with `$duckdb-blood`. Installing the client leaves your agent configuration untouched.
+Blood makes the `duckdb` namespace available immediately. The `--allow-ffi` flag authorizes the native calls. Commit `package.blood` and `package.lock` so new checkouts can restore the same revision with `blood pkg fetch`. Each lock selects one platform. See [using multiple targets](#using-multiple-targets) for cross-platform projects.
 
 ## First query
+
+Paste this test below your namespace in `main.blood`, then run `blood test`.
 
 ```blood
 test "total sales" {
@@ -67,15 +58,46 @@ test "total sales" {
 }
 ```
 
+Use `blood run` and `blood build --release` as usual. They run or build your application's `main`. The test above leaves a new project's greeting unchanged. See the [sales program](examples/sales/main.blood) for a complete executable.
+
+### Optional adapters
+
+The driver works by itself. Use the **same package branch** as the driver for each adapter. These examples use Linux. Substitute `pkg/macos-arm64` or `pkg/windows-x64` as needed.
+
+For [Arrow](pkg/arrow/README.md), add the adapter. Blood resolves its Arrow dependency automatically.
+
+```sh
+blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb.arrow --allow-ffi
+```
+
+For [typed SQL](pkg/sql-duckdb/README.md), grant `Clock` to Blood SQL and its adapter.
+
+```sh
+blood pkg add sql --caps Clock
+blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb.sql --allow-ffi --caps Clock
+```
+
+The [external application](tests/consumer/main.blood) uses all three packages with a Parquet round trip. See the [native guide](research/developer-experience.md) for configuration, exact types, ownership, transactions and bulk inserts.
+
+### Using multiple targets
+
+Each branch packages one architecture so a Linux build only fetches Linux libraries. When switching targets, change the branch on all DuckDB dependencies together, run `blood pkg lock`, and review the resulting lockfile. Keep separate manifest and lock pairs for concurrent builds across targets. Blood 0.0.22 has no target selector for Git dependencies.
+
+To migrate from the old launcher, change each DuckDB dependency's Git `rev` to `branch: "pkg/linux-x64"` (or your platform branch) and its `path` to the package name, such as `"duckdb.arrow"`. Preserve the FFI and Clock grants, run `blood pkg lock` and `blood test`, then remove the old launcher from your application.
+
+## AI agents
+
+Point an agent at the [DuckDB for Blood skill](pkg/duckdb/skills/duckdb-blood/SKILL.md) or install the containing `duckdb-blood` directory in a skill manager. In Codex, invoke it with `$duckdb-blood`. For the exact version in your app, run `blood pkg info duckdb --json` and open `skills/duckdb-blood/SKILL.md` under the reported `cache_path`. The package leaves your agent configuration untouched.
+
 ## Run the example
 
 The [sales example](examples/sales/main.blood) opens an in-memory database, inserts two rows and prints `Revenue: 750 cents`. To try a prebuilt example, extract the matching [native build artifact](RELEASING.md#native-binary-bundles), open a terminal in the extracted directory and run `./sales` or `.\sales.exe`. No Blood compiler, DuckDB installation or network access is needed to run it.
 
 ## Build from source
 
-The following commands build the sales example from a checkout of this repository. The same prerequisites apply to applications using the launcher.
+These instructions are for contributors building the source checkout on `master`. Applications using the [platform packages](#install-in-your-application) already have all the DuckDB libraries they need.
 
-Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), Git, curl and Python 3.9+ on the target machine. Use a native shell and the corresponding toolchain.
+Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), Git, curl and the corresponding toolchain.
 
 | Target | Build requirements |
 | --- | --- |
@@ -100,24 +122,20 @@ Run these commands in an x64 Developer PowerShell with `clang.exe` and `lld-link
 ```powershell
 blood pkg fetch
 New-Item -ItemType Directory -Force build | Out-Null
-python scripts/with-duckdb.py blood build sales.main --release -o build/sales.exe
+.\scripts\with-duckdb.ps1 blood build sales.main --release -o build/sales.exe
 .\build\sales.exe
-python scripts/with-duckdb.py blood test --release
+.\scripts\with-duckdb.ps1 blood test --release
 ```
 
 The wrappers download the [official DuckDB archives](https://github.com/duckdb/duckdb/releases/tag/v2.0.1) and check pinned SHA-256 digests. The cache lives under `duckdb-blood` in `~/.cache` on Linux, `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. Unix builds respect `XDG_CACHE_HOME`. The Windows wrapper also builds a small Clang adapter to match DuckDB's static runtime. The wrappers set paths only for the wrapped command.
 
-## Manual integration
-
-The native package has no dependency on Blood SQL or Arrow. Its [build tools](pkg/duckdb/tools) ship inside the package. For a local workspace, list `pkg/duckdb` in `workspace.blood` and use the [example manifest](examples/sales/package.blood). For a Git dependency see the [consumer manifest](tests/consumer/package.blood.in). Supply the URL and full commit, keep the selected packages and their grants, then run `blood pkg lock` and `blood pkg fetch`. Use the matching checkout’s `scripts/with-duckdb.sh` or `scripts/with-duckdb.py` from your application directory.
-
-The [external application](tests/consumer/main.blood) uses all three packages with a Parquet round trip. See the [native guide](research/developer-experience.md) for configuration, exact type mappings, lifetimes, transactions and bulk inserts.
-
 ## Deployment and iteration
 
-**Static is the default.** Call `duckdb.enable_json()?` or `duckdb.enable_parquet()?` before opening the first database to use those extensions. Core functions, including `sum`, are always registered. By default the client disables automatic extension installation. DuckDB can still access files, even for an in-memory database. Keep SQL trusted, use bound parameters and consider `external_access: false`.
+**The package embeds DuckDB in the executable.** Ship your app without a DuckDB DLL, shared library, server or package cache. Ordinary Blood builds still use the platform's system runtimes, including libstdc++ on Linux and the Microsoft Visual C++ runtime on Windows. The [source checkout](#build-from-source) also supports a fully static glibc build on Linux and a static Microsoft runtime build on Windows. Include the [license notices](pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt) when distributing your application.
 
-**Shared linking is available on Linux.** It shortens the edit loop and lets several applications share the same library. For the shortest edit loop, run the app through the wrapper.
+Call `duckdb.enable_json()?` or `duckdb.enable_parquet()?` before opening the first database to use those extensions. Core functions, including `sum`, are always registered. By default the client disables automatic extension installation. DuckDB can still access files, even for an in-memory database. Keep SQL trusted, use bound parameters and consider `external_access: false`.
+
+**Shared linking is available from the Linux source checkout.** It shortens the edit loop and lets several applications share the same library. For the shortest edit loop, run the app through the wrapper.
 
 ```sh
 blood check examples/sales
@@ -143,7 +161,7 @@ LD_LIBRARY_PATH="$PWD/build" ./build/sales-dev
 | Static with both | 57.5 MiB | 20.6 MiB | None |
 | Shared core | 172 KiB | 84 KiB | 92.1 MiB |
 
-Measured with Blood 0.0.22 and Clang 23.1.5 on Linux x86-64. Results vary with the application and toolchain. The [size check](scripts/measure-size.sh) runs every variant, checks output and inspects ELF dependencies. A static glibc executable may still depend on the host for services such as account or name lookup. The release test runs a static Parquet, SQL and Arrow consumer in a filesystem with no installed libraries, extension cache or network when Bubblewrap is available.
+Measured from the source checkout with Blood 0.0.22 and Clang 23.1.5 on Linux x86-64. Results vary with the application and toolchain. The [size check](scripts/measure-size.sh) runs every variant, checks output and inspects ELF dependencies. A static glibc executable may still depend on the host for services such as account or name lookup. The release test runs a static Parquet, SQL and Arrow consumer in a filesystem with no installed libraries, extension cache or network when Bubblewrap is available.
 
 Use `blood check` for quick feedback without linking. The normal application build links a cached DuckDB archive. It never recompiles DuckDB's C++ sources. Reproduce clean builds, small edits and the link portion separately with `./bench/compile.py --samples 5`.
 

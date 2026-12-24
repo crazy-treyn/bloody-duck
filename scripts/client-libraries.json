@@ -1,0 +1,15 @@
+{
+  "linux-x64": {
+    "libcore_functions_extension.a": "ce1bd93a6f45a99e671078e604cd2bba579d03c953be15de8c9a35a1df705b55",
+    "libduckdb_static.a": "2aa14577c9fe027aa07f422ed1e92bb5f8b0312df61cb6f42fd386c0f2c991d1",
+    "libjson_extension.a": "457f4390510dd2239edd93610f4c8a909ef2f7f83e0bf779a0f8f7db8baab24d",
+    "libparquet_extension.a": "2f50bcc7e00672144ddd7612e43601b3e0df025def6ff4aff54b225a5414d752"
+  },
+  "macos-arm64": {
+    "libcore_functions_extension.a": "04afa455403f58b47049305d214b67f09c7ef6f8f1df31e0444b831d35b08c00",
+    "libduckdb_static.a": "f2a263301f663ce554fae98f68692f23e6569d505ac801f3b613ad0ac93c3ced",
+    "libjson_extension.a": "012af7566f8768a7653eb1271fb3b0bbbec43b5d8817f2d711ed6788b32e6d36",
+    "libparquet_extension.a": "865d22fd26f135cd18d2c80796a58b41d64d1d268bd5010f632976eb708ddfbe"
+  },
+  "windows-x64": {}
+}

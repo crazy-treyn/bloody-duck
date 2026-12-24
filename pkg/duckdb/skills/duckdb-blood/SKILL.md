@@ -10,9 +10,17 @@ Use this skill for the experimental Blood client. This snapshot targets Blood 0.
 ## Work from the app package
 
 - Check `blood --version`, `package.blood`, any enclosing `workspace.blood` and its lock. For an installed client, `blood pkg info duckdb --json` gives the exact commit and `cache_path`. Read public definitions in `cache_path/src/` for the native driver. Query `duckdb.arrow` or `duckdb.sql` separately for adapter signatures. Their `.blood` files are directly in the respective `cache_path` directories. Edit application sources outside the package cache.
-- For a new dependency, place the [project launcher](https://github.com/crazy-treyn/duckdb-blood/blob/master/duckdb-blood.py) beside the app’s `package.blood`. Use the copy from the requested checkout when available. Run `python3 duckdb-blood.py add`. It pins a Git commit and grants the driver FFI. Use `--rev FULL_SHA` for a specific initial revision. Keep the launcher, manifest and lock together.
-- Add `--arrow` for `duckdb.arrow` and Blood `arrow`. Add `--sql` for `duckdb.sql` and Blood `sql`, including their Clock grants. Repeating `add` reuses the existing pin. Leave unrelated capabilities alone.
-- Use `python3 duckdb-blood.py test`, `python3 duckdb-blood.py run` and `python3 duckdb-blood.py build --release` in a consumer. In the driver checkout use `./scripts/with-duckdb.sh blood test --release`. Windows uses `python` and `python scripts/with-duckdb.py blood test --release` in an x64 Developer PowerShell with LLVM. The launcher restores locked dependencies and supplies checked native libraries. Static DuckDB linking is the default. Linux supports `DUCKDB_LINK=shared` for local iteration.
+- For a new dependency select the host branch and run **one** command from the package directory. Use Git credentials with read access to the repository. The package ships native libraries. No installer, Python, compiler wrapper, environment variables or system DuckDB are needed.
+
+| Build target | Command |
+| --- | --- |
+| Linux x86-64 glibc | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb --allow-ffi` |
+| macOS 15+ Apple Silicon | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/macos-arm64 --path duckdb --allow-ffi` |
+| Windows x64 | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path duckdb --allow-ffi` |
+
+- Blood exposes the `duckdb` namespace directly. Commit `package.blood` and `package.lock`. On a fresh checkout run `blood pkg fetch`. A lockfile selects a platform. Keep the same platform and revision for every adapter. Confirm the requested target before changing an existing pin.
+- For Arrow, repeat the matching command with `--path duckdb.arrow` in place of `--path duckdb`. For SQL, add `blood pkg add sql --caps Clock`, then repeat the driver command with `--path duckdb.sql` and append `--caps Clock`. Keep `--allow-ffi` on DuckDB packages. Leave unrelated grants alone.
+- Run ordinary `blood test`, `blood run` and `blood build --release` from the app. When modifying the driver's source checkout on `master`, use its [contributor instructions](https://github.com/crazy-treyn/duckdb-blood#build-from-source).
 
 ## Pick the smallest API that fits
 
@@ -101,4 +109,4 @@ test "read list values through borrowed Arrow columns" {
 
 ## Verify the change
 
-Run the relevant tests with the launcher, then `blood check`, `blood lint` and a release build for executables. Include null, empty and failure cases when relevant. For linker errors, confirm the wrapper, native target and pinned versions using the [build requirements](https://github.com/crazy-treyn/duckdb-blood#build-from-source). Use the packaged `tools/` from the same commit as the client.
+Run `blood test`, then `blood check`, `blood lint` and a release build for executables. Cover null, empty and failure cases when relevant. For linker errors, confirm the compiler, package branch and build target using the [install guide](https://github.com/crazy-treyn/duckdb-blood#install-in-your-application). Check that the cached driver contains its `native/` directory. Run `blood pkg fetch` to verify the locked files.

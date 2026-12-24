@@ -1,6 +1,6 @@
 # Native DuckDB guide
 
-Start with the [sales application](../examples/sales/main.blood). Add the [native package](../pkg/duckdb/package.blood) with `allow_ffi: true` and provide `duckdb.Engine` at the application boundary. Driver functions generally declare `needs { duckdb.Engine } fails { duckdb.Error }`. Use `?` to propagate failures and `defer` to release linear resources, including on early return.
+Start with the [sales application](../examples/sales/main.blood). Add the [native package](../README.md#install-in-your-application) with `allow_ffi: true` and provide `duckdb.Engine` at the application boundary. Driver functions generally declare `needs { duckdb.Engine } fails { duckdb.Error }`. Use `?` to propagate failures and `defer` to release linear resources, including on early return.
 
 ## Open and configure
 

@@ -16,7 +16,7 @@ NAME = f"duckdb-blood-{VERSION}"
 
 # Require a complete checkout, even when packaging before the first Git commit.
 REQUIRED = {
-    ".": ".gitattributes .gitignore README.md RELEASING.md LICENSE workspace.blood package.lock duckdb-blood.py",
+    ".": ".gitattributes .gitignore README.md RELEASING.md LICENSE workspace.blood package.lock",
     ".github/workflows": "native.yml",
     "assets": "icon.svg",
     "bench": "README.md compile.py main.blood native.c package.blood run.sh streaming.py workloads.blood workloads.sh",
@@ -26,10 +26,9 @@ REQUIRED = {
         "nested_write.blood view.blood append_tests.blood reader_tests.blood temporal_tests.blood "
         "nested_read_tests.blood nested_write_tests.blood view_tests.blood"
     ),
-    "pkg/duckdb": "LICENSE README.md package.blood",
+    "pkg/duckdb": "LICENSE README.md package.blood DuckDB-THIRD-PARTY-NOTICES.txt",
     "pkg/duckdb/skills/duckdb-blood": "SKILL.md",
     "pkg/duckdb/skills/duckdb-blood/agents": "openai.yaml",
-    "pkg/duckdb/tools": "shared-clang static-clang windows-clang.c with-duckdb.py with-duckdb.sh",
     "pkg/duckdb/src": (
         "arrow.c arrow_bridge.blood bridge.c bulk.blood bulk.c client.blood columns.c control.blood "
         "describe.blood engine.blood extensions.blood json.c nested.blood nested.c params.c "
@@ -42,11 +41,12 @@ REQUIRED = {
     "research": "architecture.md developer-experience.md",
     "research/probe": ".gitignore lib.blood package.blood reference.c run.sh",
     "scripts": (
-        "build-native.py check-abi.py measure-size.sh package-release.py ci-linux.sh test-cache.sh "
+        "build-native.py build-windows-engine.ps1 check-abi.py compact-linux.sh measure-size.sh "
+        "package-client.py package-release.py client-libraries.json repack_windows.py ci-linux.sh test-cache.sh "
         "test-consumer.sh test-docs.sh test-engine-tsan.sh test-native.sh test-ownership.sh test.sh verify-release.sh "
-        "with-duckdb.py with-duckdb.sh"
+        "shared-clang static-clang windows-clang.c with-duckdb.ps1 with-duckdb.sh"
     ),
-    "tests": "arrow_layout.c bulk.c installation.py native_bundle.py native_stress.c vector_views.c",
+    "tests": "arrow_layout.c bulk.c installation.py native_bundle.py native_stress.c vector_views.c windows-install.ps1",
     "tests/consumer": "main.blood package.blood.in",
 }
 
@@ -72,7 +72,7 @@ def sources():
                 if name == "AGENTS.md":
                     continue
                 if name == "LICENSE" or name.endswith((
-                    ".md", ".blood", ".blood.in", ".c", ".h", ".py", ".sh", ".svg", ".yml", ".yaml", "-clang",
+                    ".md", ".blood", ".blood.in", ".c", ".h", ".py", ".sh", ".ps1", ".svg", ".yml", ".yaml", "-clang",
                 )):
                     raise SystemExit(f"Source outside the release allowlist: {path}")
                 continue

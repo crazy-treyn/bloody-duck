@@ -31,4 +31,4 @@ DUCKDB_LINK=shared ./scripts/test-native.sh
 ./scripts/test-ownership.sh
 ./scripts/test-consumer.sh
 ./scripts/test-docs.sh
-python3 tests/installation.py
+python3 scripts/package-client.py --test

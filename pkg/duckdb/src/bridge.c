@@ -1,4 +1,13 @@
 // Helpers for the shared environment lifetime and length-delimited UTF-8 views.
+// Distribution manifests set exactly one of these. A package lock pins its
+// platform, so report a mismatch before the linker sees a foreign archive.
+#if defined(BLOODDUCK_LINUX_X64) && (!defined(__linux__) || !defined(__x86_64__))
+#error "This duckdb package targets Linux x64. Select the pkg branch for your build platform."
+#elif defined(BLOODDUCK_MACOS_ARM64) && (!defined(__APPLE__) || !defined(__aarch64__))
+#error "This duckdb package targets macOS arm64. Select the pkg branch for your build platform."
+#elif defined(BLOODDUCK_WINDOWS_X64) && (!defined(_WIN32) || !defined(_M_X64))
+#error "This duckdb package targets Windows x64. Select the pkg branch for your build platform."
+#endif
 #define DUCKDB_V2_API_ALLOW_UNSTABLE 1
 #include "duckdb/duckdb_v2.h"
 #include "duckdb/duckdb_static_extension.h"

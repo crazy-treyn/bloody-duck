@@ -1,11 +1,11 @@
 # duckdb
 
-An experimental embedded client for Blood 0.0.22 using DuckDB 2.0.1’s v2 C API, including unstable functions. The [launcher](../../duckdb-blood.py) adds the dependency with `allow_ffi: true`. The package includes its [build tools](tools) for Linux x86-64 with glibc, Apple Silicon macOS and Windows x64. The default links DuckDB into the application.
+An experimental embedded client for Blood 0.0.22 using DuckDB 2.0.1’s v2 C API, including unstable functions. The [platform packages](https://github.com/crazy-treyn/duckdb-blood#install-in-your-application) include the compiled DuckDB engine. Add the package with `blood pkg add` and `--allow-ffi`, then use ordinary `blood run`, `blood test` and `blood build --release` commands.
 
 Provide `duckdb.Engine` and use `duckdb.open_memory()?` or `duckdb.open(path)?`. Create a connection per concurrent worker with `db.connect()?` and close each linear handle with `defer`. Use prepared parameters for application data.
 
-The [agent skill](skills/duckdb-blood/SKILL.md) travels with the package. Run `python3 duckdb-blood.py skill --path` to point an agent to your locked version.
+The [agent skill](skills/duckdb-blood/SKILL.md) travels with the package. Find it under `skills/duckdb-blood/SKILL.md` in the `cache_path` printed by `blood pkg info duckdb --json`.
 
-The full source distribution includes the [native guide](../../research/developer-experience.md), [sales example](../../examples/sales/main.blood) and [build instructions](../../README.md). The optional adapters live in sibling packages.
+The full source distribution includes the [native guide](https://github.com/crazy-treyn/duckdb-blood/blob/master/research/developer-experience.md), [sales example](https://github.com/crazy-treyn/duckdb-blood/blob/master/examples/sales/main.blood) and [build instructions](https://github.com/crazy-treyn/duckdb-blood/blob/master/README.md). The optional adapters live in sibling packages.
 
-[MIT license](LICENSE) · [DuckDB notice](src/duckdb/LICENSE)
+[MIT license](LICENSE) · [DuckDB notice](src/duckdb/LICENSE) · [Third-party notices](DuckDB-THIRD-PARTY-NOTICES.txt)
