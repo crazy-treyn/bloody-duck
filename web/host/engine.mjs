@@ -2,10 +2,13 @@ import { AsyncDuckDB, DuckDBDataProtocol, VoidLogger } from '@duckdb/duckdb-wasm
 import { tableFromIPC } from 'apache-arrow'
 import { extensionConfig, loadExtensions } from '../extensions/extensions.mjs'
 import { connection, serial } from './connection.mjs'
+import { createPrivateAuth, PRIVATE_URL_PREFIX } from './grants.mjs'
+import { privateFiles } from './private.mjs'
 import { checkSize, copyInput } from './wire.mjs'
 
 const WASM = new URL('duckdb-base.wasm', import.meta.url)
 const WORKER = new URL('duckdb-browser-base.worker.js', import.meta.url)
+const PRIVATE_WORKER = new URL('duckdb-private.worker.js', import.meta.url)
 const MiB = 1024 * 1024
 
 // Only metadata is decoded on the JS side. Application queries
@@ -19,10 +22,11 @@ function scalar(bytes) {
 // The upstream worker clears pending tasks on error without rejecting the
 // corresponding promises. Reject every outstanding operation on failure,
 // including concurrent connections and out-of-band cancellation.
-function startWorker() {
-  const worker = new Worker(WORKER)
+function startWorker(url = WORKER) {
+  const worker = new Worker(url)
   const db = new AsyncDuckDB(new VoidLogger(), worker)
   const waiting = new Set()
+  const stops = new Set()
   let failure
 
   function terminate(reason = Error('DuckDB worker terminated')) {
@@ -32,12 +36,29 @@ function startWorker() {
     worker.removeEventListener('messageerror', fail)
     db.detach()
     worker.terminate()
-    for (const reject of waiting) reject(failure)
+    for (const stop of Array.from(stops)) {
+      try {
+        stop(failure)
+      } catch {
+        /* termination callbacks must not prevent cleanup */
+      }
+    }
+    stops.clear()
+    for (const reject of Array.from(waiting)) reject(failure)
     waiting.clear()
   }
 
   function fail(event) {
     terminate(Error(event.message || 'DuckDB worker failed'))
+  }
+
+  function onStop(callback) {
+    if (failure) {
+      callback(failure)
+      return () => {}
+    }
+    stops.add(callback)
+    return () => stops.delete(callback)
   }
 
   worker.addEventListener('error', fail)
@@ -61,6 +82,14 @@ function startWorker() {
     db,
     run,
     terminate,
+    onStop,
+    postMessage(message, transfer) {
+      if (failure) throw failure
+      worker.postMessage(message, transfer)
+    },
+    get failure() {
+      return failure
+    },
     get stopped() {
       return !!failure
     },
@@ -74,21 +103,23 @@ function filePath(name, prefix = 'files/') {
   return prefix + name
 }
 
-// The host names each remote object up front. SQL gets access to these
-// aliases, never a general HTTP filesystem or any credentials. Use the
-// read-only HTTP protocol for public S3 object URLs as well.
+// privateFiles() has already validated aliases and canonicalized public URLs.
+// SQL gets only these aliases, never a general HTTP filesystem or credentials.
 function remoteEntries(files) {
-  if (!files || typeof files !== 'object' || Array.isArray(files)) {
-    throw TypeError('remoteFiles must map names to HTTPS URLs')
-  }
-  return Object.entries(files).map(([name, value]) => {
-    if (typeof value !== 'string') throw TypeError('Expected an HTTPS URL')
-    const url = new URL(value)
-    if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
-      throw TypeError('Expected an HTTPS URL without user information or fragment')
-    }
-    return [filePath(name, 'remote/'), url.href]
-  })
+  return Object.entries(files).map(([name, url]) => ['remote/' + name, url])
+}
+
+// Running statements and open streams keep a DuckDB pending query alive in
+// the worker, so the private worker defers file cache invalidation while
+// queries are in flight. Before a new statement runs after a grant change,
+// wait for stale running statements to finish and interrupt stale streams
+// through each connection's own queue. Their completion/discard messages
+// release the pending query, letting the worker flush invalidation before the
+// new statement starts. A connection that is closing rejects instead.
+export async function settleStreams(connections, generation) {
+  const pending = []
+  for (const conn of connections) pending.push(conn.settle(generation))
+  await Promise.all(pending)
 }
 
 /** Open an isolated in-memory database. Use trusted SQL and Arrow data. */
@@ -97,6 +128,8 @@ export async function openEngine({
   files = false,
   extensions = [],
   remoteFiles = {},
+  presignedFiles,
+  s3,
   allowFullReads = false,
 } = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * MiB) {
@@ -104,11 +137,26 @@ export async function openEngine({
   }
   if (typeof files !== 'boolean') throw TypeError('files must be a boolean')
   if (typeof allowFullReads !== 'boolean') throw TypeError('allowFullReads must be a boolean')
-  const remote = remoteEntries(remoteFiles)
+  const { publicFiles, paths: granted, prepare } = privateFiles({ remoteFiles, presignedFiles, s3 })
+  const remote = remoteEntries(publicFiles)
+  const privateMode = granted.length > 0
   const config = extensionConfig(extensions)
   const requested = [...extensions]
-  const worker = startWorker()
-  const { db, run, terminate } = worker
+  const engineWorker = startWorker(privateMode ? PRIVATE_WORKER : WORKER)
+  const { db, run, terminate, onStop } = engineWorker
+  let grantGeneration = 0
+  const privateAuth = privateMode
+    ? createPrivateAuth({
+        prepare,
+        postMessage: (message, transfer) => engineWorker.postMessage(message, transfer),
+        onPublish() {
+          grantGeneration++
+        },
+        onStop,
+        isStopped: () => engineWorker.stopped,
+        failure: () => engineWorker.failure,
+      })
+    : null
   const timer = setTimeout(() => terminate(Error('DuckDB startup timed out')), 60000)
   let version, platform
   try {
@@ -145,15 +193,23 @@ export async function openEngine({
       }
       await loadExtensions(db, id, requested)
       if (files) await db.runQuery(id, "SET allowed_directories = ['files/']")
-      if (remote.length) {
+      if (remote.length || granted.length) {
         for (const [path, url] of remote) {
           await db.registerFileURL(path, url, DuckDBDataProtocol.HTTP, false)
         }
+        // SQL sees the alias. Only the private worker gets the corresponding
+        // signed URL or temporary credentials, through the grant message.
+        for (const path of granted) {
+          await db.registerFileURL(path, PRIVATE_URL_PREFIX + path, DuckDBDataProtocol.HTTP, false)
+        }
         // Each path contains only the checked ASCII file name and our prefix.
-        const paths = remote.map(([path]) => "'" + path + "'").join(',')
-        await db.runQuery(id, 'SET allowed_paths = [' + paths + ']')
+        const allowed = [...remote.map(([path]) => path), ...granted]
+          .map((path) => "'" + path + "'")
+          .join(',')
+        await db.runQuery(id, 'SET allowed_paths = [' + allowed + ']')
       }
       await db.runQuery(id, 'SET enable_external_access = false')
+      if (privateAuth) await privateAuth.authenticate()
       await db.disconnect(id)
     })
   } catch (error) {
@@ -165,8 +221,10 @@ export async function openEngine({
 
   const control = serial()
   const connections = new Set()
+  const authenticate = privateAuth ? privateAuth.authenticate : null
+  const settle = privateMode ? () => settleStreams(connections, grantGeneration) : undefined
   let closing
-  const available = () => !closing && !worker.stopped
+  const available = () => !closing && !engineWorker.stopped
 
   // Snapshot earlier SQL on every connection before queuing a multi-step
   // operation. Later SQL sees the new control.idle promise and waits for it.
@@ -206,6 +264,9 @@ export async function openEngine({
           available,
           control,
           exclusive,
+          authenticate,
+          generation: () => grantGeneration,
+          settleStreams: settle,
           onClose: () => connections.delete(conn),
         })
         connections.add(conn)
@@ -233,7 +294,7 @@ export async function openEngine({
       return fileOperation(name, (path) => db.dropFile(path))
     },
     close() {
-      if (worker.stopped && !closing) return Promise.resolve()
+      if (engineWorker.stopped && !closing) return Promise.resolve()
       closing ??= control.idle
         .then(async () => {
           const all = await Promise.allSettled(Array.from(connections, (conn) => conn.api.close()))

@@ -59,6 +59,7 @@ try {
     'sales.html',
     'engine.js',
     'duckdb-browser-base.worker.js',
+    'duckdb-private.worker.js',
     'duckdb-base.wasm',
     'NOTICE.txt',
     ...['json', 'parquet'].map((ext) => 'extensions/v2.0.1/wasm_eh/' + ext + '.duckdb_extension.wasm'),
@@ -93,7 +94,7 @@ try {
     'src/wire.blood',
   ])
     await source('web/duckdb.web/' + file, 'duckdb.web/' + file)
-  const guide = (await readFile(join(root, 'web/duckdb.web/README.md'), 'utf8')).replace(
+  const guide = (await readFile(join(root, 'web/duckdb.web/README.md'), 'utf8')).replaceAll(
     '/tree/master/',
     '/tree/' + revision + '/'
   )

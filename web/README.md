@@ -1,7 +1,7 @@
 # DuckDB for Blood in a browser
 
 > [!WARNING]
-> Experimental. This package targets Blood 0.0.22 and the `v2.0.1` engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. The host uses version-specific worker methods. Keep the client, engine, worker and extensions at one revision.
+> Experimental. This package targets Blood 0.0.22 and the `v2.0.1` engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. The host uses version-specific worker methods. Keep the client, engine, workers and extensions at one revision.
 
 The [Blood application](demo/app.blood) runs in the page. It writes SQL requests, chooses when to fetch each batch and reads Arrow data. A small [JavaScript module](host/bridge.mjs) connects it to DuckDB-Wasm inside a dedicated Web Worker. The database lives in that worker's memory. All files can live on a static host. Only queries for remote objects need an external data source.
 
@@ -16,7 +16,7 @@ blood pkg info duckdb.web --json
 
 1. Open `cache_path` from the second command. Copy its `browser/` directory to your own `site/` directory. The cache is managed by Blood. Commit your manifest and lockfile.
 2. Serve `site/` over HTTPS or localhost with the [headers below](#deploy). The [browser workflow](../.github/workflows/browser.yml) also produces a ZIP containing this site. You can serve the extracted ZIP directly.
-3. Open `/`. Try **Local sales** for 750 cents, **Stream 1M rows** for a sum of 500,000,500,000 and **Amazon S3** for a live Parquet read. The demo starts a fresh worker per run. Open `/sales.html` for the smallest example.
+3. Open `/`. Try **Local sales** for 750 cents, **Stream 1M rows** for a sum of 500,000,500,000 and **Amazon S3** for a live public Parquet read. The demo starts a fresh worker per run and keeps its public object. Open `/sales.html` for the smallest example.
 
 There is no installer, separate DuckDB download, CDN or build step for the demo. The Blood package uses the built-in `arrow` package and needs no `--allow-ffi`. The native `duckdb`, `duckdb.sql` and `duckdb.arrow` packages are for other targets.
 
@@ -100,9 +100,111 @@ The browser requests only the data it needs. In the [live test](checks/remote.mj
 The test opens each site with no service worker and verifies the size probe, every HTTP 206 response, `Range`, `Content-Range`, lengths and SQL values. It rejects unexpected origins and confirms that an unlisted path fails. The local HTTP server only serves static assets. Neither Parquet file is packaged. Byte counts exclude HTTP headers, code downloads and the bodyless HEAD requests. Small files, different columns, filters or a changed object can yield very different transfer sizes.
 
 - Use HTTPS object URLs that support CORS for the page's origin, HEAD and GET, single byte ranges and a readable `Content-Length`. Configure the bucket for `Range` if required by its CORS policy. Prefer a direct regional URL without redirects. A public object can still block browsers.
-- Use public data only. This client supports named HTTPS reads. It has no AWS credential provider, bucket discovery, `s3://` signing or upload API. Keep secrets out of URLs, errors and logs. Use the aliases only as inputs. A SQL write to an alias can shadow a file in worker memory.
+- For this public path, use public data and named HTTPS reads only. Private objects use the opt-in [private S3 path](#read-a-private-s3-object-experimental) below. Use aliases only as inputs; a SQL write to a public alias can shadow a file in worker memory.
 - The host sets `forceFullHTTPReads: false` and disables full-read fallback by default. Set `allowFullReads: true` only if a full download is acceptable. This option cannot impose a network byte limit. A server might ignore the Range header.
 - A synchronous HTTP request can stall the worker. For a hard stop, call `host.terminate()` and discard the database. The demo offers **Stop query** and stops the S3 query after 60 seconds. Real applications should pick their own deadline.
+
+## Read a private S3 object (experimental)
+
+**Start with a presigned GET URL for one file.** Your app can give the browser a link that expires in minutes. If the user needs to read several objects under one IAM policy, use temporary credentials instead. Either way, DuckDB reads the bytes directly from storage. No extra installation is needed.
+
+Use these options with `attach(app, state, options)` or `openEngine(options)`. The [starter](#build-your-app) shows when to drain and close the host. In Blood the same query works with either method.
+
+```sql
+SELECT count(*) AS rows
+FROM read_parquet('remote/sales.parquet')
+```
+
+### Presigned GET
+
+For a single read, pass `presignedFiles: { 'sales.parquet': signedGetUrl }`. A string is used as supplied and never renewed. For a longer session, give the host an async function that obtains a fresh grant from your authenticated application. Here `/api/sales-link` is a route you provide. It returns JSON containing a URL and an ISO 8601 expiry time.
+
+```js
+const host = await attach(app, state, {
+  extensions: ['parquet'],
+  presignedFiles: {
+    'sales.parquet': async () => {
+      const response = await fetch('/api/sales-link', { cache: 'no-store' })
+      if (!response.ok) throw Error('Could not authorize sales data')
+      const { url, expiration } = await response.json()
+      return { url, expiration: new Date(expiration) }
+    }
+  }
+})
+```
+
+Renewals must keep the same HTTPS origin and path. The signature and other query parameters can change. Use a direct link with no redirects. The worker probes the file with `GET` and `Range: bytes=0-0`, so the signer only needs to authorize GET.
+
+### Temporary S3 credentials
+
+Use an authenticated provider such as a Cognito identity or STS role session. The provider must return `accessKeyId`, `secretAccessKey`, `sessionToken` and a future `expiration` as a JavaScript `Date`. Here `getReaderSession` is your application's provider. There is no automatic AWS profile, environment or instance lookup in the browser.
+
+```js
+const host = await attach(app, state, {
+  extensions: ['parquet'],
+  remoteFiles: { 'sales.parquet': 's3://my-bucket/dir/sales.parquet' },
+  s3: { region: 'us-east-1', credentials: getReaderSession }
+})
+```
+
+The worker uses DuckDB-Wasm's S3 signer for a ranged HEAD and subsequent GETs. Set the bucket's region explicitly. Keys must consist of simple path segments using letters, digits, dots, underscores, tildes or hyphens. Empty segments, `.`, `..`, globs, percent escapes and bucket listings are unsupported. For other key names, use a presigned URL.
+
+Normally the worker uses a regional address such as `https://my-bucket.s3.us-east-1.amazonaws.com/dir/sales.parquet`. If any configured bucket contains a dot, all the engine's S3 objects use regional path-style addresses. For an S3-compatible service you can set `s3.endpoint` to a trusted HTTPS origin, such as `https://storage.example.com`. That service receives signed requests and the session token. Use credentials issued for that service and keep endpoint selection under application control.
+
+### Access, renewal and CORS
+
+- Only the named, read-only aliases are registered. Use distinct [file names](#query-a-public-s3-object) across both maps. Keep application SQL trusted. Anyone who can inspect the page can use the grant until it expires. Limit IAM to `s3:GetObject` on the exact keys and any required KMS decryption permission. Never embed permanent keys. Requests and data transfer may incur charges.
+- The engine checks providers on open and before subsequent statements, prepared execution and stream reads. It reuses the current grant until renewal is due. Failed renewal stops the operation with a sanitized error and a later call can try again. A request can outlive its grant. The client never automatically replays SQL. Rollback and teardown remain available. See [streams and grant changes](#streams-and-grant-changes) for open streams.
+- Treat signed links as bearer credentials. Keep them and credentials out of SQL, logs, telemetry, caches and builds. The host reports provider failures generically. Browsers can still show URLs in network and CORS diagnostics.
+- Query immutable objects or presign one specific version. A refresh must keep pointing to the same data. Size checks cannot detect every in-place change.
+- Ranged GETs require `206 Partial Content` with readable `Content-Range` and `Content-Length`. A response that ignores the range may still transfer the entire object before the worker rejects it. `allowFullReads` only applies to public files. Use a deadline and `host.terminate()` if a request stalls.
+- Allow the page's exact origin in [bucket CORS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ManageCorsUsing.html) and the object in the [worker policy](#deploy). Signing authorizes the read. CORS determines whether the browser can see the response.
+
+For presigned GETs, replace `https://app.example.com` with your app origin in this bucket CORS rule.
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://app.example.com"],
+    "AllowedMethods": ["GET"],
+    "AllowedHeaders": ["Range"],
+    "ExposeHeaders": ["Content-Range"],
+    "MaxAgeSeconds": 300
+  }
+]
+```
+
+For temporary credentials, also allow HEAD and the signing headers.
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://app.example.com"],
+    "AllowedMethods": ["GET", "HEAD"],
+    "AllowedHeaders": [
+      "Range",
+      "Authorization",
+      "x-amz-date",
+      "x-amz-content-sha256",
+      "x-amz-security-token"
+    ],
+    "ExposeHeaders": ["Content-Range"],
+    "MaxAgeSeconds": 300
+  }
+]
+```
+
+You can test with an existing object. Ask its owner for a [presigned GET](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html) or a short-lived session scoped to one file, and confirm CORS allows your origin. The [maintainer checks](../RELEASING.md#private-s3-checks) cover real AWS with your grant, a live signed link on Cloudflare R2, and both authorization methods against a local S3-compatible store.
+
+### Streams and grant changes
+
+DuckDB caches file bytes under the alias. When a private grant changes, whether renewed, rotated or revoked, the next new statement on **any** connection of the same engine closes streams that were opened under an earlier grant. Their pending and later `next` calls reject with:
+
+```text
+DuckDB stream was closed because private file access changed
+```
+
+Call `close()` on such a stream; it resolves. Then run a new query to continue. A stream that was fully read or closed before the grant changes is unaffected. A stream on the same connection as the new statement still gets the existing `Close the active DuckDB stream first` error. Public-file and local engines are unchanged.
 
 ## API and ownership
 
@@ -137,15 +239,15 @@ Read the [client methods](duckdb.web/src/client.blood), [events and errors](duck
 
 ## Deploy
 
-Keep `engine.js`, `duckdb-browser-base.worker.js`, `duckdb-base.wasm` and `NOTICE.txt` together with your app. Retain `extensions/v2.0.1/wasm_eh/` for any requested extensions. Deploy matching versions atomically. The starter and demo pages, scripts and app binaries are optional for a custom site. Serve `.wasm` as `application/wasm` and `.js` as `text/javascript`. Use HTTP on localhost or HTTPS. Opening the files directly via `file://` will fail.
+Keep `engine.js`, `duckdb-browser-base.worker.js`, `duckdb-private.worker.js`, `duckdb-base.wasm` and `NOTICE.txt` together with your app. `duckdb-private.worker.js` is fetched only when private files are configured. Retain `extensions/v2.0.1/wasm_eh/` for any requested extensions. Deploy matching versions atomically. The starter and demo pages, scripts and app binaries are optional for a custom site. Serve `.wasm` as `application/wasm` and `.js` as `text/javascript`. Use HTTP on localhost or HTTPS. Opening the files directly via `file://` will fail.
 
-One tested Content Security Policy for the page **and worker** is below. Omit the S3 URL for a local-only app. Replace it with the exact objects you allow. No cross-origin isolation or `SharedArrayBuffer` is required for this single-threaded build.
+Apply a Content Security Policy to **both the page and worker scripts**. This example permits one public object. Omit its URL for a local-only app. For private reads, use the exact HTTPS object path without any signed query parameters. Restrict `connect-src` to trusted destinations because a browser can follow redirects before the worker sees the final URL. Allow the signing or identity endpoint on the page if needed. This single-threaded build needs neither cross-origin isolation nor `SharedArrayBuffer`.
 
 ```text
 default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; connect-src 'self' https://duckdb-wasm-test.s3.amazonaws.com/1e5.parquet; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'
 ```
 
-Keep SQL, Arrow inputs, file URLs and the hosting origin trusted. The host disables OPFS, external access except explicit paths, unsigned extensions, automatic extension loading and community extensions. These controls do not make arbitrary SQL safe. The runtime can execute expensive queries and consume browser memory. Errors may include SQL, URLs or data.
+Keep SQL, Arrow inputs, file URLs and the hosting origin trusted. The host disables OPFS, external access except explicit paths, unsigned extensions, automatic extension loading and community extensions. These controls do not make arbitrary SQL safe. The runtime can execute expensive queries and consume browser memory. Errors may include SQL, URLs or data; redact them before collection and never log or persist temporary credentials or signed URLs.
 
 ## Measurements and verification
 
@@ -161,4 +263,4 @@ The [benchmark](checks/bench.mjs) opens a fresh browser process per implementati
 
 The official client uses Arrow JS arrays and BigInt additions. Blood sums typed views using `arrow.sum_i64_view`. This compares these two end-to-end consumers for one workload. Results vary with browser, hardware and query. The benchmark also prints the first scan, UI timer gaps and sampled Linux process-tree memory where available.
 
-For maintainers, see [release checks](../RELEASING.md#browser-package-and-static-site) for pinned builds, installation, offline tests and the opt-in live S3 test. See [component notices](notices/README.md) for upstream sources.
+For maintainers, see [release checks](../RELEASING.md#browser-package-and-static-site) for pinned builds, installation, offline tests and the opt-in public and private S3 checks. See [component notices](notices/README.md) for upstream sources.

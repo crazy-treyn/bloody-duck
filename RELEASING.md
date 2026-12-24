@@ -44,7 +44,7 @@ For a downloaded artifact, compare its SHA-256 to the hash printed by the build 
 
 ## Browser package and static site
 
-The [browser workflow](.github/workflows/browser.yml) checks the separate [web workspace](web/README.md). It builds the site, checks the generated Git package, installs into a new application and restores it offline. The tests run the installed application in Chromium, Firefox and WebKit in a network-disabled container. The demo and packaged site must have identical bytes. Push and manual builds keep the ZIP for 14 days. Manual runs verifying a published site skip artifact upload because they exercise the already distributed files. Pull request checks skip artifact upload and live public data.
+The [browser workflow](.github/workflows/browser.yml) checks the separate [web workspace](web/README.md). It builds the site, checks the generated Git package, installs into a new application and restores it offline. The tests run the installed application in Chromium, Firefox and WebKit in a network-disabled container. The packaged site includes `duckdb-private.worker.js` beside the base worker; the public demo does not load it. The demo and packaged site must have identical bytes. Push and manual builds keep the ZIP for 14 days. Manual runs verifying a published site skip artifact upload because they exercise the already distributed files. Pull request checks skip artifact upload, live public data and private S3 checks.
 
 For a local release build, use Linux, the official Blood 0.0.22 compiler with its notices, Node.js 22.16+ and Info-ZIP. Start in a clean checkout. These are maintainer commands.
 
@@ -59,7 +59,7 @@ npm run package -- "$(git rev-parse HEAD)"
 npm run test:install
 ```
 
-`npm run build` by itself builds the static demo and test fixtures under `build/web/`. `npm run package` rebuilds and stages only the reviewed files, with checksums and [third-party notices](web/notices/README.md). Supply the full Git revision to enforce clean source and pin the package guide. Omit it only for local experiments or an unpacked source archive. The ZIP is `build/duckdb-blood-0.1.0-browser.zip` with a separate SHA-256 file. Check the hash and the extracted `SHA256SUMS` before distribution.
+`npm run build` builds the static demo and test fixtures under `build/web/`. `npm run package` rebuilds and stages only the reviewed files, with checksums and [third-party notices](web/notices/README.md). Supply the full Git revision to enforce clean source and pin the package guide. Omit it only for local experiments or an unpacked source archive. Verify the hash of `build/duckdb-blood-0.1.0-browser.zip` and its extracted `SHA256SUMS`, including both workers, before distribution. `npm test` runs the Node unit checks and the offline browser suite with synthetic private grants. `npm run test:node` runs the Node unit checks alone; `npm run test:presigned` runs the live signed-link check described below.
 
 Use the workflow's pinned Playwright container, or install matching browser dependencies locally. These commands run from `web/` after the installation check.
 
@@ -71,7 +71,52 @@ npm run bench
 
 Run `npm run test:remote` or dispatch the browser workflow with `live` enabled to [test real S3 reads](web/README.md#query-a-public-s3-object). This sends requests to two public object URLs. Record HTTP ranges, byte totals and query results. If an object changes, verify the new data independently before updating assertions. Use `node checks/server.mjs --remote` for local interactive testing, or omit `--remote` for a policy that only allows requests to the static origin.
 
-Publish the prepared `build/web/package/` tree on `pkg/wasm32`, preserving the previous package commit and binary attributes. Use the same source, generated tree and `npm run test:install -- <full-package-commit>` for a clean GitHub installation. Rerun the installed browser tests. Dispatch the browser workflow at the same source revision with `published` and `live` enabled to verify the published package checksums, compare its contents and test the exact distributed binaries. Blood uses the host Clang and `wasm-ld`, so locally compiled application binaries and ZIP checksums can vary across LLVM versions. Keep development on the source branch.
+### Private S3 checks
+
+The following checks are optional. The default browser suite needs no live storage or cloud credentials.
+
+**Local S3-compatible store.** After a local installation check, run the following from the repository root on Linux x86-64. This is also the browser workflow's `private_s3` input.
+
+```sh
+web/checks/private-s3.sh
+```
+
+The script uses Docker or Podman, GNU `timeout`, OpenSSL in the container, `curl` and `npm`. It downloads pinned Silo, Parquet and test dependencies. The browsers and private Silo store then run together in a container without external networking. The suite verifies presigned GETs and scoped STS sessions in Chromium, Firefox and WebKit, checks HTTP ranges and denial cases, and exercises grant renewal. It runs 16 scenarios per browser, including `open-stream-presigned-renewal`, `open-stream-sts-renewal`, `open-stream-presigned-revoked` and `open-stream-sts-revoked`. Set `DUCKDB_PRIVATE_S3_TRIALS` to a comma-separated list of exact scenario names or prefixes ending in `*` to run a subset, for example `DUCKDB_PRIVATE_S3_TRIALS='open-stream-*' web/checks/private-s3.sh`. The default site is `build/web/installed`. Set `DUCKDB_WEB_SITE` to an absolute path to test another build. No AWS account is used.
+
+In a local run on 24 December 2026, the packaged site was rebuilt with the final fix, and `npm run test:node` passed 59 tests, the offline suite passed in all three browsers, and the public S3 and Cloudflare R2 checks passed. A statement now settles older work on other connections before it runs, including `prepare()`, because binding a table function reads the private file. Before the fix, with a stream open on connection A, a query on connection B after the grant was revoked still succeeded with a 472-byte Arrow result and 0 network requests. After the fix, all four open-stream scenarios passed in Chromium, Firefox and WebKit. On renewal, B's query made fresh range reads with the renewed grant (12 reads, 246,176 bytes presigned / 246,174 bytes STS) and A's stream rejected. On revocation, B's query was denied by the store (HTTP 403) with 0 rows; after a valid grant returned, both connections queried again with fresh reads (19 reads, 369,264 / 369,261 bytes). The full 16-scenario run is saved at `build/web/private-s3-verification.txt`. GitHub Actions, live AWS and R2 results for this change are pending.
+
+**Live signed links without an account.** Run `npm run test:presigned` in `web/` with the pinned browsers. [Figshare](https://doi.org/10.6084/m9.figshare.35262004.v1) issues short-lived GET URLs for a public research dataset on Cloudflare R2. Each browser must perform direct ranged reads, renew the link after expiry and return the known row count and sum. The test depends on that public service, dataset and CORS policy. R2 uses an S3-compatible API. This run does not exercise Amazon's service or STS.
+
+**Existing private Amazon S3 object.** Use a Parquet object you are authorized to read. Ask the owner for one short-lived presigned GET URL or temporary credentials scoped to the exact key. The bucket needs [CORS](web/README.md#access-renewal-and-cors) for the test page, by default `http://127.0.0.1:4173`. This read-only check creates no bucket or cloud resources.
+
+Run `node checks/private-aws.mjs` in `web/` with Chromium installed. Pipe one JSON object from a trusted credential provider over standard input. Avoid credentials or signed URLs in arguments, source, CI, logs and traces. The checker accepts either of these shapes.
+
+```json
+{
+  "url": "<presigned HTTPS GET URL>",
+  "expectedRows": 100000
+}
+```
+
+```json
+{
+  "uri": "s3://<bucket>/<key>",
+  "region": "<region>",
+  "credentials": {
+    "accessKeyId": "<temporary access key id>",
+    "secretAccessKey": "<temporary secret access key>",
+    "sessionToken": "<temporary session token>",
+    "expiration": "<ISO-8601 future time>"
+  },
+  "expectedRows": 100000
+}
+```
+
+`expectedRows` is optional. Use `origin` to select another allowed loopback origin with an explicit port. The check serves `build/web/site` or `DUCKDB_WEB_SITE` and runs a Blood row-count query in Chromium. It requires signed HTTP 206 range reads and confirms that an anonymous ranged GET to the same object returns 403. The denial check runs in Node and does not depend on CORS for error responses. The checker reports only a pass or a sanitized failure.
+
+### Publish the browser package
+
+Publish the prepared `build/web/package/` tree on `pkg/wasm32`, preserving the previous package commit and binary attributes. Use the same source, generated tree and `npm run test:install -- <full-package-commit>` for a clean GitHub installation. Rerun the installed browser tests. Dispatch the browser workflow at the same source revision with `published`, `live` and `private_s3` enabled to verify the published checksums, compare contents and test the exact distributed binaries. Blood uses the host Clang and `wasm-ld`, so locally compiled application binaries and ZIP checksums can vary across LLVM versions. Keep development on the source branch.
 
 ## Linux source release
 

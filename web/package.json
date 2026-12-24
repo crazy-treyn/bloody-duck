@@ -6,8 +6,10 @@
     "build": "node host/build.mjs",
     "package": "node host/package.mjs",
     "test:install": "node checks/install.mjs",
-    "test": "node --test checks/bridge.mjs && node checks/suite.mjs",
+    "test:node": "node --test checks/bridge.mjs checks/grants.mjs checks/private-config.mjs checks/private-runtime.mjs checks/private-aws-input.mjs",
+    "test": "npm run test:node && node checks/suite.mjs",
     "test:remote": "node checks/remote.mjs",
+    "test:presigned": "node checks/presigned.mjs",
     "bench": "node checks/bench.mjs"
   },
   "dependencies": {

@@ -41,6 +41,76 @@ for (const [name, sha256] of Object.entries({
   }
   await writeFile(new URL(name, site), bytes)
 }
+const blocking = new URL(
+  'duckdb-browser-blocking.mjs',
+  import.meta.resolve('@duckdb/duckdb-wasm/dist/duckdb-base.wasm')
+)
+if (
+  createHash('sha256')
+    .update(await readFile(blocking))
+    .digest('hex') !== '65eff8aa71d0a7ad58b91417d27d5e7b8e6a93795e8f9b6316379f49a281a2c7'
+) {
+  throw Error('Checksum mismatch for duckdb-browser-blocking.mjs')
+}
+let blockingMap
+try {
+  blockingMap = JSON.parse(await readFile(new URL(blocking.href + '.map'), 'utf8'))
+} catch {
+  throw Error('Missing or invalid duckdb-browser-blocking.mjs.map')
+}
+if (
+  !blockingMap ||
+  typeof blockingMap !== 'object' ||
+  !Array.isArray(blockingMap.sources) ||
+  !Array.isArray(blockingMap.sourcesContent) ||
+  blockingMap.sources.length !== blockingMap.sourcesContent.length
+) {
+  throw Error('Invalid duckdb-browser-blocking.mjs.map')
+}
+const s3HelperPath = '../src/utils/s3_helper.ts'
+const sha256Path = '../../js-sha256/src/sha256.js'
+const privateS3Sources = new Map()
+for (const [path, sha256] of [
+  [s3HelperPath, 'b876e0c9aa2565fcb8100d70f7ae2596a025d057384c36f265909eb865c7c967'],
+  [sha256Path, '2db6c8e554fbee14672368a0d7551a8ddd841ee96c91526eb7987a0179cfc717'],
+]) {
+  const index = blockingMap.sources.indexOf(path)
+  if (index === -1 || typeof blockingMap.sourcesContent[index] !== 'string') {
+    throw Error('Missing upstream source ' + path + ' in duckdb-browser-blocking.mjs.map')
+  }
+  if (blockingMap.sources.indexOf(path, index + 1) !== -1) {
+    throw Error('Duplicate upstream source ' + path + ' in duckdb-browser-blocking.mjs.map')
+  }
+  const content = blockingMap.sourcesContent[index]
+  if (createHash('sha256').update(content).digest('hex') !== sha256) {
+    throw Error('Checksum mismatch for upstream source ' + path)
+  }
+  privateS3Sources.set(path, content)
+}
+const privateS3Plugin = {
+  name: 'duckdb-private-s3-upstream',
+  setup(build) {
+    build.onResolve({ filter: /^duckdb-wasm:s3$/ }, () => ({
+      path: s3HelperPath,
+      namespace: 'duckdb-upstream',
+    }))
+    build.onResolve({ filter: /^js-sha256$/ }, (args) => {
+      if (args.namespace !== 'duckdb-upstream' || args.importer !== s3HelperPath) return
+      return { path: sha256Path, namespace: 'duckdb-upstream' }
+    })
+    build.onResolve({ filter: /^(crypto|buffer)$/ }, (args) => {
+      if (args.namespace !== 'duckdb-upstream' || args.importer !== sha256Path) return
+      return { path: args.path, external: true }
+    })
+    build.onLoad({ filter: /.*/, namespace: 'duckdb-upstream' }, (args) => {
+      const contents = privateS3Sources.get(args.path)
+      if (contents === undefined) {
+        return { errors: [{ text: 'Unexpected private S3 upstream source ' + args.path }] }
+      }
+      return { contents, loader: args.path === s3HelperPath ? 'ts' : 'js' }
+    })
+  },
+}
 
 const settings = {
   bundle: true,
@@ -54,6 +124,14 @@ await build({
   ...settings,
   entryPoints: [fileURLToPath(new URL('index.mjs', import.meta.url))],
   outfile: fileURLToPath(new URL('engine.js', site)),
+})
+await build({
+  ...settings,
+  format: 'iife',
+  alias: { '@duckdb/duckdb-wasm/blocking': fileURLToPath(blocking) },
+  plugins: [privateS3Plugin],
+  entryPoints: [fileURLToPath(new URL('private-worker.mjs', import.meta.url))],
+  outfile: fileURLToPath(new URL('duckdb-private.worker.js', site)),
 })
 await build({
   ...settings,

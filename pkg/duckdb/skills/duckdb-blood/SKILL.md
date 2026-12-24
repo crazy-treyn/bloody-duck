@@ -1,6 +1,6 @@
 ---
 name: duckdb-blood
-description: Embed DuckDB in Blood applications with duckdb-blood. Use for package setup, static linking, browser Wasm, remote Parquet on S3, parameterized queries, transactions, Blood SQL, Arrow views or batch ingestion, and tests of those integrations.
+description: Embed DuckDB in Blood applications with duckdb-blood. Use for package setup, static linking, browser Wasm, public or private remote Parquet on S3, parameterized queries, transactions, Blood SQL, Arrow views or batch ingestion, and tests of those integrations.
 ---
 
 # DuckDB for Blood
@@ -13,7 +13,13 @@ Use this skill for the experimental Blood client. This snapshot targets Blood 0.
 - Copy the packaged `browser/` assets to the site's static output. Serve `.wasm` as `application/wasm` with the worker on the same origin. Keep `NOTICE.txt`. The app declares its exported symbols in its own `ffi` block. Use `blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm` for the starter. Run `sales.html` in a real browser and check for `Revenue: 750 cents`.
 - Import `loadApplication` and `attach` from `./engine.js`. Give one `duckdb.web.Client` to each host. Export `duckdb_next` and `duckdb_receive` as in the starter. Drain after each event that queued work. Process `client.complete` and handle `.Failed` in Blood. Read `.Result` and `.Batch` bytes during the callback. Request one batch per `next`. Handle `.End` or close early. Close the host before dropping the app handle.
 - Prefer `exec` or `exec_prepared` for writes with no needed output. A result delivery failure can follow a successful write. Check the transaction state before retrying. For `insert_arrow` appends supply matching names in table order. For reordered input create a staging table and use `INSERT INTO sales BY NAME SELECT * FROM staging`.
-- For remote Parquet, set `extensions: ['parquet']` and map a simple file name to a public HTTPS URL in `remoteFiles`. Use `read_parquet('remote/name.parquet')`. Grant the exact URL in the worker's `connect-src` policy. Check HEAD and ranged GET, CORS, HTTP 206 and query results in a browser. Keep SQL trusted and AWS credentials out of the page. Native driver instructions below apply to desktop and server builds.
+### Read remote Parquet in Wasm
+
+- Enable `extensions: ['parquet']` in `attach(app, state, options)` or `openEngine(options)`. Grant individual objects using simple file names and query `read_parquet('remote/sales.parquet')` in Blood. Configure the worker's `connect-src` policy and bucket CORS for the page origin. Verify results and HTTP 206 range reads in a browser.
+- For public data use `remoteFiles: { 'sales.parquet': publicHttpsUrl }`. For a private file prefer `presignedFiles: { 'sales.parquet': signedGetUrl }`. For renewal supply an async function returning `{ url, expiration }` with a future `Date` and the same HTTPS origin and path. Authorize GET and expose `Content-Range`. The size probe is a one-byte GET.
+- For several private objects, map names to exact `s3://bucket/key` URIs in `remoteFiles`. Add `s3: { region, credentials: getSession }`. Use a trusted provider returning `accessKeyId`, `secretAccessKey`, `sessionToken` and a future `expiration` Date. Allow HEAD, GET, Range, the SigV4 request headers and exposed `Content-Range`. Match the bucket region. Use presigned URLs for keys with special characters.
+- Keep `duckdb-private.worker.js` with the other assets. Private reads are experimental and read-only. Scope permissions to specific keys, use trusted SQL and never hardcode or log credentials or signed URLs. Renewal occurs between operations. Failed renewal rejects the statement with a sanitized error. Failed queries are never replayed automatically. Test anonymous denial as well as authorized access.
+- DuckDB caches file bytes under the alias. When the private grant changes, the next new statement on any connection of the same engine closes streams opened under an earlier grant; their pending and later `next` calls reject with `DuckDB stream was closed because private file access changed`. Call `close()` on such a stream and run a new query. A stream fully read or closed before the grant changes is unaffected. A stream on the same connection as the new statement still gets `Close the active DuckDB stream first`. Public-file and local engines are unchanged.
 
 ## Work from the app package
 

@@ -292,5 +292,248 @@ export async function testEngine(openEngine) {
   } finally {
     await limited.close()
   }
+
+  // Offline private-file integration against the real private worker. The
+  // synthetic providers can never succeed over the network: their credentials,
+  // URLs and S3 paths are markers that must stay out of DuckDB and errors.
+  const marker = {
+    accessKeyId: 'AKIA-SYNTHETIC-ACCESS',
+    secretAccessKey: 'synthetic-secret-access',
+    sessionToken: 'synthetic-session-token',
+    signature: 'synthetic-signature',
+  }
+  const privateMarkers = [
+    marker.accessKeyId,
+    marker.secretAccessKey,
+    marker.sessionToken,
+    marker.signature,
+    'some-bucket',
+    'example.invalid',
+    'duckdb-blood.invalid',
+  ]
+  const clean = (text) => !privateMarkers.some((value) => String(text).includes(value))
+  const rejectsClean = async (operation, pattern, label) => {
+    let failure
+    try {
+      await operation()
+    } catch (error) {
+      failure = error
+    }
+    check(
+      failure instanceof Error && pattern.test(failure.message),
+      label + ': ' + (failure instanceof Error ? failure.message : String(failure))
+    )
+    check(clean(failure?.message) && clean(failure?.stack), label + ' without leaking private data')
+  }
+  const authRejects = (operation, label) =>
+    rejectsClean(operation, /Private file authentication failed/, label)
+
+  // Startup failures from either provider are generic and still tear down.
+  await authRejects(
+    () =>
+      openEngine({
+        extensions: ['parquet'],
+        presignedFiles: {
+          'secret.parquet': async () => {
+            throw Error('provider rejected with ' + marker.signature)
+          },
+        },
+      }),
+    'startup presigned rejection fails safely'
+  )
+  await authRejects(
+    () =>
+      openEngine({
+        remoteFiles: { 'secret.parquet': 's3://some-bucket/secret.parquet' },
+        s3: {
+          region: 'us-east-1',
+          credentials: async () => {
+            throw Error('credential rejection ' + marker.secretAccessKey)
+          },
+        },
+      }),
+    'startup credential rejection fails safely'
+  )
+
+  // Synthetic Date makes rotating both kinds of grants deterministic without
+  // waiting for real expiry. The private worker uses its own real clock when
+  // validating grants, so keep synthetic expirations far enough ahead.
+  const realNow = Date.now
+  let clock = realNow()
+  let s3Calls = 0
+  let presignedCalls = 0
+  let rejectProviders = false
+  Date.now = () => clock
+  let privateDb
+  try {
+    privateDb = await openEngine({
+      files: true,
+      extensions: ['parquet'],
+      presignedFiles: {
+        'sales.parquet': async () => {
+          presignedCalls++
+          if (rejectProviders) throw Error('presigned rejection ' + marker.signature)
+          return {
+            url:
+              'https://example.invalid/bucket/sales.parquet?X-Amz-Signature=' +
+              marker.signature +
+              '-' +
+              presignedCalls,
+            expiration: new Date(clock + 60_000),
+          }
+        },
+      },
+      remoteFiles: {
+        'another.parquet': 's3://some-bucket/obj.parquet',
+        'public.parquet': 'https://example.invalid/public.parquet',
+      },
+      s3: {
+        region: 'us-east-1',
+        credentials: async () => {
+          s3Calls++
+          if (rejectProviders) {
+            throw Error(
+              'credential rejection ' + marker.accessKeyId + ' ' + marker.secretAccessKey
+            )
+          }
+          return {
+            accessKeyId: marker.accessKeyId,
+            secretAccessKey: marker.secretAccessKey,
+            sessionToken: marker.sessionToken,
+            expiration: new Date(clock + 60_000),
+          }
+        },
+      },
+    })
+    const local = await privateDb.connect()
+    try {
+      check(
+        privateDb.version === 'v2.0.1' && privateDb.platform === 'wasm_eh',
+        'private worker matched engine'
+      )
+      check(s3Calls === 1 && presignedCalls === 1, 'initial private grant prepared once')
+
+      const localResult = await local.query('SELECT 750::BIGINT AS amount')
+      same(
+        localResult,
+        await local.query('SELECT 750::BIGINT AS amount'),
+        'private worker local query'
+      )
+      same(
+        await local.query(`
+          SELECT IF(bool_or(loaded), true, error('Parquet extension is not loaded')) AS ok
+          FROM duckdb_extensions() WHERE extension_name = 'parquet'`),
+        await local.query('SELECT true AS ok'),
+        'private worker loads Parquet extension'
+      )
+      await local.exec(
+        "COPY (SELECT 30::BIGINT AS n) TO 'files/private.parquet' (FORMAT PARQUET, USE_TMP_FILE false)"
+      )
+      same(
+        await local.query(
+          "SELECT sum(n)::BIGINT AS total FROM read_parquet('files/private.parquet')"
+        ),
+        await local.query('SELECT 30::BIGINT AS total'),
+        'private worker Parquet round trip'
+      )
+      same(
+        await local.query(`
+          SELECT IF(len(current_setting('allowed_paths')) = 3
+                    AND list_contains(current_setting('allowed_paths'), 'remote/sales.parquet')
+                    AND list_contains(current_setting('allowed_paths'), 'remote/another.parquet')
+                    AND list_contains(current_setting('allowed_paths'), 'remote/public.parquet'),
+                    true, error('unexpected allowed_paths')) AS ok`),
+        await local.query('SELECT true AS ok'),
+        'private and public aliases share allowed_paths'
+      )
+      same(
+        await local.query(`
+          SELECT IF(count(*) = 0, true, error('private material in DuckDB settings')) AS ok
+          FROM duckdb_settings()
+          WHERE lower(value) LIKE '%synthetic%' OR lower(value) LIKE '%x-amz%'
+             OR lower(value) LIKE '%some-bucket%' OR lower(value) LIKE '%example.invalid%'
+             OR lower(value) LIKE '%duckdb-blood.invalid%'`),
+        await local.query('SELECT true AS ok'),
+        'DuckDB settings hold no credentials or remote URLs'
+      )
+      await rejectsClean(
+        () => local.query("SELECT * FROM read_parquet('remote/unlisted.parquet')"),
+        /Permission Error|disabled by configuration/,
+        'unlisted alias is denied'
+      )
+      await rejectsClean(
+        () => local.query("SELECT * FROM read_parquet('remote/../sales.parquet')"),
+        /Permission Error|disabled by configuration/,
+        'alias traversal is denied'
+      )
+
+      // Jump past both providers' refresh window: the next operation must
+      // publish fresh grants before executing SQL.
+      clock += 120_000
+      same(await local.query('SELECT 750::BIGINT AS amount'), localResult, 'rotated grants query')
+      check(s3Calls === 2 && presignedCalls === 2, 'expired grants refreshed once')
+      same(
+        await local.query(`
+          SELECT IF(count(*) = 0, true, error('rotated private material in settings')) AS ok
+          FROM duckdb_settings()
+          WHERE lower(value) LIKE '%synthetic%' OR lower(value) LIKE '%x-amz%'`),
+        await local.query('SELECT true AS ok'),
+        'rotated grants stay out of DuckDB settings'
+      )
+
+      // Failed renewal must not execute SQL, must keep ROLLBACK usable, and
+      // must not strand a prepared statement or transaction.
+      await local.exec('BEGIN')
+      await local.exec('CREATE TABLE guarded(n BIGINT)')
+      await local.exec('INSERT INTO guarded VALUES (7)')
+      const statement = await local.prepare('SELECT ?::BIGINT AS n')
+      rejectProviders = true
+      clock += 120_000
+      await authRejects(() => local.query('SELECT 1'), 'failed refresh blocks query')
+      await authRejects(() => statement.query([9]), 'failed refresh blocks prepared query')
+      await statement.close()
+      await local.exec('ROLLBACK')
+      rejectProviders = false
+      clock += 120_000
+      same(
+        await local.query(
+          "SELECT count(*)::BIGINT AS n FROM duckdb_tables() WHERE table_name = 'guarded'"
+        ),
+        await local.query('SELECT 0::BIGINT AS n'),
+        'rollback and recovery after failed refresh'
+      )
+
+      // A failed renewal during a stream leaves the cursor discardable without
+      // requiring another provider call.
+      const cursor = await local.stream('SELECT i::BIGINT AS i FROM range(5000) t(i)')
+      check((await cursor.next()).length > 0, 'private worker stream chunk')
+      rejectProviders = true
+      clock += 120_000
+      await authRejects(() => cursor.next(), 'failed refresh interrupts stream')
+      await cursor.close()
+      rejectProviders = false
+      clock += 120_000
+      same(await local.query('SELECT 750::BIGINT AS amount'), localResult, 'stream teardown recovery')
+
+      // Close must succeed immediately after a failed refresh, without waiting
+      // for or retrying the provider.
+      rejectProviders = true
+      clock += 120_000
+      await authRejects(() => local.query('SELECT 1'), 'final failed refresh blocks query')
+      const callsBeforeClose = [s3Calls, presignedCalls]
+      await local.close()
+      await privateDb.close()
+      privateDb = null
+      check(
+        s3Calls === callsBeforeClose[0] && presignedCalls === callsBeforeClose[1],
+        'teardown after failed refresh does not retry provider'
+      )
+    } finally {
+      await local.close()
+    }
+  } finally {
+    Date.now = realNow
+    if (privateDb) await privateDb.close()
+  }
   return { checks, batches, cancelled }
 }

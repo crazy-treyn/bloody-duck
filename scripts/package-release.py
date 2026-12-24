@@ -50,8 +50,13 @@ REQUIRED = {
     "tests/consumer": "main.blood package.blood.in",
     "web": "README.md package.json package-lock.json package.lock workspace.blood",
     "web/checks": (
-        "bench.mjs bridge.mjs engine.mjs extensions.mjs install.mjs matrix.mjs "
-        "reference.mjs remote.mjs server.mjs suite.mjs through-blood.mjs"
+        "bench.mjs bridge.mjs engine.mjs extensions.mjs grants.mjs install.mjs matrix.mjs "
+        "presigned.mjs private-aws.mjs private-aws-input.mjs private-config.mjs private-runtime.mjs private-s3.sh "
+        "reference.mjs remote.mjs server.mjs "
+        "suite.mjs through-blood.mjs"
+    ),
+    "web/checks/private-s3": (
+        "container.sh package-lock.json package.json run.mjs server.mjs store.mjs"
     ),
     "web/demo": "app.blood demo.js duck.svg index.html package.blood style.css",
     "web/duckdb.web": "LICENSE README.md package.blood",
@@ -60,7 +65,8 @@ REQUIRED = {
     "web/extensions": "README.md extensions.mjs fetch.mjs",
     "web/fixture": "app.blood package.blood",
     "web/host": (
-        "bridge.mjs build.mjs connection.mjs engine.mjs index.mjs package.mjs protocol.mjs resources.mjs wire.mjs"
+        "bridge.mjs build.mjs connection.mjs engine.mjs grants.mjs index.mjs package.mjs "
+        "private.mjs private-runtime.mjs private-worker.mjs protocol.mjs resources.mjs wire.mjs"
     ),
     "web/notices": "README.md JavaScript.txt WebAssembly.txt",
 }

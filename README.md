@@ -14,7 +14,7 @@ Embed DuckDB in a Blood application. Ship a single native executable or [run SQL
 | [duckdb](research/developer-experience.md) | Prepared statements, transactions, exact values, native chunk scans, columnar writes and cancellation |
 | [duckdb.sql](pkg/sql-duckdb/README.md) | Blood SQL literals, derived rows and transaction scopes |
 | [duckdb.arrow](pkg/arrow/README.md) | Borrowing Arrow buffers, reading owned batches and appending nested data |
-| [duckdb.web](web/README.md) | Browser workers, Arrow IPC streams, local files and remote Parquet on S3 |
+| [duckdb.web](web/README.md) | Browser workers, Arrow IPC streams, local files and public or experimental private remote Parquet on S3 |
 
 ## Install in your application
 
@@ -94,9 +94,9 @@ To migrate from the old launcher, change each DuckDB dependency's Git `rev` to `
 blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/wasm32 --path duckdb.web
 ```
 
-The package includes the prebuilt worker, DuckDB 2.0.1, a small JavaScript host, signed JSON and Parquet extensions, and a working Blood demo. Run `blood pkg info duckdb.web --json` and serve the `browser/` folder under `cache_path` from a static web host. Try **Local sales**, **Stream 1M rows** or **Amazon S3**. Only the S3 query contacts an external data source.
+The package includes DuckDB 2.0.1, both workers, a JavaScript host, signed JSON and Parquet extensions, and a working Blood demo. Run `blood pkg info duckdb.web --json` and serve the `browser/` folder under `cache_path` from a static web host. Try **Local sales**, **Stream 1M rows** or **Amazon S3**. Only the last example fetches remote data. It reads a public Parquet file without an AWS key.
 
-Blood sends SQL and consumes Arrow batches. The worker runs DuckDB locally, with no database server, AWS key or CDN. To read public Parquet, the application grants access to specific HTTPS objects. The server needs browser CORS and byte-range support. See the [browser guide](web/README.md) for a [minimal app](web/example/app.blood), [S3 example](web/README.md#query-a-public-s3-object), deployment and benchmarks.
+Blood sends SQL and consumes Arrow batches. DuckDB runs locally in a worker. For [private S3 reads](web/README.md#read-a-private-s3-object-experimental), give the host a short-lived presigned GET URL or a temporary credential provider. Blood queries a name like `remote/sales.parquet`. Only apps that configure private files load the private worker. Both [public](web/README.md#query-a-public-s3-object) and private objects require CORS and byte ranges. When a private grant changes, close streams opened under an earlier grant and run a new query; see [streams and grant changes](web/README.md#streams-and-grant-changes). See the [browser guide](web/README.md) for a [minimal app](web/example/app.blood), deployment and benchmarks.
 
 ## AI agents
 

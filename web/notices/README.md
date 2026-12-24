@@ -12,6 +12,17 @@ The host bundles the browser API from
 Apache Arrow JS 17.0.0, FlatBuffers 24.12.23 and tslib 2.9.1.
 The browser API includes the `web-worker` browser shim.
 
+The private S3 worker bundles the package's blocking browser bindings
+(`dist/duckdb-browser-blocking.mjs`) with Arrow JS and js-sha256 0.11.1 under
+the same licenses listed below. It also exposes the upstream S3 signing helpers
+by serving the unmodified `../src/utils/s3_helper.ts` and its
+`../../js-sha256/src/sha256.js` dependency from the exact package's
+`dist/duckdb-browser-blocking.mjs.map` `sourcesContent`; these files are not
+exported by the package's public API. The build pins the SHA-256 of
+`duckdb-browser-blocking.mjs` and both embedded sources, and fails closed if the
+source map, entries or checksums are missing or change on a DuckDB-Wasm upgrade.
+Update those hashes only after reviewing the new upstream sources and notices.
+
 The prebuilt worker comes from the same DuckDB-Wasm package. Its
 [upstream build](https://github.com/duckdb/duckdb-wasm/blob/d30fb3ae0e99ccbb86d4da22876110580a44d10d/packages/duckdb-wasm/bundle.mjs)
 bundles Arrow JS. The [upstream lockfile](https://github.com/duckdb/duckdb-wasm/blob/d30fb3ae0e99ccbb86d4da22876110580a44d10d/yarn.lock)

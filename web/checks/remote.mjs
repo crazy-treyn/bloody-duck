@@ -28,7 +28,7 @@ function verifyReads(responses, url, size, partial) {
 }
 
 await matrix(
-  async ({ page, responses }) => {
+  async ({ page, responses, site }) => {
     await page.locator('[data-mode="2"]').click()
     assert.deepEqual(responses, [], 'Selecting a tab should not start a download')
     const result = await runDemo(page, 2, 100000, 189055)
@@ -90,6 +90,7 @@ await matrix(
     console.log('S3 rabbit breeds', life)
     assert(responses.slice(before).every((item) => item.url === rabbits))
     verifyReads(responses, rabbits, 2147, false)
+    assert(!site.requests.includes('duckdb-private.worker.js'), 'Public S3 loaded the private worker')
   },
   { live: true }
 )

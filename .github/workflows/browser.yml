@@ -14,6 +14,10 @@ on:
         description: Verify and run the matching published pkg/wasm32 site
         type: boolean
         default: false
+      private_s3:
+        description: Also exercise private S3 methods against a local S3-compatible store
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -60,7 +64,7 @@ jobs:
           blood test --release
           blood check
           blood lint
-          node --test checks/bridge.mjs
+          npm run test:node
           npm run package -- "$GITHUB_SHA"
           npm run test:install
           cd ../build
@@ -94,6 +98,17 @@ jobs:
             -v "$PWD/web:/project/web:ro" -v "$PWD/build/web:/project/build/web:ro" \
             -e DUCKDB_WEB_SITE="${PUBLISHED_SITE:-/project/build/web/installed}" -w /project/web \
             "$PLAYWRIGHT" node checks/suite.mjs
+      - name: Exercise private S3 methods against a local S3-compatible store
+        if: github.event_name == 'workflow_dispatch' && inputs.private_s3
+        run: |
+          set -euo pipefail
+          if [[ -n "${PUBLISHED_SITE:-}" ]]; then
+            DUCKDB_WEB_SITE="$PWD/build/web/published/duckdb.web/browser"
+          else
+            DUCKDB_WEB_SITE="$PWD/build/web/installed"
+          fi
+          export DUCKDB_WEB_SITE
+          bash web/checks/private-s3.sh
       - name: Read public Parquet byte ranges directly from S3
         if: github.event_name == 'workflow_dispatch' && inputs.live
         run: |

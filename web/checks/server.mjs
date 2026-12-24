@@ -16,13 +16,22 @@ const types = {
 export const traffic = 'https://duckdb-wasm-test.s3.amazonaws.com/1e5.parquet'
 export const rabbits = 'https://hyperparam-public.s3.amazonaws.com/bunnies.parquet'
 
-export async function serve({ live = false, fixtures = false, root } = {}) {
+export async function serve({ live = false, fixtures = false, root, port = 0, objects = [] } = {}) {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw TypeError('port must be an integer between 0 and 65535')
+  }
+  if (
+    !Array.isArray(objects) ||
+    objects.some((url) => typeof url !== 'string' || !/^https:\/\/[A-Za-z0-9._~!$&()*+=:@%/-]+$/.test(url))
+  ) {
+    throw TypeError('objects must be exact HTTPS object URLs')
+  }
   const site = root ?? fileURLToPath(new URL('../../build/web/site/', import.meta.url))
-  const objects = live ? ' ' + traffic + ' ' + rabbits : ''
+  const allow = [...(live ? [traffic, rabbits] : []), ...objects]
   const policy =
     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; " +
     "style-src 'self'; connect-src 'self'" +
-    objects +
+    (allow.length ? ' ' + allow.join(' ') : '') +
     "; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"
   const files = new Map()
   for (const name of readdirSync(site, { recursive: true })) {
@@ -55,7 +64,7 @@ export async function serve({ live = false, fixtures = false, root } = {}) {
     })
     createReadStream(path).pipe(res)
   })
-  server.listen(0, '127.0.0.1')
+  server.listen(port, '127.0.0.1')
   await once(server, 'listening')
   return {
     origin: 'http://127.0.0.1:' + server.address().port,
