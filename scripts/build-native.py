@@ -6,6 +6,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -29,10 +30,15 @@ def inspect(exe):
     if sys.platform == "win32":
         deps = capture("dumpbin.exe", "/nologo", "/dependents", exe)
         imports = re.findall(r"(?im)^\s*([\w.\-]+\.dll)\s*$", deps)
-        if not imports or any("duckdb" in dep.lower() for dep in imports):
+        system = {"kernel32.dll", "rstrtmgr.dll", "bcrypt.dll", "advapi32.dll", "ws2_32.dll"}
+        if not imports or any(dep.lower() not in system and not dep.lower().startswith("api-ms-win-core-")
+                              for dep in imports):
             raise SystemExit(f"Unexpected Windows imports\n{deps}")
-        if b"PE\0\0\x64\x86" not in exe.read_bytes()[:4096]:
-            raise SystemExit("Expected an x64 Windows executable")
+        with exe.open("rb") as image:
+            image.seek(60)
+            image.seek(struct.unpack("<I", image.read(4))[0])
+            if image.read(6) != b"PE\0\0\x64\x86":
+                raise SystemExit("Expected an x64 Windows executable")
     elif sys.platform == "darwin":
         if capture("lipo", "-archs", exe).strip() != "arm64":
             raise SystemExit("Expected native Apple Silicon code")
@@ -56,14 +62,21 @@ def package(work, host, exe, imports, blood):
     licenses = {"LICENSE": ROOT / "LICENSE", "LICENSE-DuckDB": ROOT / "pkg/duckdb/src/duckdb/LICENSE"}
     for filename in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
         licenses["Blood-" + filename] = blood / filename
+    if set(work.iterdir()) != {exe} or not exe.is_file() or exe.is_symlink():
+        raise SystemExit("Unexpected build output beside the sales binary")
     for name, path in licenses.items():
         shutil.copyfile(path, work / name)
+    requirements = {
+        "macos-arm64": "Apple Silicon, macOS 15 or newer. Ad hoc signed, without Developer ID or notarization.",
+        "windows-x64": "Windows 10 or 11 x64 with AVX2. The executable has no publisher signature.",
+        "linux-x64": "Linux x86-64 with AVX2. The executable has no publisher signature.",
+    }
     (work / "README.txt").write_text(
         f"{stem}\n\n"
         f"Open a terminal here and run {app}\nExpected output: Revenue: 750 cents\n\n"
         "This is the sales example compiled with Blood 0.0.22 and embedded DuckDB 2.0.1.\n"
         "It uses an in-memory database. No DuckDB installation or network access is needed.\n"
-        "This is an unsigned development build for local testing.\n\n"
+        f"Development build for local testing. {requirements[host]}\n\n"
         f"Dynamic dependencies: {', '.join(imports) or 'none'}\n", encoding="utf-8")
     checks = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(work.iterdir())]
     (work / "SHA256SUMS.txt").write_text("".join(checks), encoding="ascii")
@@ -96,7 +109,7 @@ def main():
     if os.name == "nt":
         blood = blood.parent
     subprocess.run([tool, "pkg", "fetch"], check=True)
-    with TemporaryDirectory() as tmp:
+    with TemporaryDirectory(prefix="DuckDB Blood ") as tmp:
         work = Path(tmp).resolve()
         exe = work / ("sales.exe" if os.name == "nt" else "sales")
         subprocess.run([*LINK, "build", "sales.main", "--release", "-o", exe], check=True)

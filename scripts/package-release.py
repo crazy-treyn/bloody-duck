@@ -39,7 +39,8 @@ REQUIRED = {
     "research/probe": ".gitignore lib.blood package.blood reference.c run.sh",
     "scripts": (
         "build-native.py check-abi.py measure-size.sh package-release.py shared-clang static-clang test-cache.sh "
-        "test-consumer.sh test-docs.sh test-engine-tsan.sh test-native.sh test-ownership.sh test.sh verify-release.sh with-duckdb.py with-duckdb.sh"
+        "test-consumer.sh test-docs.sh test-engine-tsan.sh test-native.sh test-ownership.sh test.sh verify-release.sh "
+        "windows-clang.c with-duckdb.py with-duckdb.sh"
     ),
     "tests": "arrow_layout.c bulk.c native_stress.c vector_views.c",
     "tests/consumer": "main.blood package.blood.in",

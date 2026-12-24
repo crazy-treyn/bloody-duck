@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run one command with the pinned native DuckDB libraries on its link path."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -88,6 +89,40 @@ def install(cache, target):
     return libs
 
 
+def windows_cc(cache):
+    """Build one local compiler adapter for this Clang and this wrapper."""
+    driver = shutil.which("clang.exe")
+    if not driver:
+        raise SystemExit("Put clang.exe and lld-link.exe on PATH in a Visual Studio x64 developer shell.")
+    compiler = Path(driver).resolve()
+    define = "#define CLANG_PATH L" + json.dumps(str(compiler), ensure_ascii=False) + "\n"
+    source = define.encode() + (HERE / "windows-clang.c").read_bytes()
+    stat = compiler.stat()
+    key = hashlib.sha256(source + f"{stat.st_size}:{stat.st_mtime_ns}".encode()).hexdigest()
+    folder = cache / ("clang-" + key)
+    exe = folder / "static-clang.exe"
+    receipt = folder / "sha256"
+    if not folder.exists() and not folder.is_symlink():
+        with TemporaryDirectory(dir=cache) as tmp:
+            stage = Path(tmp) / "tool"
+            stage.mkdir()
+            src = Path(tmp) / "driver.c"
+            src.write_bytes(source)
+            binary = stage / exe.name
+            subprocess.run([compiler, "-std=c11", "-O2", "-fms-runtime-lib=static",
+                            "-fuse-ld=lld", src, "-o", binary], check=True, cwd=tmp)
+            (stage / receipt.name).write_text(digest(binary), encoding="ascii")
+            try:
+                stage.rename(folder)
+            except FileExistsError:
+                pass  # Another process published its complete copy first.
+    if (folder.is_symlink() or receipt.is_symlink() or not receipt.is_file()
+            or exe.is_symlink() or not exe.is_file() or digest(exe) != receipt.read_text(encoding="ascii")
+            or set(folder.iterdir()) != {exe, receipt}):
+        raise SystemExit(f"Invalid local compiler cache in {folder}. Move it aside and retry.")
+    return str(exe)
+
+
 def main(argv):
     if not argv:
         raise SystemExit("Usage: with-duckdb.py COMMAND [ARGS...]")
@@ -118,6 +153,8 @@ def main(argv):
         # Apple's system libraries remain dynamic. Prioritize our static archives.
         env["BLOOD_CC"] = str(HERE / "shared-clang")
         os.execvpe(argv[0], argv, env)
+    env["BLOOD_CC"] = windows_cc(cache)
+    env["BLOOD_WIN_DIRECT_LLD"] = "0"
     return subprocess.run(argv, env=env).returncode
 
 
