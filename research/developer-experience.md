@@ -169,6 +169,33 @@ test "insert column slices as one statement" {
 
 To bound staging memory, split a large stream into batches and wrap the sequence in `conn.tx` for atomicity. Prefer `COPY` or `INSERT ... SELECT` when DuckDB can read the source directly.
 
+### Insert a nested column
+
+For lists, arrays and structs, `conn.column_tree(width, nodes)?` returns the same `ColumnBatch`. The width counts top-level columns. List all nodes in depth-first order, parent before children. Each write uses the node’s slot index. Only top-level names go to `insert_columns`.
+
+```blood
+test "insert a list column and distinguish empty from null" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE samples(id BIGINT, readings BIGINT[])")?
+        let batch = conn.column_tree(2, [.Scalar(.Int64), .List, .Scalar(.Int64)])?
+        defer duckdb.ColumnBatch.close(move batch)
+        batch.write_i64(0, [1, 2, 3])?
+        batch.write_group(1, 3, [2, 0, 0], [3])?
+        batch.write_i64(2, [10, 20])?
+        assert conn.insert_columns("samples", ["id", "readings"], mut batch)? == 3
+        assert conn.scalar_i64("SELECT id FROM samples WHERE readings=[10,20]")? == 1
+        assert conn.scalar_i64("SELECT id FROM samples WHERE readings=[]")? == 2
+        assert conn.scalar_i64("SELECT id FROM samples WHERE readings IS NULL")? == 3
+    }
+}
+```
+
+`write_group(slot, count, lengths, validity)` writes the parent before you fill its children. In the example, validity byte `3` sets the first two bits. A list supplies one length per row, zero for nulls. Its single child holds the concatenated values. Use an empty lengths slice for `.Array(size)` and `.Struct(names)`. An array reserves `size` children per row and a struct reserves one position per field per row. The writer masks descendants of null parents. Supply zero lengths for any list under a masked parent. For an owned Arrow record batch, [the Arrow adapter](../pkg/arrow/README.md) builds this layout automatically.
+
 ## Scan by chunk
 
 ```blood

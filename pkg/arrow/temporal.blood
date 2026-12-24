@@ -4,8 +4,17 @@ namespace duckdb.arrow
 // infinity. INT64_MIN is a finite microsecond or nanosecond timestamp,
 // while INT32_MIN lies outside DuckDB's supported date range. Check only
 // valid entries in the active slice, as null payloads are unspecified.
-priv fn temporal_error(col: u64, row: u64, reason: str) -> duckdb.Error {
-    duckdb.Error { code: -2, message: "Arrow column $col row $row: $reason" }
+@derive(Copy)
+priv enum Position { Row, Child, Dictionary }
+
+priv fn temporal_error(col: u64, position: Position, start: u64, indices: [u64], index: u64, reason: str) -> duckdb.Error {
+    let row = if indices.len == 0 { start + index } else { indices[index] }
+    let label = match position {
+        .Row => "row"
+        .Child => "child index"
+        .Dictionary => "dictionary index"
+    }
+    duckdb.Error { code: -2, message: "Arrow column $col $label $row: $reason" }
 }
 
 // DuckDB requires both zoned and unzoned second and millisecond instants
@@ -15,7 +24,18 @@ priv fn timestamp_factor(unit: arrow.TimeUnit) -> i64 {
 }
 
 priv fn check_temporal(p: arrow.PrimitiveArray, col: u64) fails { duckdb.Error } {
-    match p.data_type() {
+    check_temporal_window(p.view(), p.data_type(), col, .Row, 0, [])?
+}
+
+priv fn check_temporal_view(p: arrow.PrimitiveView, dt: arrow.DataType, path: [u64]) fails { duckdb.Error } {
+    check_temporal_window(p, dt, path[0], if path.len == 1 { .Row } else { .Child }, 0, [])?
+}
+
+// Map a local chunk position back to the original Arrow column and the
+// row in the source array, even for noncontiguous dictionary selections.
+priv fn check_temporal_window(p: arrow.PrimitiveView, dt: arrow.DataType, col: u64, position: Position, start: u64, indices: [u64])
+    fails { duckdb.Error } {
+    match dt {
         .Date32 | .Date64 => {
             let wide = p.byte_width() == 8
             let limit = std.i32.MAX.to_i64() - 1
@@ -24,12 +44,12 @@ priv fn check_temporal(p: arrow.PrimitiveArray, col: u64) fails { duckdb.Error }
                 let days = if wide {
                     let millis = p.i64_at(row)
                     if millis % 86400000 != 0 {
-                        fail temporal_error(col, row, "Date64 requires whole days")
+                        fail temporal_error(col, position, start, indices, row, "Date64 requires whole days")
                     }
                     millis / 86400000
                 } else { p.i32_at(row).to_i64() }
                 if days < -limit || days > limit {
-                    fail temporal_error(col, row, "Date outside DuckDB's finite range")
+                    fail temporal_error(col, position, start, indices, row, "Date outside DuckDB's finite range")
                 }
             }
         }
@@ -44,7 +64,7 @@ priv fn check_temporal(p: arrow.PrimitiveArray, col: u64) fails { duckdb.Error }
                 if !p.is_valid(row) { continue }
                 let value = if p.byte_width() == 4 { p.i32_at(row).to_i64() } else { p.i64_at(row) }
                 if value < 0 || value >= day {
-                    fail temporal_error(col, row, "Time must be at least 00:00 and strictly before 24:00")
+                    fail temporal_error(col, position, start, indices, row, "Time must be at least 00:00 and strictly before 24:00")
                 }
             }
         }
@@ -56,7 +76,7 @@ priv fn check_temporal(p: arrow.PrimitiveArray, col: u64) fails { duckdb.Error }
                 if !p.is_valid(row) { continue }
                 let value = p.i64_at(row)
                 if value < minimum || value > limit || value == -std.i64.MAX {
-                    fail temporal_error(col, row, "Timestamp outside DuckDB's finite range")
+                    fail temporal_error(col, position, start, indices, row, "Timestamp outside DuckDB's finite range")
                 }
             }
         }

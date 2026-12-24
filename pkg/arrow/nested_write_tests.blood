@@ -1,0 +1,327 @@
+namespace duckdb.arrow
+
+priv fn one_arrow_column(move values: arrow.Array) -> arrow.RecordBatch fails { arrow.Error } {
+    let field = arrow.Field.new("v", values.data_type(), true)
+    arrow.RecordBatch.new(arrow.Schema.new([move field]), [move values])?
+}
+
+priv fn packed_offsets(values: [u64], large: bool) -> arrow.Buffer {
+    let offsets = std.bytes.Bytes.new()
+    for value in values {
+        if large { offsets.push_u64_le(value) } else { offsets.push_u32_le(value.to_u32()) }
+    }
+    arrow.Buffer.from_bytes(move offsets)
+}
+
+test "Arrow lists skip hidden child spans and preserve independent slice offsets" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE target(v BIGINT[])")?
+        for large in [false, true] {
+            let values = arrow.Array.from_i64_options([.Some(80), .Some(81), .Some(82),
+                .Some(1), .None, .Some(3), .Some(99), .Some(-4), .Some(5), .Some(10)])
+            let offsets = packed_offsets([0, 1, 2, 3, 6, 7, 7, 9, 10], large)
+            let valid = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([0xd8, 1]), 3, 6)?
+            let list = arrow.ListArray.from_parts(arrow.Field.new("item", .Int64, true), large,
+                move offsets, move values, move valid, 2, 6)?
+            let batch = one_arrow_column(.List(move list))?
+            let slice = arrow.RecordBatch.into_slice(move batch, 1, 4)?
+            assert append(conn, "target", slice)? == 4
+        }
+        assert conn.scalar_i64("SELECT count(*) FROM target")? == 8
+        assert conn.scalar_i64("SELECT count(*) FROM target WHERE v IS NULL")? == 2
+        assert conn.scalar_i64("SELECT count(*) FROM target WHERE v=[]")? == 2
+        assert conn.scalar_i64("SELECT count(*) FROM target WHERE v=[1,NULL,3]")? == 2
+        assert conn.scalar_i64("SELECT count(*) FROM target WHERE v=[-4,5]")? == 2
+    }
+}
+
+test "Arrow fixed-size binaries use the active window and preserve zero widths" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE bytes_table(v BLOB)")?
+        let raw = arrow.Buffer.from_slice([1, 2, 3, 4, 0, 255, 6, 7, 8, 0, 9, 9])
+        let valid = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([0x58]), 3, 4)?
+        let fixed = arrow.FixedSizeBinaryArray.from_parts(2, move raw, move valid, 1, 4)?
+        let batch = one_arrow_column(.FixedSizeBinary(move fixed))?
+        let slice = arrow.RecordBatch.into_slice(move batch, 1, 3)?
+        assert append(conn, "bytes_table", slice)? == 3
+        let zero = arrow.FixedSizeBinaryArray.from_parts(0, arrow.Buffer.empty(), arrow.NullBuffer.none(1), 0, 1)?
+        let empty_value = one_arrow_column(.FixedSizeBinary(move zero))?
+        assert append(conn, "bytes_table", empty_value)? == 1
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM (
+                SELECT hex(v) FROM bytes_table EXCEPT ALL VALUES ('00FF'), (NULL), ('0800'), ('')
+            )
+        """)? == 0
+    }
+}
+
+test "Arrow fixed arrays ignore invalid dates hidden by parent nulls and slices" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE target(v DATE[2])")?
+        let vals = std.bytes.Bytes.new()
+        for millis in [1i64, 11, 99, 77, -86400000, 0, -1, 999, 86400000, 172800000, 123, 44] {
+            vals.push_u64_le(millis.to_u64())
+        }
+        let child = arrow.PrimitiveArray.from_parts(.Date64, arrow.Buffer.from_bytes(move vals), arrow.NullBuffer.none(12), 0, 12)?
+        let valid = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([0x60, 3]), 5, 5)?
+        let fixed = arrow.FixedSizeListArray.from_parts(arrow.Field.new("", .Date64, false), 2,
+            .Primitive(move child), move valid, 1, 5)?
+        let batch = one_arrow_column(.FixedSizeList(move fixed))?
+        let slice = arrow.RecordBatch.into_slice(move batch, 1, 4)?
+        let .Err(err) = (try append(conn, "target", slice)) else { assert false; return }
+        assert err.message.contains("column 0 child index 10")
+        assert conn.scalar_i64("SELECT count(*) FROM target")? == 0
+        let valid_slice = arrow.RecordBatch.into_slice(move slice, 0, 3)?
+        assert append(conn, "target", valid_slice)? == 3
+        assert conn.scalar_i64("SELECT count(*) FROM target WHERE v IS NULL")? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM target WHERE v=[DATE '1969-12-31', DATE '1970-01-01']")? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM target WHERE v=[DATE '1970-01-02', DATE '1970-01-03']")? == 1
+    }
+}
+
+priv fn coded_records(kt: arrow.DictKeyType) -> arrow.RecordBatch fails { arrow.Error } {
+    let bytes = std.bytes.Bytes.new()
+    for n in [1u8, 0, 2, 0, 1, 0xff, 0, 2] {
+        bytes.push_byte(n)
+        bytes.resize(bytes.len() + kt.byte_width() - 1, 0)
+    }
+    let mask = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([0xbc, 1]), 2, 7)?
+    let keys = arrow.PrimitiveArray.from_parts(kt.to_data_type(), arrow.Buffer.from_bytes(move bytes),
+        move mask, 1, 7)?
+    let fields: Vec<arrow.Field> = [
+        arrow.Field.new("is\"ok", .Boolean, false),
+        arrow.Field.new("labels", .Utf8, true),
+        arrow.Field.new("pair", .FixedSizeBinary { byte_width: 2 }, false),
+        arrow.Field.new("nums", .List { item: std.Box.new(arrow.Field.new("item", .Int32, false)) }, true)
+    ]
+    let list = arrow.ListArray.from_parts(arrow.Field.new("item", .Int32, false), false,
+        packed_offsets([1, 3, 4, 5], false), arrow.Array.from_i32s([99, 1, 2, 999, 3]), arrow.NullBuffer.none(3), 0, 3)?
+    let fixed = arrow.FixedSizeBinaryArray.from_parts(2, arrow.Buffer.from_slice([0, 255, 0, 0, 3, 4]),
+        arrow.NullBuffer.none(3), 0, 3)?
+    let columns: Vec<arrow.Array> = [
+        arrow.Array.from_bools([false, true, true]),
+        arrow.Array.from_str_options([.Some("déjà\0vu"), .Some("hidden"), .None])?,
+        .FixedSizeBinary(move fixed), .List(move list)
+    ]
+    let valid = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([5]), 0, 3)?
+    let values = arrow.StructArray.from_parts(move fields, move columns, move valid, 3)?
+    let dictionary = arrow.DictionaryArray.from_parts(kt, true, move keys, .Struct(move values))?
+    let batch = one_arrow_column(.Dictionary(move dictionary))?
+    arrow.RecordBatch.into_slice(move batch, 1, 5)?
+}
+
+test "Arrow dictionaries support signed and unsigned key widths, repeated nested values and nulls" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE records(v STRUCT(\"is\"\"ok\" BOOLEAN, labels VARCHAR, pair BLOB, nums INT[]))")?
+        let keys: Vec<arrow.DictKeyType> = [.Int8, .Int16, .Int32, .Int64, .UInt8, .UInt16, .UInt32, .UInt64]
+        for key in keys {
+            let batch = coded_records(key)?
+            assert append(conn, "records", batch)? == 5
+        }
+        assert conn.scalar_i64("SELECT count(*) FROM records WHERE v IS NULL")? == 16
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM records WHERE NOT v."is""ok" AND v.labels='déjà' || chr(0) || 'vu'
+                AND hex(v.pair)='00FF' AND v.nums=[1,2]
+        """)? == 16
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM records WHERE v."is""ok" AND v.labels IS NULL
+                AND hex(v.pair)='0304' AND v.nums=[3]
+        """)? == 8
+    }
+}
+
+test "nested Arrow batches stage several chunks before a single atomic insert" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE dest(id BIGINT PRIMARY KEY, v INT[])")?
+        let _ = conn.exec("INSERT INTO dest VALUES (4999, [88])")?
+        let n = 5010u64
+        let numbers = Vec.with_capacity<i64>(n)
+        let indexes = Vec.with_capacity<i32>(n)
+        for i in 0..n {
+            numbers.push(i.to_i64())
+            indexes.push((i % 3).to_i32())
+        }
+        let child = arrow.Array.from_i32s(indexes.view_of())
+        let .Primitive(keys) = move child else { fail arrow.Error.InvalidSchema }
+        let lists = arrow.ListArray.from_parts(arrow.Field.new("item", .Int32, false), false,
+            packed_offsets([0, 0, 1, 3], false), arrow.Array.from_i32s([1, 2, 3]), arrow.NullBuffer.none(3), 0, 3)?
+        let values = arrow.Array.Dictionary(arrow.DictionaryArray.from_parts(.Int32, false, move keys, .List(move lists))?)
+        let schema = arrow.Schema.new([arrow.Field.new("v", values.data_type(), false), arrow.Field.new("id", .Int64, false)])
+        let batch = arrow.RecordBatch.new(move schema, [move values, arrow.Array.from_i64s(numbers.view_of())])?
+        let slice = arrow.RecordBatch.into_slice(move batch, 5, 5000)?
+        assert (try append(conn, "dest", slice)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM dest")? == 1
+        let _ = conn.exec("DELETE FROM dest")?
+        assert append(conn, "dest", slice)? == 5000
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM dest WHERE id BETWEEN 5 AND 5004 AND
+                v=CASE id%3 WHEN 0 THEN [] WHEN 1 THEN [1] ELSE [2,3] END
+        """)? == 5000
+    }
+}
+
+test "Arrow appends validate nested metadata and expansion limits before inserting" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE target(v INT[])")?
+        let extension = arrow.Field { name: "item", data_type: .Int32,
+            metadata: [arrow.MetadataEntry { key: "ARROW:extension:name", value: "custom" }] }
+        let types: Vec<arrow.DataType> = [
+            .Struct { fields: [] },
+            .Struct { fields: [arrow.Field.new("a", .Int32, true), arrow.Field.new("A", .Int32, true)] },
+            .Struct { fields: [arrow.Field.new("a\0b", .Int32, true)] },
+            .FixedSizeList { item: std.Box.new(arrow.Field.new("", .Int32, true)), list_size: 0 },
+            .LargeList { item: std.Box.new(move extension) },
+            .List { item: std.Box.new(arrow.Field.new("", .Duration { unit: .Second }, true)) },
+            .Dictionary { key_type: .Int32, value_type: std.Box.new(arrow.DataType.Decimal128 { precision: 3, scale: -1 }), ordered: false }
+        ]
+        for dt in types {
+            let empty = arrow.RecordBatch.new_empty(arrow.Schema.new([arrow.Field.new("v", dt.clone(), true)]))?
+            assert (try append(conn, "target", empty)) is .Err(_)
+        }
+        let huge = arrow.ListArray.from_parts(arrow.Field.new("", .Null, true), true,
+            packed_offsets([0, MAX_CHILD_ROWS+1], true), .Null(arrow.NullArray.new(MAX_CHILD_ROWS+1)),
+            arrow.NullBuffer.none(1), 0, 1)?
+        let batch = one_arrow_column(.List(move huge))?
+        assert (try append(conn, "target", batch)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM target")? == 0
+    }
+}
+
+test "Arrow dictionary gathers validate selected decimals and allow all-null keys into empty values" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE amounts(v DECIMAL(18,2))")?
+        let dt = arrow.DataType.Decimal128 { precision: 4, scale: 2 }
+        let raw = std.bytes.Bytes.new()
+        for n in [50000i64, 10000, 19, -9999, 10000] {
+            raw.push_u64_le(n.to_u64())
+            raw.push_u64_le(if n < 0 { std.u64.MAX } else { 0u64 })
+        }
+        let valid = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([0xe0, 0]), 5, 4)?
+        let values = arrow.PrimitiveArray.from_parts(dt.clone(), arrow.Buffer.from_bytes(move raw), move valid, 1, 4)?
+        let keys = arrow.PrimitiveArray.from_parts(.Int8, arrow.Buffer.from_slice([0, 2, 1, 3, 2]),
+            arrow.NullBuffer.none(5), 0, 5)?
+        let dictionary = arrow.DictionaryArray.from_parts(.Int8, false, move keys, .Primitive(move values))?
+        let batch = one_arrow_column(.Dictionary(move dictionary))?
+        assert (try append(conn, "amounts", batch)) is .Err(_)
+        let slice = arrow.RecordBatch.into_slice(move batch, 1, 4)?
+        assert append(conn, "amounts", slice)? == 4
+        let none = arrow.PrimitiveArray.from_parts(dt.clone(), arrow.Buffer.empty(), arrow.NullBuffer.none(0), 0, 0)?
+        let nulls = arrow.PrimitiveArray.from_parts(.Int8, arrow.Buffer.from_slice([0xff, 123]),
+            arrow.NullBuffer.new_null(2), 0, 2)?
+        let empty = arrow.DictionaryArray.from_parts(.Int8, false, move nulls, .Primitive(move none))?
+        let null_batch = one_arrow_column(.Dictionary(move empty))?
+        assert append(conn, "amounts", null_batch)? == 2
+        assert conn.scalar_i64("SELECT count(*) FROM amounts")? == 6
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM (
+                SELECT v FROM amounts EXCEPT ALL VALUES (-99.99), (-99.99), (0.19), (NULL), (NULL), (NULL)
+            )
+        """)? == 0
+    }
+}
+
+test "contiguous sliced Arrow structs and fixed arrays keep nested offsets across chunks" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE dest(v STRUCT(id BIGINT, pair INT[2]))")?
+        let n = 4111u64
+        let ids = Vec.with_capacity<i64>(n)
+        let items = Vec.with_capacity<i32>(2 * n + 2)
+        items.push(-1)
+        items.push(-2)
+        for i in 0..n {
+            ids.push(i.to_i64())
+            items.push(i.to_i32())
+            items.push(-i.to_i32())
+        }
+        let pairs = arrow.Array.FixedSizeList(arrow.FixedSizeListArray.from_parts(
+            arrow.Field.new("item", .Int32, false), 2, arrow.Array.from_i32s(items.view_of()),
+            arrow.NullBuffer.none(n), 1, n)?)
+        let fields: Vec<arrow.Field> = [arrow.Field.new("id", .Int64, false), arrow.Field.new("pair", pairs.data_type(), false)]
+        let records = arrow.StructArray.from_parts(move fields, [arrow.Array.from_i64s(ids.view_of()), move pairs],
+            arrow.NullBuffer.none(n), n)?
+        let batch = one_arrow_column(.Struct(move records))?
+        let slice = arrow.RecordBatch.into_slice(move batch, 3, 4101)?
+        assert append(conn, "dest", slice)? == 4101
+        assert conn.scalar_i64("SELECT count(*) FROM dest WHERE v.id BETWEEN 3 AND 4103 AND v.pair=[v.id,-v.id]")? == 4101
+    }
+}
+
+test "Arrow temporal diagnostics identify top-level columns and rows across nested slots and chunks" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE dest(v BIGINT[], dt DATE)")?
+        let n = 4100u64
+        let dates = std.bytes.Bytes.new()
+        let off = std.bytes.Bytes.new()
+        off.push_u32_le(0)
+        for i in 0..n {
+            dates.push_u64_le(if i == n - 1 { 1u64 } else { 0u64 })
+            off.push_u32_le(0)
+        }
+        let p = arrow.PrimitiveArray.from_parts(.Date64, arrow.Buffer.from_bytes(move dates), arrow.NullBuffer.none(n), 0, n)?
+        let ls = arrow.ListArray.from_parts(arrow.Field.new("item", .Int64, true), false,
+            arrow.Buffer.from_bytes(move off), arrow.Array.from_i64s([]), arrow.NullBuffer.none(n), 0, n)?
+        let lhs = arrow.Array.List(move ls)
+        let schema = arrow.Schema.new([arrow.Field.new("v", lhs.data_type(), true), arrow.Field.new("dt", .Date64, true)])
+        let batch = arrow.RecordBatch.new(move schema, [move lhs, .Primitive(move p)])?
+        let .Err(err) = (try append(conn, "dest", batch)) else { assert false; return }
+        assert err.message.contains("column 1 row 4099")
+    }
+}
+
+test "temporal failures identify dictionary values separately from the input row" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE dest(v DATE)")?
+        let raw = packed_offsets([0, 0, 0, 1], true)
+        let values = arrow.PrimitiveArray.from_parts(.Date64, move raw, arrow.NullBuffer.none(4), 0, 4)?
+        let keys = arrow.PrimitiveArray.from_parts(.UInt8, arrow.Buffer.from_slice([0, 3, 0]),
+            arrow.NullBuffer.none(3), 0, 3)?
+        let d = arrow.DictionaryArray.from_parts(.UInt8, false, move keys, .Primitive(move values))?
+        let batch = one_arrow_column(.Dictionary(move d))?
+        let .Err(err) = (try append(conn, "dest", batch)) else { assert false; return }
+        assert err.message.contains("column 0 dictionary index 3")
+        let one = arrow.RecordBatch.into_slice(move batch, 1, 1)?
+        let .Err(other) = (try append(conn, "dest", one)) else { assert false; return }
+        assert other.message == err.message
+        assert conn.scalar_i64("SELECT count(*) FROM dest")? == 0
+    }
+}

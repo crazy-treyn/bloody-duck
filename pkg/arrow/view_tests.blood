@@ -1,0 +1,298 @@
+namespace duckdb.arrow
+
+test "borrowed primitive views visit Arrow slices and can be kept as owned values" {
+    provide { duckdb.Engine } {
+        let reader = detached_reader()?
+        defer Reader.close(move reader)
+        let .Some(first) = reader.next_view()? else { assert false; return }
+        assert first.num_rows() == 16 && first.num_columns() == 2
+        let number = first.column(0)?
+        assert number.sum_i64()? == .Some(120)
+        let kept = number.to_array()?
+        let second = reader.next_batch()?
+        assert second is .Some(_)
+        assert reader.next_view()? is .None
+        assert arrow.sum_i64(kept)? == .Some(120)
+    }
+}
+
+priv fn valid_child(v: ColumnView, i: u64) -> bool needs { duckdb.Engine } {
+    let _ = v.child(i) catch { duckdb.Error { .. } => return false }
+    true
+}
+
+priv fn valid_dictionary(v: ColumnView) -> bool needs { duckdb.Engine } {
+    let _ = v.dictionary() catch { duckdb.Error { .. } => return false }
+    true
+}
+
+priv fn valid_column(b: BatchView, i: u64) -> bool {
+    let _ = b.column(i) catch { duckdb.Error { .. } => return false }
+    true
+}
+
+test "borrowed access reads nulls booleans binary utf8 and captures an owned result" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = query(mut conn, """
+            SELECT CASE WHEN i%2 = 0 THEN i ELSE NULL END AS a, i%3 = 0 AS b,
+                   CASE WHEN i = 1 THEN NULL ELSE 'β' END AS label, from_hex('00ff') AS bytes,
+                   NULL AS blank, NULL::BIGINT AS missing FROM range(11) t(i)
+        """, 11)?
+        defer Reader.close(move reader)
+        let .Some(batch) = reader.next_view()? else { assert false; return }
+        assert batch.num_rows() == 11 && batch.schema().fields[2].name == "label"
+        assert !valid_column(batch, 6)
+        let a = batch.column(0)?
+        assert a.data_type() is .Int64 && a.len() == 11 && a.sum_i64()? == .Some(30)
+        assert !valid_child(a, 0) && !valid_dictionary(a)
+        let b = batch.column(1)?
+        let wrong: Option<Option<i64>> = try b.sum_i64()
+        assert wrong is .None
+        let trues: u64 = 0
+        b.visit { view: ArrayView =>
+            let .Boolean(bits) = view else { assert false; return }
+            for j in 0..bits.len() { if bits.value(j) { trues += 1 } }
+        }?
+        assert trues == 4
+        let label = batch.column(2)?
+        let text = label.visit { view: ArrayView =>
+            let .Binary(bin) = view else { assert false; return "" }
+            assert bin.is_utf8() && !bin.is_valid(1) && bin.null_count() == 1
+            bin.bytes_at(2).to_str() ?? ""
+        }?
+        let bytes = batch.column(3)?
+        bytes.visit { view: ArrayView =>
+            let .Binary(bin) = view else { assert false; return }
+            assert !bin.is_utf8() && bin.bytes_at(10).len == 2
+            assert bin.bytes_at(10)[0] == 0 && bin.bytes_at(10)[1] == 255
+        }?
+        let blank = batch.column(4)?
+        assert blank.visit { a: ArrayView => a is .Null }?
+        let missing = batch.column(5)?
+        assert missing.sum_i64()? is .None
+        assert reader.next_view()? is .None
+        assert text == "β"
+    }
+}
+
+test "borrowed traversal exposes list offsets child values struct masks and dictionary keys" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        for large in [false, true] {
+            let _ = conn.exec(if large { "SET arrow_large_buffer_size=true" } else { "SET arrow_large_buffer_size=false" })?
+            let reader = query(mut conn, """
+                SELECT CASE WHEN i=1 THEN NULL WHEN i=2 THEN [] ELSE [i,NULL] END AS vals,
+                       CASE WHEN i=1 THEN NULL ELSE {'k': i, 'pair': [i, -i]::BIGINT[2]} END AS obj,
+                       CASE WHEN i=0 THEN NULL ELSE 'green'::ENUM('red','green') END AS color,
+                       []::BIGINT[] AS empty_values FROM range(4) t(i)
+            """, 4)?
+            defer Reader.close(move reader)
+            let .Some(batch) = reader.next_view()? else { assert false; return }
+            let vals = batch.column(0)?
+            vals.visit { a: ArrayView =>
+                let .List { offsets, nulls } = a else { assert false; return }
+                assert offsets.len() == 5 && !nulls.is_valid(1) && nulls.is_valid(2)
+                if large { assert offsets.i64_at(2) == 2 && offsets.i64_at(4) == 4 }
+                else { assert offsets.i32_at(2) == 2 && offsets.i32_at(4) == 4 }
+            }?
+            assert !valid_child(vals, 1)
+            let items = vals.child(0)?
+            assert items.len() == 4 && items.sum_i64()? == .Some(3)
+            let obj = batch.column(1)?
+            assert obj.visit { a: ArrayView =>
+                let .Struct(mask) = a else { return false }
+                !mask.is_valid(1) && mask.is_valid(3)
+            }?
+            let pair = obj.child(1)?
+            assert pair.visit { a: ArrayView => a is .FixedSizeList(_) }?
+            let members = pair.child(0)?
+            assert members.len() == 8 && members.sum_i64()? == .Some(0)
+            let color = batch.column(2)?
+            color.visit { a: ArrayView =>
+                let .Dictionary(keys) = a else { assert false; return }
+                assert keys.byte_width() == 1 && !keys.is_valid(0) && keys.raw_values()[1] == 1
+            }?
+            let options = color.dictionary()?
+            assert options.len() == 2
+            options.visit { a: ArrayView =>
+                let .Binary(labels) = a else { assert false; return }
+                assert (labels.bytes_at(1).to_str() ?? "") == "green"
+            }?
+            let saved = color.to_array()?
+            let empty = batch.column(3)?
+            let child = empty.child(0)?
+            assert child.len() == 0 && child.sum_i64()? is .None
+            assert reader.next_view()? is .None
+            assert saved is .Dictionary(_) && saved.is_null(0)
+        }
+    }
+}
+
+test "borrowed decimals retain physical width and unsupported temporal values fail before visiting" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("SET arrow_output_version='1.5'")?
+        let reader = query(mut conn, """
+            SELECT -12.34::DECIMAL(6,2) AS price, DATE 'infinity' AS bad, 42::BIGINT AS ok
+        """, 1)?
+        defer Reader.close(move reader)
+        let .Some(batch) = reader.next_view()? else { assert false; return }
+        let price = batch.column(0)?
+        price.visit { a: ArrayView =>
+            let .Primitive(p) = a else { assert false; return }
+            assert p.byte_width() == 4 && p.i32_at(0) == -1234
+        }?
+        let .Primitive(owned) = price.to_array()? else { assert false; return }
+        let (lo, hi) = owned.decimal128_at(0)
+        assert hi == -1 && lo == (-1234i64).to_u64()
+        let bad = batch.column(1)?
+        let called = false
+        let result = try bad.visit { _: ArrayView => called = true }
+        assert result is .Err(_) && !called
+        let ok = batch.column(2)?
+        assert ok.sum_i64()? == .Some(42)
+        assert reader.next_view()? is .None
+    }
+}
+
+test "views keep physical width for empty child decimal arrays" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("SET arrow_output_version='1.5'")?
+        let reader = query(mut conn, """
+            SELECT CASE WHEN i=0 THEN [] ELSE [-12.34]::DECIMAL(6,2)[] END AS price,
+                   CASE WHEN i=0 THEN [] ELSE [-12.34]::DECIMAL(15,2)[] END AS high
+            FROM range(2) t(i)
+        """, 1)?
+        defer Reader.close(move reader)
+        let seen: u64 = 0
+        while reader.next_view()? is .Some(batch) {
+            let price = batch.column(0)?
+            let child = price.child(0)?
+            assert child.len() == seen
+            child.visit { a: ArrayView =>
+                let .Primitive(p) = a else { assert false; return }
+                assert p.byte_width() == 4
+            }?
+            let high = batch.column(1)?
+            let second = high.child(0)?
+            second.visit { a: ArrayView =>
+                let .Primitive(p) = a else { assert false; return }
+                assert p.byte_width() == 8
+            }?
+            seen += 1
+        }
+        assert seen == 2
+    }
+}
+
+test "heterogeneous borrowed and owned batches agree across tiny boundaries" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TYPE color AS ENUM('red','blue','green')")?
+        let _ = conn.exec("""
+            CREATE TABLE source AS SELECT i,
+                CASE WHEN i%13=0 THEN NULL ELSE i*77 END AS n,
+                CASE WHEN i%9=0 THEN NULL WHEN i%5=0 THEN [] ELSE [i,-i,NULL,i+1] END AS vals,
+                CASE WHEN i%7=0 THEN NULL ELSE {'a':i*i, 'b': [i,NULL]::BIGINT[2], 'name':concat('β-', i)} END AS obj,
+                CASE WHEN i%5=0 THEN NULL ELSE (CASE WHEN i%2=0 THEN 'blue' ELSE 'red' END)::color END AS col,
+                CASE WHEN i%3=0 THEN NULL ELSE i%2=0 END AS flag
+            FROM range(4113) t(i)
+        """)?
+        let result = conn.scalar_i64("SELECT sum(n)::BIGINT FROM source")?
+        let vtotal = conn.scalar_i64("SELECT sum(list_sum(vals))::BIGINT FROM source")?
+        let ototal = conn.scalar_i64("SELECT sum(obj.a)::BIGINT FROM source")?
+        let etotal = conn.scalar_i64("SELECT count(*) FROM source WHERE col='blue'")?
+        let btotal = conn.scalar_i64("SELECT count(*) FROM source WHERE flag=true")?
+        for size in [17u64, 2048, 2049, 8192] {
+            let reader = query(mut conn, "SELECT * FROM source ORDER BY i", size)?
+            defer Reader.close(move reader)
+            let seen: u64 = 0
+            let sum: i64 = 0
+            let vsum: i64 = 0
+            let osum: i64 = 0
+            let colors: i64 = 0
+            let flags: i64 = 0
+            while reader.next_view()? is .Some(batch) {
+                assert batch.num_rows() > 0 && batch.num_rows() <= size
+                seen += batch.num_rows()
+                let val = batch.column(1)?
+                let nsum = val.sum_i64()?
+                let retained = val.to_array()?
+                assert nsum == arrow.sum_i64(retained)?
+                sum += nsum ?? 0
+                let vals = batch.column(2)?
+                let items = vals.child(0)?
+                vsum += items.sum_i64()? ?? 0
+                let obj = batch.column(3)?
+                let a = obj.child(0)?
+                osum += a.sum_i64()? ?? 0
+                let col = batch.column(4)?
+                col.visit { bits: ArrayView =>
+                    let .Dictionary(keys) = bits else { assert false; return }
+                    for j in 0..keys.len() {
+                        if keys.is_valid(j) && keys.raw_values()[j] == 1 { colors += 1 }
+                    }
+                }?
+                let flag = batch.column(5)?
+                flag.visit { bits: ArrayView =>
+                    let .Boolean(b) = bits else { assert false; return }
+                    for j in 0..b.len() {
+                        if b.is_valid(j) && b.value(j) { flags += 1 }
+                    }
+                }?
+            }
+            assert seen == 4113
+            assert sum == result
+            assert vsum == vtotal
+            assert osum == ototal
+            assert colors == etotal
+            assert flags == btotal
+        }
+    }
+}
+
+priv fn unable_to_advance(mut r: Reader) -> bool needs { duckdb.Engine } {
+    let _ = r.next_view() catch { duckdb.Error { .. } => return true }
+    false
+}
+
+test "cancellation preserves current borrowed array but stops subsequent reads" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let control = conn.control()
+        defer duckdb.Control.close(move control)
+        {
+            let reader = query(mut conn, "SELECT * FROM range(1000000000)", 2048)?
+            defer Reader.close(move reader)
+            let .Some(batch) = reader.next_view()? else { assert false; return }
+            let col = batch.column(0)?
+            let original = col.sum_i64()?
+            control.interrupt()?
+            assert col.sum_i64()? == original
+            assert unable_to_advance(mut reader)
+            let failed: Option<Option<arrow.RecordBatch>> = try reader.next_batch()
+            assert failed is .None
+        }
+        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+    }
+}

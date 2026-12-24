@@ -381,6 +381,188 @@ static void check_binary(void) {
     bloodduck_bulk_close(b);
 }
 
+static void check_nested(void) {
+    const int32_t ids[] = {100, 101, 108, 14, 25, 14};
+    const uint64_t args[] = {2, 0, 2, 0, 0, 0};
+    const uint8_t names[] = "items\0tag";
+    bulk_writer *b;
+    uint64_t cap;
+    OK(bloodduck_bulk_nested(factory, 2, ids, 6, args, 6, names, sizeof(names), &b, &cap, NULL));
+    const uint64_t lengths[] = {2, 0, 0};
+    const uint8_t mask[] = {5};
+    const int64_t data[] = {1, 2, 3, 4};
+    const uint32_t offsets[] = {0, 5, 5, 9};
+    const uint8_t text[] = "alphabeta";
+    OK(bloodduck_bulk_group(b, 0, 3, NULL, 0, mask, 1, NULL));
+    OK(bloodduck_bulk_group(b, 1, 3, lengths, 3, mask, 1, NULL));
+    OK(bloodduck_bulk_group(b, 2, 2, NULL, 0, NULL, 0, NULL));
+    OK(bloodduck_bulk_i64(b, 3, data, 4, NULL));
+    OK(bloodduck_bulk_binary(b, 4, 25, 3, (const uint8_t *)offsets, sizeof(offsets), false, 0, text,
+                             sizeof(text) - 1, mask, 1, 0, NULL));
+    OK(bloodduck_bulk_i64(b, 5, data, 3, NULL));
+    expect_true("SELECT count(*)=3 AND count(col1)=2 AND count(col1.tag)=2 AND sum(col2)=6 "
+                "AND count_if(col1.items=[[1,2],[3,4]] AND col1.tag='alpha')=1 "
+                "AND count_if(col1.items=[] AND col1.tag='beta')=1 FROM __blood_input", b);
+    bloodduck_bulk_close(b);
+}
+
+static void check_nested_invalid(void) {
+    bulk_writer *b;
+    uint64_t capacity;
+    const int32_t ids[] = {100, 101, 14};
+    uint64_t args[] = {1, 0, 0};
+    const uint8_t names[] = "numbers";
+    REJECT(bloodduck_bulk_nested(factory, 0, ids, 3, args, 3, names, sizeof(names), &b, &capacity, NULL));
+    REJECT(bloodduck_bulk_nested(factory, 1, ids, 3, args, 2, names, sizeof(names), &b, &capacity, NULL));
+    REJECT(bloodduck_bulk_nested(factory, 1, ids, 3, args, 3, NULL, 0, &b, &capacity, NULL));
+    REJECT(bloodduck_bulk_nested(factory, 1, ids, 3, args, 3, names, sizeof(names)-1, &b, &capacity, NULL));
+    REJECT(bloodduck_bulk_nested(factory, 2, ids, 3, args, 3, names, sizeof(names), &b, &capacity, NULL));
+    REJECT(bloodduck_bulk_nested(factory, 1, ids + 2, 1, args + 2, 1, names, sizeof(names), &b, &capacity, NULL));
+    REJECT(bloodduck_bulk_nested(factory, 1, ids + 1, 1, args + 1, 1, NULL, 0, &b, &capacity, NULL));
+    REJECT(bloodduck_bulk_nested(factory, 1, ids + 1, 2, args, 2, NULL, 0, &b, &capacity, NULL));
+    args[0] = UINT64_MAX;
+    REJECT(bloodduck_bulk_nested(factory, 1, ids, 3, args, 3, names, sizeof(names), &b, &capacity, NULL));
+    int32_t fixed_ids[] = {108, 108, 14};
+    REJECT(bloodduck_bulk_nested(factory, 1, fixed_ids, 3, args, 3, NULL, 0, &b, &capacity, NULL));
+    args[0] = 256;
+    args[1] = 256;
+    REJECT(bloodduck_bulk_nested(factory, 1, fixed_ids, 3, args, 3, NULL, 0, &b, &capacity, NULL));
+    const int32_t wide[] = {108, 100, 14, 14, 14};
+    const uint64_t sizes[] = {16384, 3, 0, 0, 0};
+    const uint8_t fields[] = "a\0b\0c";
+    REJECT(bloodduck_bulk_nested(factory, 1, wide, 5, sizes, 5, fields, sizeof(fields), &b, &capacity, NULL));
+    int32_t deep[66];
+    uint64_t params[66] = {0};
+    for (int i = 0; i < 65; ++i) deep[i] = 101;
+    deep[65] = 14;
+    REJECT(bloodduck_bulk_nested(factory, 1, deep, 66, params, 66, NULL, 0, &b, &capacity, NULL));
+    assert(!b && !capacity);
+
+    args[0] = 1;
+    args[1] = 0;
+    OK(bloodduck_bulk_nested(factory, 1, ids, 3, args, 3, names, sizeof(names), &b, &capacity, NULL));
+    uint64_t lengths[2] = {1, 1};
+    uint8_t mask = 1;
+    REJECT(bloodduck_bulk_group(NULL, 0, 2, NULL, 0, NULL, 0, NULL));
+    REJECT(bloodduck_bulk_group(b, 3, 2, NULL, 0, NULL, 0, NULL));
+    REJECT(bloodduck_bulk_group(b, 1, 2, lengths, 2, NULL, 0, NULL));
+    REJECT(bloodduck_bulk_group(b, 0, 2, lengths, 2, NULL, 0, NULL));
+    REJECT(bloodduck_bulk_group(b, 0, 0, NULL, 0, NULL, 0, NULL));
+    OK(bloodduck_bulk_group(b, 0, 2, NULL, 0, NULL, 0, NULL));
+    REJECT(bloodduck_bulk_group(b, 1, 1, lengths, 1, NULL, 0, NULL));
+    REJECT(bloodduck_bulk_group(b, 1, 2, lengths, 1, NULL, 0, NULL));
+    REJECT(bloodduck_bulk_group(b, 1, 2, lengths, 2, &mask, 1, NULL));
+    REJECT(bloodduck_bulk_group(b, 1, 2, NULL, 2, NULL, 0, NULL));
+    lengths[1] = UINT64_MAX;
+    REJECT(bloodduck_bulk_group(b, 1, 2, lengths, 2, NULL, 0, NULL));
+    lengths[1] = 0;
+    OK(bloodduck_bulk_group(b, 1, 2, lengths, 2, &mask, 1, NULL));
+    REJECT(bloodduck_bulk_group(b, 2, 1, NULL, 0, NULL, 0, NULL));
+    const int64_t data[2] = {3, 5};
+    REJECT(bloodduck_bulk_i64(b, 2, data, 2, NULL));
+    OK(bloodduck_bulk_i64(b, 2, data, 1, NULL));
+    expect_true("SELECT count(*)=2 AND count(col1.numbers)=1 AND count_if(col1.numbers=[3])=1 "
+                "FROM __blood_input", b);
+    bloodduck_bulk_close(b);
+}
+
+static void check_nested_validity(void) {
+    const int32_t ids[] = {101, 108, 14};
+    const uint64_t args[] = {0, 2, 0};
+    bulk_writer *b;
+    uint64_t cap;
+    OK(bloodduck_bulk_nested(factory, 1, ids, 3, args, 3, NULL, 0, &b, &cap, NULL));
+    const int64_t values[] = {1, 2, 3, 4};
+    const uint8_t arrays = 1, elements = 0x0d;
+    const uint64_t len = 2;
+    for (size_t i = 0; i < 3; ++i) {
+        // A partially invalid vector, then empty children, then all valid
+        // without validity buffers. No bits may survive from a prior chunk.
+        uint64_t n = i == 1 ? 0 : len;
+        OK(bloodduck_bulk_group(b, 0, 1, &n, 1, NULL, 0, NULL));
+        OK(bloodduck_bulk_group(b, 1, n, NULL, 0, i ? NULL : &arrays, i ? 0 : 1, NULL));
+        OK(bloodduck_bulk_write(b, 2, 14, n * 2, (const uint8_t *)values, sizeof(values), 0,
+                                i ? NULL : &elements, i ? 0 : 1, 0, NULL));
+    }
+    expect_true("SELECT count(*)=3 AND count_if(col1=[[1,NULL], NULL])=1 AND count_if(col1=[])=1 "
+                "AND count_if(col1=[[1,2],[3,4]])=1 FROM __blood_input", b);
+    bloodduck_bulk_close(b);
+}
+
+static void check_hidden_descendants(void) {
+    const int32_t ids[] = {100, 14, 101, 14, 108, 15, 25, 14};
+    const uint64_t args[] = {4, 0, 0, 0, 2, 0, 0, 0};
+    const uint8_t names[] = "a\0b\0c\0tag";
+    bulk_writer *b;
+    uint64_t cap;
+    OK(bloodduck_bulk_nested(factory, 2, ids, 8, args, 8, names, sizeof(names), &b, &cap, NULL));
+    const int64_t data[] = {1, 2, 3};
+    const uint8_t parent = 5;
+    OK(bloodduck_bulk_group(b, 0, 3, NULL, 0, &parent, 1, NULL));
+    OK(bloodduck_bulk_i64(b, 1, data, 3, NULL));
+
+    // LIST lengths must describe only visible children, even when the
+    // list's own input mask has no nulls.
+    uint64_t lengths[] = {2, 1, 0};
+    REJECT(bloodduck_bulk_group(b, 2, 3, lengths, 3, NULL, 0, NULL));
+    lengths[1] = 0;
+    OK(bloodduck_bulk_group(b, 2, 3, lengths, 3, NULL, 0, NULL));
+    OK(bloodduck_bulk_i64(b, 3, data, 2, NULL));
+
+    // Hidden grandchildren contain unrepresentable DATEs. Intersect the
+    // parent mask with a sliced mask that invalidates the final element.
+    const int32_t days[] = {1, 2, INT32_MIN, INT32_MIN, 3, INT32_MIN};
+    const uint8_t valid[] = {0xc0, 7};
+    OK(bloodduck_bulk_group(b, 4, 3, NULL, 0, NULL, 0, NULL));
+    OK(bloodduck_bulk_write(b, 5, 15, 6, (const uint8_t *)days, sizeof(days), 0, valid, 2, 6, NULL));
+    const uint32_t offsets[] = {0, 1, 2, 3};
+    const uint8_t labels[] = {'x', 0xff, 'z'};
+    OK(bloodduck_bulk_binary(b, 6, 25, 3, (const uint8_t *)offsets, sizeof(offsets), false, 0,
+                             labels, sizeof(labels), NULL, 0, 0, NULL));
+    OK(bloodduck_bulk_i64(b, 7, data, 3, NULL));
+    run("CREATE TABLE hidden (s STRUCT(a BIGINT, b BIGINT[], c DATE[2], tag VARCHAR), id BIGINT)", NULL);
+    run("INSERT INTO hidden SELECT * FROM __blood_input", b);
+    bloodduck_bulk_close(b);
+    expect_true("SELECT s IS NULL AND s.a IS NULL AND s.b IS NULL AND s.c IS NULL AND s.tag IS NULL "
+                "FROM hidden WHERE id=2", NULL);
+    expect_true("SELECT s.a=1 AND s.b=[1,2] AND s.c=[DATE '1970-01-02',DATE '1970-01-03'] AND s.tag='x' "
+                "FROM hidden WHERE id=1", NULL);
+    expect_true("SELECT s.a=3 AND s.b=[] AND s.c=[DATE '1970-01-04',NULL] AND s.tag='z' "
+                "FROM hidden WHERE id=3", NULL);
+}
+
+static void check_nested_sizes(void) {
+    const int32_t ids[] = {101, 100, 14, 25};
+    const uint64_t args[] = {0, 2, 0, 0};
+    const uint8_t names[] = "n\0label";
+    bulk_writer *b;
+    uint64_t cap;
+    OK(bloodduck_bulk_nested(factory, 1, ids, 4, args, 4, names, sizeof(names), &b, &cap, NULL));
+    uint64_t too_many = BULK_CHILD_LIMIT / 3 + 1;
+    REJECT(bloodduck_bulk_group(b, 0, 1, &too_many, 1, NULL, 0, NULL));
+    size_t total = cap * 3 + 11;
+    int64_t *data = calloc(total, sizeof(*data));
+    uint32_t *offsets = calloc(total + 1, sizeof(*offsets));
+    assert(data && offsets);
+    for (size_t i = 0; i < total; ++i) data[i] = (int64_t)i;
+    for (size_t i = 0; i < 4; ++i) {
+        uint64_t n = i % 2 ? 0 : total;
+        OK(bloodduck_bulk_group(b, 0, 1, &n, 1, NULL, 0, NULL));
+        OK(bloodduck_bulk_group(b, 1, n, NULL, 0, NULL, 0, NULL));
+        OK(bloodduck_bulk_i64(b, 2, n ? data : NULL, n, NULL));
+        OK(bloodduck_bulk_binary(b, 3, 25, n, n ? (const uint8_t *)offsets : NULL, n ? (n+1)*4 : 0, false, 0,
+                                 NULL, 0, NULL, 0, 0, NULL));
+    }
+    free(data);
+    free(offsets);
+    char sql[400];
+    snprintf(sql, sizeof(sql), "SELECT count(*)=4 AND count_if(col1=[])=2 "
+             "AND count_if(len(col1)=%zu AND col1[1].label='' AND col1[-1].n=%zu)=2 FROM __blood_input",
+             total, total - 1);
+    expect_true(sql, b);
+    bloodduck_bulk_close(b);
+}
+
 int main(void) {
     environment *env;
     duckdb_v2_instance_handle db;
@@ -389,6 +571,11 @@ int main(void) {
     OK(bloodduck_attach(db, ":memory:", false, NULL));
     OK(duckdb_v2_connection_create(db, &conn, NULL));
     OK(duckdb_v2_connection_get_factory(conn, &factory, NULL));
+    check_nested();
+    check_nested_invalid();
+    check_nested_validity();
+    check_hidden_descendants();
+    check_nested_sizes();
     check_invalid();
     check_types();
     check_decimals();

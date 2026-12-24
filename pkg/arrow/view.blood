@@ -1,0 +1,169 @@
+namespace duckdb.arrow
+
+/// A batch borrowed from the reader until its next advance or close.
+@derive(Copy)
+pub struct BatchView {
+    priv reader: view Reader
+    priv rows: u64
+}
+
+/// A node in a borrowed Arrow batch. The path holds indices, never pointers.
+pub struct ColumnView {
+    priv stream: view duckdb.ArrowStream
+    priv dt: arrow.DataType
+    priv path: Vec<u64>
+    priv rows: u64
+}
+
+/// Typed views over the current array's physical buffers. Children and
+/// dictionary values are separate nodes. A list has rows + 1 offsets.
+pub enum ArrayView {
+    Null
+    Boolean(arrow.BoolView)
+    Primitive(arrow.PrimitiveView)
+    Binary(arrow.BinaryView)
+    FixedSizeBinary(arrow.FixedSizeBinaryView)
+    List { offsets: arrow.PrimitiveView, nulls: arrow.NullView }
+    FixedSizeList(arrow.NullView)
+    Struct(arrow.NullView)
+    Dictionary(arrow.PrimitiveView)
+}
+
+pub fn Reader.next_view(mut r: Reader) -> Option<BatchView> from { r }
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    if r.failed { fail duckdb.Error { code: -2, message: "Arrow reader cannot resume after a failed batch" } }
+    errdefer { r.failed = true }
+    let rows = r.stream.advance()?
+    if rows == 0 { return .None }
+    .Some(BatchView { reader: r, rows })
+}
+
+pub fn BatchView.num_rows(b: BatchView) -> u64 { b.rows }
+pub fn BatchView.num_columns(b: BatchView) -> u64 { b.reader.schema.fields.len() }
+pub fn BatchView.schema(b: BatchView) -> view arrow.Schema from { b } { b.reader.schema }
+
+pub fn BatchView.column(b: BatchView, i: u64) -> ColumnView from { b } fails { duckdb.Error } {
+    if i >= b.num_columns() { fail unsupported("column index out of bounds") }
+    ColumnView { stream: b.reader.stream, dt: b.reader.schema.fields[i].data_type.clone(), path: [i], rows: b.rows }
+}
+
+pub fn ColumnView.len(v: ColumnView) -> u64 { v.rows }
+pub fn ColumnView.data_type(v: ColumnView) -> view arrow.DataType from { v } { v.dt }
+
+priv fn child_type(dt: arrow.DataType, i: u64) -> arrow.DataType fails { duckdb.Error } {
+    match dt {
+        .Struct { fields } => if i < fields.len() { return fields[i].data_type.clone() }
+        .List { item } | .LargeList { item } | .FixedSizeList { item, .. } => {
+            if i == 0 { return item.view().data_type.clone() }
+        }
+        _ => {}
+    }
+    fail unsupported("child index out of bounds")
+}
+
+pub fn ColumnView.child(v: ColumnView, i: u64) -> ColumnView from { v }
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    let dt = child_type(v.dt, i)?
+    let path = child_path(v.path.view_of(), i)
+    let rows = v.stream.length(path.view_of())?
+    ColumnView { stream: v.stream, dt: move dt, path: move path, rows }
+}
+
+pub fn ColumnView.dictionary(v: ColumnView) -> ColumnView from { v }
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    let .Dictionary { value_type, .. } = v.dt else { fail unsupported("expected a dictionary") }
+    let path = child_path(v.path.view_of(), duckdb.ARROW_DICTIONARY)
+    let rows = v.stream.length(path.view_of())?
+    ColumnView { stream: v.stream, dt: value_type.get(), path: move path, rows }
+}
+
+/// Copy only this column, including any children, for use after advancing.
+pub fn ColumnView.to_array(v: ColumnView) -> arrow.Array
+    needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    column(v.stream, v.path.view_of(), v.dt, v.rows)?
+}
+
+priv fn physical_view(v: ColumnView, nulls: arrow.NullView, values: [u8], data: [u8],
+                      offset_nulls: arrow.NullView, empty_width: u64) -> ArrayView
+    from { nulls, values, data, offset_nulls } fails { arrow.Error, duckdb.Error } {
+    let n = v.rows
+    if v.dt is .Null { return .Null }
+    match v.dt {
+        .Boolean => .Boolean(arrow.BoolView.from_parts(values, nulls, 0, n)?)
+        .Utf8 | .LargeUtf8 | .Binary | .LargeBinary => {
+            .Binary(arrow.BinaryView.from_parts(binary_kind(v.dt)?, values, data, nulls, 0, n)?)
+        }
+        .FixedSizeBinary { byte_width } => {
+            .FixedSizeBinary(arrow.FixedSizeBinaryView.from_parts(byte_width.to_u64(), values, nulls, n)?)
+        }
+        .Struct { .. } => .Struct(nulls)
+        .FixedSizeList { .. } => .FixedSizeList(nulls)
+        .List { .. } | .LargeList { .. } => {
+            let width: u64 = if v.dt is .List { .. } { 4 } else { 8 }
+            let offsets = arrow.PrimitiveView.from_parts(width, values, offset_nulls, n + 1)?
+            .List { offsets, nulls }
+        }
+        .Dictionary { key_type, .. } => {
+            .Dictionary(arrow.PrimitiveView.from_parts(key_type.byte_width(), values, nulls, n)?)
+        }
+        _ => {
+            let .Some(width) = v.dt.primitive_byte_width() else { fail arrow.Error.TypeMismatch }
+            // Arrow 1.5 decimal32 and decimal64 stay in their original
+            // width in a view. Only the owned reader sign-extends them.
+            let physical = if v.dt is .Decimal128 { .. } {
+                if n == 0 { empty_width } else { values.len / n }
+            } else { width }
+            let p = arrow.PrimitiveView.from_parts(physical, values, nulls, n)?
+            check_temporal_view(p, v.dt, v.path.view_of())?
+            .Primitive(p)
+        }
+    }
+}
+
+// Forward the callback as a parameter. Blood closures are second-class,
+// so a nested closure cannot capture and invoke the caller's block directly.
+priv fn visit_array<T>(array: ArrayView, body: |ArrayView| -> T from { body }) -> T from { body } { body(array) }
+
+/// Visit the original DuckDB Arrow buffers synchronously. Return an owned
+/// result, or update captured state. Neither the view nor its slices escape.
+pub fn ColumnView.visit<T>(v: ColumnView, body: |ArrayView| -> T from { body }) -> T
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    // An empty list can have a zero-length decimal child. Only in that case
+    // is there no payload from which to recover its physical byte width.
+    let empty_width: u64 = if v.rows == 0 && v.dt is .Decimal128 { .. } {
+        let field = v.stream.field(v.path.view_of())?
+        if field.format.ends_with(",32") { 4 } else if field.format.ends_with(",64") { 8 } else { 16 }
+    } else { 0 }
+    let result: Result<T, duckdb.Error> = v.stream.with_buffers(v.path.view_of()) {
+        valid: [u8], values: [u8], data: [u8] =>
+        let nulls = if valid.len == 0 { arrow.NullView.none(valid, v.rows) } else {
+            arrow.NullView.from_slice(valid, 0, v.rows) catch {
+                _ => return Result<T, duckdb.Error>.Err(unsupported("invalid validity bitmap"))
+            }
+        }
+        let offset_nulls = arrow.NullView.none(values, v.rows + 1)
+        let array = physical_view(v, nulls, values, data, offset_nulls, empty_width) catch {
+            duckdb.Error { code, message } => return Result<T, duckdb.Error>.Err(duckdb.Error { code, message: move message })
+            _ => return Result<T, duckdb.Error>.Err(unsupported("invalid Arrow buffers"))
+        }
+        let answer = visit_array(array, body)
+        Result<T, duckdb.Error>.Ok(move answer)
+    }?
+    match move result {
+        .Ok(value) => value
+        .Err(err) => fail err
+    }
+}
+
+/// Uses Blood Arrow's wrapping sum over valid BIGINTs. All nulls yield None.
+pub fn ColumnView.sum_i64(v: ColumnView) -> Option<i64> needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    if !(v.dt is .Int64) { fail arrow.Error.TypeMismatch }
+    let result: Result<Option<i64>, arrow.Error> = v.visit { a: ArrayView =>
+        let .Primitive(p) = a else { return Result<Option<i64>, arrow.Error>.Err(arrow.Error.TypeMismatch) }
+        try arrow.sum_i64_view(p)
+    }?
+    match result {
+        .Ok(value) => value
+        .Err(err) => fail err
+    }
+}

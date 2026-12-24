@@ -2,9 +2,9 @@ namespace duckdb.arrow
 
 // check_temporal has checked every valid row in the slice. Read only those
 // rows here. Arbitrary null payloads can overflow even a correct scale factor.
-priv fn convert_temporal(p: arrow.PrimitiveArray, kind: duckdb.ColumnType, start: u64, count: u64,
+priv fn convert_temporal(p: arrow.PrimitiveView, dt: arrow.DataType, kind: duckdb.ColumnType, start: u64, count: u64,
                          mut scratch: std.bytes.Bytes) -> bool {
-    let factor: i64 = match p.data_type() {
+    let factor: i64 = match dt {
         .Date64 => {
             scratch.clear()
             for row in start..(start + count) {
@@ -32,6 +32,17 @@ priv fn convert_temporal(p: arrow.PrimitiveArray, kind: duckdb.ColumnType, start
     true
 }
 
+priv fn write_primitive(mut columns: duckdb.ColumnBatch, i: u64, p: arrow.PrimitiveView, dt: arrow.DataType,
+                        kind: duckdb.ColumnType, start: u64, count: u64, mut scratch: std.bytes.Bytes)
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    let nulls = p.nulls()
+    if convert_temporal(p, dt, kind, start, count, mut scratch) {
+        columns.write_buffers(i, kind, count, scratch.view_of(), 0, nulls.raw_bytes(), nulls.bit_offset() + start)?
+    } else {
+        columns.write_buffers(i, kind, count, p.raw_values(), start, nulls.raw_bytes(), nulls.bit_offset() + start)?
+    }
+}
+
 // Primitive raw values are already sliced. Other buffers retain independent
 // offsets into the original storage. Nothing here outlives the column write.
 priv fn write_column(mut columns: duckdb.ColumnBatch, i: u64, array: arrow.Array,
@@ -50,14 +61,14 @@ priv fn write_column(mut columns: duckdb.ColumnBatch, i: u64, array: arrow.Array
                                   nulls.raw_bytes(), nulls.bit_offset() + start)?
         }
         .Primitive(p) => {
-            let nulls = p.nulls_view()
-            if convert_temporal(p, kind, start, count, mut scratch) {
-                columns.write_buffers(i, kind, count, scratch.view_of(), 0,
-                                      nulls.raw_bytes(), nulls.bit_offset() + start)?
-            } else {
-                columns.write_buffers(i, kind, count, p.raw_values(), start,
-                                      nulls.raw_bytes(), nulls.bit_offset() + start)?
-            }
+            write_primitive(mut columns, i, p.view(), p.data_type(), kind, start, count, mut scratch)?
+        }
+        .FixedSizeBinary(b) => {
+            let nulls = b.nulls_view()
+            scratch.clear()
+            for j in 0..=count { scratch.push_u64_le((start + j) * b.byte_width()) }
+            columns.write_binary(i, kind, count, scratch.view_of(), true, 0, b.raw_data(),
+                                 nulls.raw_bytes(), nulls.bit_offset() + start)?
         }
         .Binary(b) => {
             let nulls = b.nulls_view()

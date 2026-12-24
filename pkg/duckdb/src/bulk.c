@@ -9,6 +9,16 @@
 #error "Arrow bulk ingestion requires little-endian vectors"
 #endif
 
+// A parent precedes its children. Each slot is visited exactly once per
+// chunk. Child vectors are reacquired on every pass after data_chunk_clear.
+typedef struct {
+    size_t parent, index, weight;
+    int32_t type;
+    bool masked;
+    uint64_t extent, child_rows;
+    duckdb_v2_vector_handle vector;
+} bulk_slot;
+
 typedef struct {
     duckdb_v2_column_data_collection_handle collection;
     duckdb_v2_column_data_collection_append_state_handle append;
@@ -16,7 +26,9 @@ typedef struct {
     idx_t capacity, count;
     size_t width, next;
     bool sealed;
-    int32_t types[];
+    uint8_t *scratch;
+    size_t scratch_size;
+    bulk_slot slots[];
 } bulk_writer;
 
 // DECIMAL carries its precision and scale in the second and third bytes.
@@ -78,29 +90,107 @@ void bloodduck_bulk_close(bulk_writer *b) {
     if (b->append) duckdb_v2_column_data_collection_append_state_destroy(&b->append);
     if (b->chunk) duckdb_v2_data_chunk_destroy(&b->chunk);
     if (b->collection) duckdb_v2_column_data_collection_destroy(&b->collection);
+    free(b->scratch);
     free(b);
 }
 
-int32_t bloodduck_bulk_create(duckdb_v2_factory_handle factory, const int32_t *type_ids, size_t width,
-                              bulk_writer **out, uint64_t *capacity, duckdb_v2_error_info_handle *err) {
+// The shape is a preorder sequence of (type, argument) pairs. The argument
+// is an ARRAY width or a STRUCT field count. Names for each STRUCT precede
+// the names for its children and are never interpreted as SQL.
+typedef struct {
+    bulk_writer *writer;
+    duckdb_v2_factory_handle factory;
+    const int32_t *ids;
+    const uint64_t *args;
+    const uint8_t *names;
+    size_t names_len, next, expanded;
+} bulk_shape;
+
+static int32_t bulk_node(bulk_shape *shape, size_t parent, size_t index, unsigned depth, size_t expansion,
+                         duckdb_v2_logical_type_handle *out, duckdb_v2_error_info_handle *err) {
+    if (depth > 64 || shape->next >= shape->writer->width) return -2;
+    // ARRAY destructuring allocates each contained field at the expanded
+    // cardinality, including those inside a STRUCT. Bound their sum too.
+    if (expansion > 65535 - shape->expanded) return -2;
+    size_t previous = shape->expanded;
+    shape->expanded += expansion;
+    size_t slot = shape->next++;
+    int32_t id = shape->ids[slot];
+    uint64_t arg = shape->args ? shape->args[slot] : 0;
+    bulk_slot *node = &shape->writer->slots[slot];
+    node->parent = parent;
+    node->index = index;
+    node->type = id;
+    node->extent = arg;
+    node->weight = 1;
+    if (bulk_stride(id) || bulk_binary_type(id))
+        return arg ? -2 : (int32_t)bulk_type(shape->factory, id, out, err);
+
+    bool record = id == DUCKDB_V2_LOGICAL_TYPE_ID_STRUCT;
+    bool fixed = id == DUCKDB_V2_LOGICAL_TYPE_ID_ARRAY;
+    if (!shape->args || (!record && !fixed && id != DUCKDB_V2_LOGICAL_TYPE_ID_LIST)) return -2;
+    if ((record || fixed) != (arg > 0)) return -2;
+    // Even an empty ARRAY column reserves a chunk of child vectors. Bound
+    // the product before handing the type to DuckDB, including nested arrays.
+    if (fixed && arg > 16384 / expansion) return -2;
+    size_t children = record ? arg : 1;
+    if (children > shape->writer->width - shape->next) return -2;
+    size_t n = children + fixed;
+    duckdb_v2_value_handle *args = calloc(n, sizeof(*args));
+    duckdb_v2_identifier_t *names = record ? calloc(n, sizeof(*names)) : NULL;
+    int32_t status = (!args || (record && !names)) ? -1 : 0;
+    for (size_t i = 0; record && !status && i < n; ++i) {
+        const uint8_t *end = shape->names_len ? memchr(shape->names, 0, shape->names_len) : NULL;
+        if (!end || end == shape->names) {
+            status = -2;
+            break;
+        }
+        names[i].ptr = (const char *)shape->names;
+        names[i].len = end - shape->names;
+        shape->names_len -= names[i].len + 1;
+        shape->names = end + 1;
+    }
+    for (size_t i = 0; !status && i < children; ++i) {
+        duckdb_v2_logical_type_handle child = NULL;
+        status = bulk_node(shape, slot, i, depth + 1, fixed ? expansion * arg : expansion, &child, err);
+        if (!status) status = duckdb_v2_value_create_type(shape->factory, child, &args[i], err);
+        if (child) duckdb_v2_logical_type_destroy(&child);
+    }
+    if (!status) node->weight = (shape->expanded - previous) / expansion;
+    if (!status && fixed) status = duckdb_v2_value_create_bigint(shape->factory, (int64_t)arg, &args[1], err);
+    if (!status) status = duckdb_v2_factory_create_type_from_id(
+        shape->factory, (DUCKDB_V2_LOGICAL_TYPE_ID)id, names, args, n, out, err);
+    if (args) {
+        for (size_t i = 0; i < n; ++i)
+            if (args[i]) duckdb_v2_value_destroy(&args[i]);
+    }
+    free(args);
+    free(names);
+    return status;
+}
+
+int32_t bloodduck_bulk_nested(duckdb_v2_factory_handle factory, uint64_t width,
+                              const int32_t *type_ids, size_t nodes, const uint64_t *args, size_t arg_count,
+                              const uint8_t *names, size_t names_len, bulk_writer **out, uint64_t *capacity,
+                              duckdb_v2_error_info_handle *err) {
     if (out) *out = NULL;
     if (capacity) *capacity = 0;
-    if (!out || !capacity || !factory || !type_ids || !width || width > 65535) return -2;
-    for (size_t i = 0; i < width; ++i)
-        if (!bulk_stride(type_ids[i]) && !bulk_binary_type(type_ids[i])) return -2;
-
-    bulk_writer *b = calloc(1, sizeof(*b) + width * sizeof(*type_ids));
+    if (!out || !capacity || !factory || !type_ids || !width || width > nodes || nodes > 65535 ||
+        (args ? arg_count != nodes : arg_count != 0) || (names_len && !names) || names_len > PTRDIFF_MAX)
+        return -2;
+    bulk_writer *b = calloc(1, sizeof(*b) + nodes * sizeof(bulk_slot));
     if (!b) return -1;
-    b->width = width;
-    memcpy(b->types, type_ids, width * sizeof(*type_ids));
+    b->width = nodes;
     duckdb_v2_logical_type_handle *types = calloc(width, sizeof(*types));
     if (!types) {
         free(b);
         return -1;
     }
-    DUCKDB_V2_ERROR code = DUCKDB_V2_ERROR_NONE;
+    bulk_shape shape = {b, factory, type_ids, args, names, names_len, 0, 0};
+    int32_t code = 0;
     for (size_t i = 0; i < width && !code; ++i)
-        code = bulk_type(factory, type_ids[i], &types[i], err);
+        code = bulk_node(&shape, SIZE_MAX, i, 0, 1, &types[i], err);
+    if (!code && (shape.next != nodes || shape.names_len)) code = -2;
     if (!code) code = duckdb_v2_column_data_collection_create(factory, types, width, &b->collection, err);
     if (!code) code = duckdb_v2_data_chunk_create(factory, types, width, &b->chunk, err);
     if (!code) code = duckdb_v2_data_chunk_get_capacity(b->chunk, &b->capacity, err);
@@ -117,14 +207,18 @@ int32_t bloodduck_bulk_create(duckdb_v2_factory_handle factory, const int32_t *t
     return 0;
 }
 
+int32_t bloodduck_bulk_create(duckdb_v2_factory_handle factory, const int32_t *type_ids, size_t width,
+                              bulk_writer **out, uint64_t *capacity, duckdb_v2_error_info_handle *err) {
+    return bloodduck_bulk_nested(factory, width, type_ids, width, NULL, 0, NULL, 0, out, capacity, err);
+}
+
 // count is nonzero. Avoid multiplying a caller-supplied byte length by 8.
 static bool bulk_bits_fit(uint64_t offset, uint64_t count, size_t bytes) {
     return offset <= UINT64_MAX - count && ((offset + count - 1) >> 3) < bytes;
 }
 
 // Both bitmaps are LSB-first. A sliced final byte may have no following byte.
-static void bulk_validity(uint64_t *mask, const uint8_t *src, uint64_t offset, uint64_t count) {
-    uint8_t *dest = (uint8_t *)mask;
+static void bulk_validity(uint8_t *dest, const uint8_t *src, uint64_t offset, uint64_t count) {
     src += offset >> 3;
     unsigned shift = offset & 7;
     size_t bytes = (count + 7) >> 3;
@@ -141,16 +235,55 @@ static void bulk_validity(uint64_t *mask, const uint8_t *src, uint64_t offset, u
     if (count & 7) dest[bytes - 1] |= (uint8_t)(0xffu << (count & 7));
 }
 
-static bool bulk_accepts(const bulk_writer *b, uint64_t col, int32_t type, uint64_t count,
-                         const uint8_t *validity, size_t valid_len, uint64_t valid_offset) {
-    if (!b || b->sealed || col >= b->width || col != b->next || type != b->types[col] ||
-        !count || count > b->capacity || (col && count != b->count) || valid_len > PTRDIFF_MAX)
-        return false;
-    return !valid_len || (validity && bulk_bits_fit(valid_offset, count, valid_len));
-}
-
 static bool bulk_present(const uint8_t *validity, uint64_t bit) {
     return !validity || ((validity[bit >> 3] >> (bit & 7)) & 1);
+}
+
+// A raw mask write only affects one vector. DuckDB requires every field of
+// a NULL STRUCT, and every element of a NULL ARRAY, to be NULL too. Merge
+// the parent's effective mask before validating or reading child payloads.
+// LIST slots already omit the children of NULL entries.
+static int32_t bulk_prepare(bulk_writer *b, uint64_t col, int32_t type, uint64_t count,
+                            const uint8_t **validity, size_t valid_len, uint64_t *valid_offset,
+                            duckdb_v2_error_info_handle *err) {
+    if (!b || b->sealed || col >= b->width || col != b->next || type != b->slots[col].type ||
+        valid_len > PTRDIFF_MAX) return -2;
+    if (!valid_len) *validity = NULL;
+    else if (!*validity || (count && !bulk_bits_fit(*valid_offset, count, valid_len))) return -2;
+
+    size_t parent = b->slots[col].parent;
+    if (parent == SIZE_MAX)
+        return count && count <= b->capacity && (!col || count == b->count) ? 0 : -2;
+    const bulk_slot *p = &b->slots[parent];
+    if (count != p->child_rows) return -2;
+    if (!count || !p->masked || p->type == DUCKDB_V2_LOGICAL_TYPE_ID_LIST) return 0;
+
+    duckdb_v2_vector_view view;
+    DUCKDB_V2_ERROR code = duckdb_v2_vector_get_view(p->vector, &view, err);
+    if (code) return (int32_t)code;
+    if (!view.validity) return 0;
+    const uint8_t *inherited = (const uint8_t *)view.validity;
+    size_t bytes = (count + 7) >> 3;
+    if (b->scratch_size < bytes) {
+        uint8_t *mask = realloc(b->scratch, bytes);
+        if (!mask) return -1;
+        b->scratch = mask;
+        b->scratch_size = bytes;
+    }
+    if (*validity) bulk_validity(b->scratch, *validity, *valid_offset, count);
+    else memset(b->scratch, 0xff, bytes);
+    if (p->type == DUCKDB_V2_LOGICAL_TYPE_ID_STRUCT) {
+        for (size_t i = 0; i < bytes; ++i) b->scratch[i] &= inherited[i];
+    } else {
+        for (uint64_t row = 0, start = 0; start < count; ++row, start += p->extent) {
+            if (bulk_present(inherited, row)) continue;
+            for (uint64_t i = start; i < start + p->extent; ++i)
+                b->scratch[i >> 3] &= (uint8_t)~(1u << (i & 7));
+        }
+    }
+    *validity = b->scratch;
+    *valid_offset = 0;
+    return 0;
 }
 
 // Validate all local input before starting a write so callers can retry it.
@@ -158,18 +291,23 @@ static bool bulk_present(const uint8_t *validity, uint64_t bit) {
 static DUCKDB_V2_ERROR bulk_begin(bulk_writer *b, uint64_t count, const uint8_t *validity, uint64_t valid_offset,
                                    duckdb_v2_vector_handle *vector, duckdb_v2_error_info_handle *err) {
     b->sealed = true;
-    DUCKDB_V2_ERROR code = duckdb_v2_data_chunk_get_vector(b->chunk, b->next, vector, err);
+    bulk_slot *node = &b->slots[b->next];
+    DUCKDB_V2_ERROR code = node->parent == SIZE_MAX
+        ? duckdb_v2_data_chunk_get_vector(b->chunk, node->index, vector, err)
+        : duckdb_v2_vector_get_child(b->slots[node->parent].vector, node->index, vector, err);
     if (!code) code = duckdb_v2_vector_set_size(*vector, count, err);
-    if (!code && validity) {
+    if (!code) node->vector = *vector;
+    node->masked = validity && count;
+    if (!code && node->masked) {
         uint64_t *mask;
         code = duckdb_v2_vector_flat_get_validity_mutable(*vector, &mask, err);
-        if (!code) bulk_validity(mask, validity, valid_offset, count);
+        if (!code) bulk_validity((uint8_t *)mask, validity, valid_offset, count);
     }
     return code;
 }
 
 static int32_t bulk_finish(bulk_writer *b, uint64_t count, duckdb_v2_error_info_handle *err) {
-    b->count = count;
+    if (!b->next) b->count = count;
     if (++b->next == b->width) {
         DUCKDB_V2_ERROR code = duckdb_v2_column_data_collection_append(b->collection, b->append, b->chunk, err);
         if (!code) code = duckdb_v2_data_chunk_clear(b->chunk, err);
@@ -178,6 +316,62 @@ static int32_t bulk_finish(bulk_writer *b, uint64_t count, duckdb_v2_error_info_
     }
     b->sealed = false;
     return 0;
+}
+
+// A null list has no children. ARRAY and STRUCT always have fixed child
+// counts, including positions hidden by a null parent.
+#define BULK_CHILD_LIMIT UINT64_C(33554432)
+
+int32_t bloodduck_bulk_group(bulk_writer *b, uint64_t col, uint64_t count,
+                             const uint64_t *lengths, size_t length_count,
+                             const uint8_t *validity, size_t valid_len, duckdb_v2_error_info_handle *err) {
+    if (!b || col >= b->width) return -2;
+    bulk_slot *node = &b->slots[col];
+    uint64_t offset = 0;
+    int32_t status = bulk_prepare(b, col, node->type, count, &validity, valid_len, &offset, err);
+    if (status) return status;
+    bool list = node->type == DUCKDB_V2_LOGICAL_TYPE_ID_LIST;
+    if (length_count != (list ? count : 0) || (length_count && !lengths)) return -2;
+    uint64_t children = 0;
+    if (list) {
+        for (uint64_t i = 0; i < count; ++i) {
+            if ((lengths[i] && !bulk_present(validity, i)) || lengths[i] > BULK_CHILD_LIMIT - children) return -2;
+            children += lengths[i];
+        }
+        // Check before resizing a child vector. A single list element can
+        // itself be an ARRAY or STRUCT with many eagerly allocated children.
+        if (children > BULK_CHILD_LIMIT / b->slots[col + 1].weight) return -2;
+    } else if (node->type == DUCKDB_V2_LOGICAL_TYPE_ID_ARRAY) {
+        if (count > BULK_CHILD_LIMIT / node->extent) return -2;
+        children = count * node->extent;
+    } else if (node->type == DUCKDB_V2_LOGICAL_TYPE_ID_STRUCT) {
+        children = count;
+    } else return -2;
+
+    duckdb_v2_vector_handle vector;
+    DUCKDB_V2_ERROR code = bulk_begin(b, count, validity, 0, &vector, err);
+    if (code) return (int32_t)code;
+    if (list && count) {
+        void *data;
+        code = duckdb_v2_vector_get_data_mutable(vector, &data, err);
+        if (code) return (int32_t)code;
+        duckdb_v2_list_entry *entries = data;
+        idx_t at = 0;
+        for (size_t i = 0; i < count; ++i) {
+            entries[i] = (duckdb_v2_list_entry){at, lengths[i]};
+            at += lengths[i];
+        }
+    }
+    node->child_rows = children;
+    return bulk_finish(b, count, err);
+}
+
+// Zero rows are legal only for a child of an empty list. Keep traversal
+// in lockstep without inspecting buffer pointers for this empty child.
+static int32_t bulk_empty(bulk_writer *b, duckdb_v2_error_info_handle *err) {
+    duckdb_v2_vector_handle vector;
+    DUCKDB_V2_ERROR code = bulk_begin(b, 0, NULL, 0, &vector, err);
+    return code ? (int32_t)code : bulk_finish(b, 0, err);
 }
 
 static bool bulk_values_fit(int32_t type, const uint8_t *src, uint64_t count,
@@ -227,11 +421,11 @@ int32_t bloodduck_bulk_write(bulk_writer *b, uint64_t col, int32_t type_id, uint
                              const uint8_t *values, size_t value_len, uint64_t value_offset,
                              const uint8_t *validity, size_t valid_len, uint64_t valid_offset,
                              duckdb_v2_error_info_handle *err) {
-    if (!bulk_accepts(b, col, type_id, count, validity, valid_len, valid_offset) ||
-        !values || value_len > PTRDIFF_MAX) return -2;
-    if (!valid_len) validity = NULL;
     size_t stride = bulk_stride(type_id);
-    if (!stride) return -2;
+    if (!stride || (count && !values) || value_len > PTRDIFF_MAX) return -2;
+    int32_t status = bulk_prepare(b, col, type_id, count, &validity, valid_len, &valid_offset, err);
+    if (status) return status;
+    if (!count) return bulk_empty(b, err);
     bool packed = type_id == DUCKDB_V2_LOGICAL_TYPE_ID_BOOLEAN;
     if (packed) {
         if (!bulk_bits_fit(value_offset, count, value_len)) return -2;
@@ -283,9 +477,11 @@ int32_t bloodduck_bulk_binary(bulk_writer *b, uint64_t col, int32_t type_id, uin
                               const uint8_t *offsets, size_t offsets_len, bool large, uint64_t offset,
                               const uint8_t *data, size_t data_len, const uint8_t *validity, size_t valid_len,
                               uint64_t valid_offset, duckdb_v2_error_info_handle *err) {
-    if (!bulk_accepts(b, col, type_id, count, validity, valid_len, valid_offset) || !bulk_binary_type(type_id) ||
-        !offsets || offsets_len > PTRDIFF_MAX || data_len > PTRDIFF_MAX || (data_len && !data)) return -2;
-    if (!valid_len) validity = NULL;
+    if (!bulk_binary_type(type_id) || (count && !offsets) || offsets_len > PTRDIFF_MAX ||
+        data_len > PTRDIFF_MAX || (data_len && !data)) return -2;
+    int32_t status = bulk_prepare(b, col, type_id, count, &validity, valid_len, &valid_offset, err);
+    if (status) return status;
+    if (!count) return bulk_empty(b, err);
     size_t entries = offsets_len / (large ? 8 : 4);
     if (offset >= entries || count >= entries - offset) return -2; // count + 1 offsets
     uint64_t start = bulk_offset(offsets, large, offset);

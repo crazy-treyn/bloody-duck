@@ -1,0 +1,275 @@
+namespace duckdb.arrow
+
+// The owned Arrow schema was already validated by RecordBatch. Translate it
+// to one preorder slot per DuckDB vector. A dictionary adds indirection, not
+// a new logical type. Resolve its keys before writing the values.
+priv fn describe_node(dt: arrow.DataType, name: str, expansion: u64, mut slots: u64,
+                      mut nodes: Vec<duckdb.ColumnNode>)
+    fails { duckdb.Error } {
+    if !(dt is .Dictionary { .. }) {
+        if expansion > 65535 - slots { fail append_error("Too many expanded Arrow columns") }
+        slots += expansion
+    }
+    match dt {
+        .List { item } | .LargeList { item } => {
+            nodes.push(.List)
+            check_metadata(item.view())?
+            describe_node(item.view().data_type, name, expansion, mut slots, mut nodes)?
+        }
+        .FixedSizeList { item, list_size } => {
+            if list_size <= 0 || list_size.to_u64() > 16384 / expansion {
+                fail append_error("Unsupported fixed-size list width in column $name")
+            }
+            let width = list_size.to_u64()
+            nodes.push(.Array(width))
+            check_metadata(item.view())?
+            describe_node(item.view().data_type, name, expansion * width, mut slots, mut nodes)?
+        }
+        .Struct { fields } => {
+            if fields.is_empty() { fail append_error("Empty Arrow struct in column $name") }
+            let names = Vec.with_capacity<str>(fields.len())
+            let seen = std.Set.new<str>()
+            for f in fields {
+                validate_name(f.name)?
+                if !seen.insert(std.text.ascii_lower_str(f.name)) {
+                    fail append_error("Duplicate Arrow struct field in column $name")
+                }
+                names.push(f.name.clone())
+            }
+            nodes.push(.Struct(move names))
+            for f in fields {
+                check_metadata(f)?
+                describe_node(f.data_type, f.name, expansion, mut slots, mut nodes)?
+            }
+        }
+        .Dictionary { value_type, .. } => {
+            describe_node(value_type.view(), name, expansion, mut slots, mut nodes)?
+        }
+        _ => nodes.push(.Scalar(source_type(dt, name)?))
+    }
+}
+
+// Contiguous child ranges take the same buffer path as top-level arrays.
+// Materialize indices only for dictionary gathers, gaps or hidden children.
+// A null struct or array masks its child values, even if their own validity
+// says otherwise. A null list carries no children in the output.
+priv const HIDDEN_ROW: u64 = std.u64.MAX
+priv const MAX_CHILD_ROWS: u64 = 33554432
+priv const MAX_GATHER_BYTES: u64 = 268435456
+
+priv struct WriteRows {
+    priv position: Position = .Row
+    priv start: u64 = 0
+    priv count: u64 = 0
+    priv indices: Vec<u64> = []
+}
+
+@inline
+priv fn WriteRows.at(rows: WriteRows, i: u64) -> u64 {
+    if rows.indices.is_empty() { rows.start + i } else { rows.indices[i] }
+}
+
+priv fn WriteRows.add(mut rows: WriteRows, start: u64, count: u64) fails { duckdb.Error } {
+    if count == 0 { return }
+    if count > MAX_CHILD_ROWS - rows.count { fail append_error("Too many Arrow child values in one chunk") }
+    if rows.indices.is_empty() {
+        if rows.count == 0 && start != HIDDEN_ROW { rows.start = start }
+        if rows.start + rows.count == start && start != HIDDEN_ROW {
+            rows.count += count
+            return
+        }
+        for i in 0..rows.count { rows.indices.push(rows.start + i) }
+    }
+    for i in 0..count { rows.indices.push(if start == HIDDEN_ROW { HIDDEN_ROW } else { start + i }) }
+    rows.count += count
+}
+
+priv fn push_payload(mut bytes: std.bytes.Bytes, value: [u8]) fails { duckdb.Error } {
+    if value.len > MAX_GATHER_BYTES - bytes.len() {
+        fail append_error("Arrow dictionary or scattered binary column exceeds the gather limit")
+    }
+    bytes.push_bytes(value)
+}
+
+// Gather only selected leaf values. Null keys and masked ancestors must
+// never index a dictionary or expose unspecified payloads to conversions.
+priv fn write_gather(mut batch: duckdb.ColumnBatch, col: u64, slot: u64, array: arrow.Array,
+                     kind: duckdb.ColumnType, rows: WriteRows, mut scratch: std.bytes.Bytes)
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    let indices = rows.indices.view_of()
+    let valid = arrow.NullBuilder.with_capacity(indices.len)
+    match array {
+        .Boolean(b) => {
+            let bits = arrow.BitmapBuilder.with_capacity(indices.len)
+            for row in indices {
+                if row == HIDDEN_ROW || !b.is_valid(row) {
+                    valid.append_null()
+                    bits.append(false)
+                } else {
+                    valid.append_valid()
+                    bits.append(b.value(row))
+                }
+            }
+            let values = bits.finish_buffer()
+            let mask = valid.finish()
+            batch.write_buffers(slot, kind, indices.len, values.as_bytes(), 0, mask.raw_bytes(), 0)?
+        }
+        .Primitive(p) => {
+            let width = p.byte_width()
+            if indices.len > MAX_GATHER_BYTES / width { fail append_error("Arrow primitive gather exceeds its limit") }
+            let bytes = std.bytes.Bytes.with_capacity(width * indices.len)
+            let source = p.raw_values()
+            for row in indices {
+                if row == HIDDEN_ROW || !p.is_valid(row) {
+                    valid.append_null()
+                    bytes.resize(bytes.len() + width, 0)
+                } else {
+                    valid.append_valid()
+                    bytes.push_bytes(source[row * width..(row + 1) * width])
+                }
+            }
+            let mask = valid.finish()
+            let view = arrow.PrimitiveView.from_parts(width, bytes.view_of(), mask.view(), indices.len) catch {
+                _ => fail append_error("Invalid Arrow primitive gather")
+            }
+            check_temporal_window(view, p.data_type(), col, rows.position, 0, indices)?
+            write_primitive(mut batch, slot, view, p.data_type(), kind, 0, indices.len, mut scratch)?
+        }
+        .Binary(_) | .FixedSizeBinary(_) => {
+            let bytes = std.bytes.Bytes.new()
+            scratch.clear()
+            scratch.push_u64_le(0)
+            for row in indices {
+                if row == HIDDEN_ROW || !array.is_valid(row) {
+                    valid.append_null()
+                } else {
+                    valid.append_valid()
+                    match array {
+                        .Binary(b) => push_payload(mut bytes, b.bytes_at(row))?
+                        .FixedSizeBinary(b) => push_payload(mut bytes, b.bytes_at(row))?
+                        _ => fail append_error("Unexpected binary layout")
+                    }
+                }
+                scratch.push_u64_le(bytes.len())
+            }
+            let mask = valid.finish()
+            batch.write_binary(slot, kind, indices.len, scratch.view_of(), true, 0, bytes.view_of(), mask.raw_bytes(), 0)?
+        }
+        _ => fail append_error("Unexpected Arrow gather layout")
+    }
+}
+
+// Each struct field occupies one child position per parent. A fixed list
+// occupies its declared width. Unmasked contiguous ranges map in O(1).
+priv fn fixed_children(array: arrow.Array, rows: WriteRows, base: u64, width: u64, mut children: WriteRows)
+    -> arrow.NullBuffer fails { duckdb.Error } {
+    if rows.indices.is_empty() && array.null_count() == 0 {
+        children.add((base + rows.start) * width, rows.count * width)?
+        return arrow.NullBuffer.none(rows.count)
+    }
+    let valid = arrow.NullBuilder.with_capacity(rows.count)
+    for i in 0..rows.count {
+        let row = rows.at(i)
+        if row == HIDDEN_ROW || !array.is_valid(row) {
+            valid.append_null()
+            children.add(HIDDEN_ROW, width)?
+        } else {
+            valid.append_valid()
+            children.add((base + row) * width, width)?
+        }
+    }
+    valid.finish()
+}
+
+priv fn write_node(mut batch: duckdb.ColumnBatch, col: u64, array: arrow.Array, rows: WriteRows,
+                   nodes: [duckdb.ColumnNode], mut next: u64, mut scratch: std.bytes.Bytes)
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    if array is .Dictionary(d) {
+        let values = WriteRows { position: .Dictionary }
+        for i in 0..rows.count {
+            let row = rows.at(i)
+            let key = if row == HIDDEN_ROW || !d.is_valid(row) { HIDDEN_ROW } else { d.key_index(row) }
+            values.add(key, 1)?
+        }
+        write_node(mut batch, col, d.values(), values, nodes, mut next, mut scratch)?
+        return
+    }
+    let slot = next
+    next += 1
+    let children = WriteRows { position: if array is .Struct(_) { rows.position } else { .Child } }
+    match array {
+        .List(list) => {
+            let valid = arrow.NullBuilder.with_capacity(rows.count)
+            let lengths = Vec.with_capacity<u64>(rows.count)
+            for i in 0..rows.count {
+                let row = rows.at(i)
+                if row == HIDDEN_ROW || !list.is_valid(row) {
+                    valid.append_null()
+                    lengths.push(0)
+                } else {
+                    valid.append_valid()
+                    let (start, end) = list.value_range(row)
+                    children.add(start, end - start)?
+                    lengths.push(end - start)
+                }
+            }
+            let mask = valid.finish()
+            batch.write_group(slot, rows.count, lengths.view_of(), mask.raw_bytes())?
+            write_node(mut batch, col, list.values(), children, nodes, mut next, mut scratch)?
+        }
+        .FixedSizeList(list) => {
+            let mask = fixed_children(array, rows, list.offset(), list.list_size(), mut children)?
+            batch.write_group(slot, rows.count, [], mask.raw_bytes())?
+            write_node(mut batch, col, list.values(), children, nodes, mut next, mut scratch)?
+        }
+        .Struct(record) => {
+            let mask = fixed_children(array, rows, 0, 1, mut children)?
+            batch.write_group(slot, rows.count, [], mask.raw_bytes())?
+            for i in 0..record.num_fields() {
+                write_node(mut batch, col, record.column(i), children, nodes, mut next, mut scratch)?
+            }
+        }
+        _ => {
+            let .Scalar(kind) = nodes[slot] else { fail append_error("Unexpected Arrow leaf") }
+            if !rows.indices.is_empty() && !(array is .Null(_)) {
+                write_gather(mut batch, col, slot, array, kind, rows, mut scratch)?
+                return
+            }
+            if array is .Primitive(p) {
+                let values = p.view()
+                let view = values.slice(rows.start, rows.count) catch { _ => fail append_error("Invalid Arrow leaf range") }
+                check_temporal_window(view, p.data_type(), col, rows.position, rows.start, [])?
+            }
+            write_column(mut batch, slot, array, kind, rows.start, rows.count, mut scratch)?
+        }
+    }
+}
+
+priv fn append_nested(conn: duckdb.Connection, table: str, input: arrow.RecordBatch)
+    -> u64 needs { duckdb.Engine } fails { duckdb.Error } {
+    let nodes = Vec.new<duckdb.ColumnNode>()
+    let slots: u64 = 0
+    let names = Vec.with_capacity<str>(input.num_columns())
+    for field in input.schema().fields {
+        validate_name(field.name)?
+        check_metadata(field)?
+        names.push(field.name.clone())
+        describe_node(field.data_type, field.name, 1, mut slots, mut nodes)?
+    }
+    if input.num_rows() == 0 { return 0 }
+    let batch = conn.column_tree(input.num_columns(), nodes.view_of())?
+    defer duckdb.ColumnBatch.close(move batch)
+    let scratch = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < input.num_rows() {
+        let remaining = input.num_rows() - at
+        let count = if remaining < batch.capacity() { remaining } else { batch.capacity() }
+        let rows = WriteRows { start: at, count }
+        let next: u64 = 0
+        for col in 0..input.num_columns() {
+            write_node(mut batch, col, input.column(col), rows, nodes.view_of(), mut next, mut scratch)?
+        }
+        at += count
+    }
+    conn.insert_columns(table, names.view_of(), mut batch)?
+}

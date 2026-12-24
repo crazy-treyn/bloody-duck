@@ -1,8 +1,12 @@
 # Verify a release
 
+## Pull request checks
+
+Every pull request runs the [native workflow](.github/workflows/native.yml) on Ubuntu x86-64, Apple Silicon macOS and Windows x64. A newer revision cancels the preceding run for the same pull request. Checkout is read-only and does not persist credentials. The workflow builds, inspects and runs the sales example, tests the statically linked client and installs all three packages into a separate application on each platform. Linux also runs [shared linking, ABI, ownership, packaging and documentation checks](scripts/ci-linux.sh). The tests use a local Git snapshot, so contributors do not need a token for the driver repository. Pull requests do not publish binary artifacts.
+
 ## Native binary bundles
 
-Use the [manual GitHub Actions build](.github/workflows/native.yml) to prepare the sales example on Apple Silicon macOS, Windows x64 or both. In Actions select **Native DuckDB examples**, then **Run workflow**. Choose a trusted revision and the platform. There is no automatic trigger. A run uses standard hosted runners and keeps successful artifacts for 14 days. It does not publish a GitHub Release.
+Use the [manual GitHub Actions build](.github/workflows/native.yml) to prepare the sales example for Linux, Apple Silicon macOS or Windows x64. In Actions select **Native DuckDB examples**, then **Run workflow**. Choose a trusted revision and one platform, `both` for macOS and Windows, or `all` for all three. A run uses standard hosted runners and keeps successful artifacts for 14 days. It does not publish a GitHub Release.
 
 For a local build, use a native [development environment](README.md#build-from-source) with Blood 0.0.22 installed from the official archive. Keep the compiler's license and notice files in the installation. Run `python3 scripts/build-native.py` from Linux or macOS, or `python scripts/build-native.py` from an x64 Developer PowerShell on Windows. This builds for the current machine.
 
@@ -12,7 +16,7 @@ The [builder](scripts/build-native.py) compiles the application, inspects the ex
 | --- | --- |
 | `macos-arm64.tar.gz` | ARM64 Mach-O with an ad hoc signature and only system libraries. Requires Apple Silicon and macOS 15+. No Developer ID or notarization. |
 | `windows-x64.zip` | AMD64 PE with system DLL imports only. The C runtime is linked statically. Requires Windows 10/11 x64 with AVX2. No publisher signature. |
-| `linux-x64.tar.gz` | ELF with no interpreter or shared libraries. Built locally on x86-64 Linux with glibc. |
+| `linux-x64.tar.gz` | ELF with no interpreter or shared libraries. Built on x86-64 Linux with glibc. |
 
 For a downloaded artifact, compare its SHA-256 to the hash printed by the build job before unpacking. In the extracted directory run `./sales` on Unix or `.\sales.exe` in PowerShell. Expect `Revenue: 750 cents` and exit status zero. A Windows Server runner exercises the native Windows ABI. Check on a Windows 10 or 11 desktop before making desktop compatibility claims.
 
@@ -30,7 +34,7 @@ The verifier builds a deterministic source archive, unpacks it into a clean dire
 - **Prerequisites and pins.** Blood 0.0.22, all package versions, MIT notices, vendored header digests, FFI call shapes against Clang's C declarations and locked Blood dependencies.
 - **Full workspace.** Static and shared release tests, check and lint. Each test run must report the same positive number executed and passed with no skips or refusals. Blood's test verdict cache is disabled.
 - **Memory and threads.** Shared ASan with leak detection, UBSan, client-scoped TSan, guard pages and underflow guards. Separate C probes exercise vector aliases, Arrow layout checks, concurrent file opens, interruption, partial initialization, scalar encodings, deferred schemas and bulk writes under static, shared and ASan/UBSan builds.
-- **Consumers.** Six programs that should fail to compile and one valid ownership example. Concurrent installation and cache recovery tests. A fresh external Git consumer discovers the local candidate at a temporary commit, checks the upstream package pins, fetches offline after locking, builds both ways and runs a Parquet, SQL and Arrow round trip. Independent dependency resolution contacts GitHub on each full verification, even with a warm compiler cache.
+- **Consumers.** Two valid programs and twelve compiler rejection cases, including borrowed Arrow views. The launcher tests cover initial setup, a fresh checkout, optional adapters, repeated installation, workspace rollback and modified helpers. Concurrent installation and cache recovery tests. A fresh external Git consumer discovers the local candidate at a temporary commit, checks the upstream package pins, fetches offline after locking, builds both ways and runs a Parquet, SQL and Arrow round trip. Independent dependency resolution contacts GitHub on each full verification, even with a warm compiler cache.
 - **Distribution.** Compile and run the documentation examples. Check the original C and Blood probe, inspect ELF dependencies, run each extension combination, time checked application workloads, compare peak memory during long scans and measure real clean builds, unchanged builds, edits and linking. See [benchmark methodology](bench/README.md).
 
 `DUCKDB_TEST_ISOLATED=1` requires Bubblewrap and runs the external static consumer in an empty filesystem with no network. The default enables it when `bwrap` is installed. Set `DUCKDB_TEST_ISOLATED=0` only when skipping this coverage intentionally. `DUCKDB_COMPILE_SAMPLES` controls the number of compile trials and defaults to five. Set `TMPDIR` to an executable directory outside the repository on the filesystem you normally build on. A slow or busy host can dominate build measurements.

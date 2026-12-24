@@ -131,8 +131,8 @@ static void check_arrow(session s, bool early) {
         assert(rows <= 31);
         int64_t values[31];
         uint8_t validity[4];
-        assert(bloodduck_arrow_copy(reader, 0, 3, (uint8_t *)values, sizeof(values)) == rows * sizeof(*values));
-        idx_t bytes = bloodduck_arrow_copy(reader, 1, 2, validity, sizeof(validity));
+        assert(bloodduck_arrow_copy(reader, (idx_t[]){0}, 1, 3, (uint8_t *)values, sizeof(values)) == rows * sizeof(*values));
+        idx_t bytes = bloodduck_arrow_copy(reader, (idx_t[]){1}, 1, 2, validity, sizeof(validity));
         assert(!bytes || bytes == (rows + 7) / 8);
         for (idx_t i = 0; i < rows; i++, next++) {
             assert(values[i] == next);
@@ -312,11 +312,11 @@ static void check_deferred_schema(session s) {
         arrow_reader *r = NULL;
         OK(bloodduck_arrow_open(s.owner->handle, stmt, 32, &r, &width, &err));
         assert(width == 2 && !err);
-        assert(bloodduck_arrow_copy(r, 0, 3, NULL, 0) == UINT64_MAX);
+        assert(bloodduck_arrow_copy(r, (idx_t[]){0}, 1, 3, NULL, 0) == UINT64_MAX);
         if (!early) {
             OK(bloodduck_arrow_next(r, &rows, &err));
             int64_t value = 0;
-            assert(rows == 1 && bloodduck_arrow_copy(r, 0, 3, (uint8_t *)&value, 8) == 8 && value == 1);
+            assert(rows == 1 && bloodduck_arrow_copy(r, (idx_t[]){0}, 1, 3, (uint8_t *)&value, 8) == 8 && value == 1);
             OK(bloodduck_arrow_next(r, &rows, &err));
             assert(!rows);
         }

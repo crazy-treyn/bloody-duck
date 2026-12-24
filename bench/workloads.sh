@@ -28,7 +28,8 @@ cases = {
     "mixed": ("Insert, mixed Arrow batch", 8192),
     "append": ("Insert, Arrow slice", 1000000),
     "cursor": ("Read, cursor", 100000),
-    "arrow": ("Read, Arrow batches", 100000),
+    "arrow": ("Read, owned Arrow", 100000),
+    "views": ("Read, borrowed Arrow", 100000),
     "rows": ("Read, owned rows", 100000),
 }
 samples = {key: [] for key in cases}

@@ -156,6 +156,20 @@ priv fn read_arrow(mut conn: duckdb.Connection, sql: str) -> Totals needs { duck
     sums
 }
 
+priv fn read_views(mut conn: duckdb.Connection, sql: str) -> Totals needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    let reader = duckdb.arrow.query(mut conn, sql, 16384)?
+    defer duckdb.arrow.Reader.close(move reader)
+    let sums = Totals {}
+    while reader.next_view()? is .Some(batch) {
+        sums.rows += batch.num_rows()
+        let ids = batch.column(0)?
+        let amounts = batch.column(1)?
+        sums.ids += (ids.sum_i64()? ?? 0)
+        sums.amounts += (amounts.sum_i64()? ?? 0)
+    }
+    sums
+}
+
 priv fn read_rows(mut conn: duckdb.Connection, sql: str) -> Totals needs { duckdb.Engine } fails { duckdb.Error } {
     let result = conn.query(sql, [])?
     let sums = Totals { rows: result.rows.len() }
@@ -179,14 +193,15 @@ priv fn reads(mut conn: duckdb.Connection, mut samples: Vec<Sample>)
         FROM range(100000) t(i)
     """)?
     let sql = "SELECT id, amount FROM readings"
-    let labels = ["cursor", "arrow", "rows"]
+    let labels = ["cursor", "arrow", "views", "rows"]
     for round in 0..27 {
-        for pass in 0..3 {
-            let index = (round + pass) % 3
+        for pass in 0..4 {
+            let index = (round + pass) % 4
             let before = std.sys.Clock.now()
             let sums = match index {
                 0 => read_cursor(mut conn, sql)?
                 1 => read_arrow(mut conn, sql)?
+                2 => read_views(mut conn, sql)?
                 _ => read_rows(mut conn, sql)?
             }
             let elapsed = std.sys.Clock.now() - before

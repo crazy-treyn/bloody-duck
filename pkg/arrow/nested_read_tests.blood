@@ -1,0 +1,155 @@
+namespace duckdb.arrow
+
+test "nested Arrow validation after large mixed layouts and sliced batches" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("""
+            CREATE TABLE original AS SELECT i,
+                CASE WHEN i%5=0 THEN NULL ELSE {
+                    'valid': i%3=0,
+                    'pairs': CASE WHEN i%17=0 THEN [] ELSE [
+                        [i * 2, NULL, i + 1]::BIGINT[3],
+                        CASE WHEN i%7=0 THEN NULL ELSE [i, i - 1, i * 3]::BIGINT[3] END
+                    ] END,
+                    'prices': [(i * -3.25)::DECIMAL(10,2), NULL, (i * 1.38)::DECIMAL(10,2)],
+                    'rows': [{'label': concat('entry ', i, ' – duck'), 'nums': [i, NULL, i * 100]},
+                             CASE WHEN i%13=0 THEN NULL ELSE {'label': 'β', 'nums': []} END],
+                    'd': CASE WHEN i%4=0 THEN NULL ELSE DATE '2000-01-01' + i::INT END
+                } END AS v
+            FROM range(11009) t(i)
+        """)?
+        let _ = conn.exec("CREATE TABLE dest AS SELECT * FROM original LIMIT 0")?
+        let input = sized_fixture(mut conn, "SELECT * FROM original ORDER BY i", 12000)?
+        assert input.num_rows() == 11009
+        let slice = arrow.RecordBatch.into_slice(move input, 3, 11000)?
+        assert append(conn, "dest", slice)? == 11000
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM (
+                SELECT * FROM dest EXCEPT ALL SELECT * FROM original WHERE i BETWEEN 3 AND 11002
+            )
+        """)? == 0
+    }
+}
+
+test "DuckDB ENUM and nested ENUM values reinsert by name" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TYPE hue AS ENUM ('green', 'red', 'blue')")?
+        let _ = conn.exec("""
+            CREATE TABLE original AS SELECT i,
+                CASE i%4 WHEN 0 THEN 'red' WHEN 1 THEN 'green' WHEN 2 THEN 'blue' END::hue AS v,
+                CASE WHEN i%4=0 THEN NULL ELSE ['green'::hue, NULL, 'blue'::hue] END AS palette
+            FROM range(4107) t(i)
+        """)?
+        let _ = conn.exec("CREATE TABLE dest AS SELECT * FROM original LIMIT 0")?
+        let input = sized_fixture(mut conn, "SELECT * FROM original ORDER BY i", 4800)?
+        let slice = arrow.RecordBatch.into_slice(move input, 3, 4100)?
+        assert append(conn, "dest", slice)? == 4100
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM (
+                SELECT * FROM dest EXCEPT ALL SELECT * FROM original WHERE i BETWEEN 3 AND 4102
+            )
+        """)? == 0
+    }
+}
+
+test "nested Arrow reads distinguish null and empty lists and retain named struct fields" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        for large in [false, true] {
+            let _ = conn.exec(if large { "SET arrow_large_buffer_size=true" } else { "SET arrow_large_buffer_size=false" })?
+            let batch = fixture(mut conn, """
+                SELECT CASE WHEN i=0 THEN NULL WHEN i=1 THEN [] ELSE [i,NULL] END AS nums,
+                       CASE WHEN i=1 THEN NULL ELSE {'label': 'café', 'pairs': [i,-i]::BIGINT[2]} END AS frame,
+                       []::VARCHAR[] AS empty_list,
+                       [[i],NULL,[]] AS nested,
+                       NULL AS blank
+                FROM range(3) t(i)
+            """)?
+            let .List(nums) = batch.column(0) else { assert false; return }
+            assert nums.is_large() == large && nums.len() == 3
+            assert batch.column(0).is_null(0) && !batch.column(0).is_null(1)
+            assert nums.value_range(1) == (0, 0) && nums.value_range(2) == (0, 2)
+            assert nums.values().is_null(1) && arrow.sum_i64(nums.values())? == .Some(2)
+            let .Struct(frame) = batch.column(1) else { assert false; return }
+            assert frame.num_fields() == 2 && frame.fields()[0].name == "label"
+            assert batch.column(1).is_null(1)
+            let .Binary(labels) = frame.column(0) else { assert false; return }
+            assert labels.get_str(2)? == .Some("café")
+            let .FixedSizeList(pairs) = frame.column(1) else { assert false; return }
+            assert pairs.len() == 3 && pairs.values().len() == 6
+            let .Primitive(numbers) = pairs.values() else { assert false; return }
+            assert numbers.i64_at(4) == 2 && numbers.i64_at(5) == -2
+            let .List(empty_list) = batch.column(2) else { assert false; return }
+            assert empty_list.values().len() == 0
+            let .List(nested) = batch.column(3) else { assert false; return }
+            let .List(items) = nested.values() else { assert false; return }
+            assert items.len() == 9 && nested.values().is_null(4)
+            assert items.value_range(8) == (3, 3)
+            assert arrow.sum_i64(items.values())? == .Some(3)
+            assert batch.column(4).is_null(0) && batch.column(4).len() == 3
+        }
+    }
+}
+
+test "prepared nested dictionaries survive IPC and append by name across multiple batches" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TYPE color AS ENUM('red','green','blue')")?
+        let _ = conn.exec("CREATE TABLE saved(palette VARCHAR[], c VARCHAR, i BIGINT)")?
+        let stmt = conn.prepare("""
+            SELECT i, CASE WHEN i=2 THEN NULL ELSE 'blue'::color END AS c,
+                   ['red'::color, NULL, 'green'::color] AS palette FROM range(?) t(i) ORDER BY i
+        """)?
+        defer duckdb.Statement.close(move stmt)
+        let reader = query_prepared(mut stmt, [.Int(7)], 3)?
+        defer Reader.close(move reader)
+        let writer = arrow.StreamWriter.new(reader.schema().to_owned())?
+        while reader.next_batch()? is .Some(batch) {
+            writer.write_batch(batch)?
+        }
+        let encoded = arrow.StreamWriter.finish(move writer)
+        let (schema, batches) = arrow.read_stream(encoded.view_of())?
+        assert schema.fields[1].data_type is .Dictionary { .. }
+        assert batches.len() == 3
+        let .Dictionary(c) = batches[0].column(1) else { assert false; return }
+        assert c.key_type() is .UInt8 && c.key_index(0) == 2 && !c.is_valid(2)
+        let .Binary(labels) = c.values() else { assert false; return }
+        assert labels.get_str(2)? == .Some("blue")
+        let .List(palette) = batches[0].column(2) else { assert false; return }
+        let .Dictionary(colors) = palette.values() else { assert false; return }
+        assert colors.key_index(0) == 0 && !colors.is_valid(1) && colors.key_index(2) == 1
+        for batch in batches { assert append(conn, "saved", batch)? == batch.num_rows() }
+        assert conn.scalar_i64("SELECT count(*) FROM saved WHERE palette=['red',NULL,'green']")? == 7
+        assert conn.scalar_i64("SELECT sum(i)::BIGINT FROM saved WHERE c='blue'")? == 19
+        assert conn.scalar_i64("SELECT count(*) FROM saved WHERE c IS NULL AND i=2")? == 1
+    }
+}
+
+test "nested export validates schema even for zero rows and rejects unsupported child types" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        assert (try read_one(mut conn, "SELECT [{'inner': map([1],[2])}] WHERE false")) is .Err(_)
+        assert (try read_one(mut conn, "SELECT {'n': 123::UHUGEINT}")) is .Err(_)
+        let reader = query(mut conn, "SELECT {'a': [1, NULL]} AS data WHERE false", 32)?
+        defer Reader.close(move reader)
+        let .Struct { fields } = reader.schema().fields[0].data_type else { assert false; return }
+        assert fields.len() == 1 && fields[0].data_type is .List { .. }
+        assert reader.next_view()? is .None && reader.next_batch()? is .None
+    }
+}

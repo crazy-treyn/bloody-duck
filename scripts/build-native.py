@@ -81,6 +81,7 @@ def package(work, host, exe, imports, blood):
         f"{stem}\n\n"
         f"Open a terminal here and run {app}\nExpected output: Revenue: 750 cents\n\n"
         "This is the sales example compiled with Blood 0.0.22 and embedded DuckDB 2.0.1.\n"
+        "The client is experimental and uses unstable functions in the DuckDB v2 C API.\n"
         "It uses an in-memory database. No DuckDB installation or network access is needed.\n"
         f"Development build for local testing. {requirements[host]}\n\n"
         f"Dynamic dependencies: {', '.join(imports) or 'none'}\n", encoding="utf-8")

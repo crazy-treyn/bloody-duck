@@ -8,7 +8,7 @@ The driver owns a DuckDB 2.0.1 engine in the application process. The default bu
 | --- | --- | --- |
 | [duckdb](../pkg/duckdb) | Sessions, diagnostics, statements, transactions, native scans, column batches and the low-level Arrow stream | DuckDB v2 and host C/C++ libraries |
 | [duckdb.sql](../pkg/sql-duckdb) | SQL literals, derived rows, transaction scopes and diagnostics | `duckdb` and Blood `sql` |
-| [duckdb.arrow](../pkg/arrow) | Owned flat record batches and inserts by column name | `duckdb` and Blood `arrow` |
+| [duckdb.arrow](../pkg/arrow) | Borrowed views, owned batches and nested inserts by column name | `duckdb` and Blood `arrow` |
 
 Applications can pass an explicit connection or request `sql.Db`. There is no second session service to synchronize with SQL middleware. `duckdb.Engine` authorizes calls through the FFI boundary. Its raw methods are private. The adapters are independent.
 
@@ -44,17 +44,19 @@ The [Blood SQL adapter](../pkg/sql-duckdb/README.md) serializes access to one co
 
 ## Arrow interoperability
 
-The reader uses v2 Arrow execution and fetch. It releases every top-level schema and array according to the [Arrow C Data Interface](https://arrow.apache.org/docs/format/CDataInterface.html). The adapter copies the supported column buffers into [Blood Arrow](https://github.com/anomalyco/blood/tree/v0.0.22/pkg/arrow) storage. A returned record batch survives reader advancement and close. There is no IPC serialization step. Unsupported layouts are rejected explicitly.
+The reader uses v2 Arrow execution and fetch. It releases the top-level schema and arrays according to the [Arrow C Data Interface](https://arrow.apache.org/docs/format/CDataInterface.html). Only DuckDB-produced arrays enter this boundary. The bridge checks each child path against its schema. Children and dictionaries belong to their parent, so only the root receives a release call.
 
-The writer takes an existing owned record batch. All supported input types use the native collection path with independent offsets for values and validity. Variable-width values use DuckDB’s inline representation or an allocation in the vector’s arena. The writer checks UTF-8, decimal bounds and temporal conversions before executing a single insert. Wrap multiple appends in a transaction for atomicity. The [Arrow guide](../pkg/arrow/README.md) covers the precise type matrix and engine conversions.
+`next_view` lends one batch. A synchronous C helper calls the Blood visitor on the caller’s thread with the Arrow buffer addresses and lengths. Neither DuckDB nor its workers receive the callback. No buffer pointer leaves the visitor. The [ownership probes](../scripts/test-ownership.sh) check that a live view prevents advancing or closing the reader and that callbacks cannot return or capture borrowed slices. `next_batch` copies into [Blood Arrow](https://github.com/anomalyco/blood/tree/v0.0.22/pkg/arrow) storage. A returned record batch survives reader advancement and close. Neither path uses IPC serialization.
 
-Direct registration of Blood-owned buffers and custom functions would require callback entry from DuckDB worker threads, release coordination and cancellation guarantees. Those remain outside this release, along with a connection pool, asynchronous scheduling and nested Arrow layouts.
+The writer takes an owned record batch. It maps nested inputs onto a tree of typed DuckDB vectors, preserves independent validity and value offsets and follows dictionary keys before conversion. Variable-width values use DuckDB’s inline representation or an allocation in the vector’s arena. The writer checks UTF-8, decimal bounds and temporal conversions before executing one insert. Wrap multiple appends in a transaction for atomicity. The [Arrow guide](../pkg/arrow/README.md) describes the type mappings and limits.
+
+Writes still copy into DuckDB-owned storage. Taking ownership of a caller’s live Blood buffers would require a lifetime and release protocol across engine threads. This version also omits custom functions, connection pooling and asynchronous scheduling.
 
 ## Native linkage
 
 The [package manifest](../pkg/duckdb/package.blood) shares C sources and DuckDB archives across the three targets. Linux can also link a shared engine for development. On macOS the engine is static and the standard Apple C and C++ runtimes remain dynamic.
 
-On Windows the DuckDB archives use the static MSVC runtime (`/MT`). Blood 0.0.22 normally builds for the DLL runtime (`/MD`). The [wrapper](../scripts/with-duckdb.py) compiles a [Clang adapter](../scripts/windows-clang.c) for the installed toolchain and uses the Clang driver for the final link. It translates the runtime flags on both compilation and link commands, including the default library exclusions. The Windows manifest defines `DUCKDB_STATIC_BUILD` for the vendored headers. The native bundle check rejects dependencies on DuckDB and Visual C++ runtime DLLs. Recheck these flags and the import list when upgrading Blood or DuckDB.
+On Windows the DuckDB archives use the static MSVC runtime (`/MT`). Blood 0.0.22 normally builds for the DLL runtime (`/MD`). The [wrapper](../pkg/duckdb/tools/with-duckdb.py) compiles a [Clang adapter](../pkg/duckdb/tools/windows-clang.c) for the installed toolchain and uses the Clang driver for the final link. It translates the runtime flags on both compilation and link commands, including the default library exclusions. The Windows manifest defines `DUCKDB_STATIC_BUILD` for the vendored headers. The native bundle check rejects dependencies on DuckDB and Visual C++ runtime DLLs. Recheck these flags and the import list when upgrading Blood or DuckDB.
 
 ## Verification and measurement
 

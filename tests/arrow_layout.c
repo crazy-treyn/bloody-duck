@@ -33,6 +33,104 @@ DUCKDB_V2_ERROR duckdb_v2_arrow_result_fetch_array(duckdb_v2_arrow_result_handle
     return DUCKDB_V2_ERROR_NONE;
 }
 
+typedef struct {
+    const void *expected[3];
+    size_t size[3];
+    int calls;
+} visitor_check;
+
+static void visit(const uint8_t *valid, size_t nv, const uint8_t *values, size_t n,
+                  const uint8_t *data, size_t nd, void *ctx) {
+    visitor_check *check = ctx;
+    assert(valid == check->expected[0] && nv == check->size[0]);
+    assert(values == check->expected[1] && n == check->size[1]);
+    assert(data == check->expected[2] && nd == check->size[2]);
+    ++check->calls;
+}
+
+// Schema and array have the same shape, but each child has its own length.
+// No releases are allowed on the column, child or dictionary.
+static void nested_layout(arrow_reader *r, struct ArrowSchema *strings, struct ArrowArray *labels) {
+    uint8_t valid = 5;
+    uint8_t indices[] = {1, 0, 1};
+    const void *dict_buffers[] = {&valid, indices};
+    struct ArrowSchema keys = {.format = "C", .flags = ARROW_FLAG_DICTIONARY_ORDERED,
+                               .dictionary = strings, .release = release_schema};
+    struct ArrowArray dict = {.length = 3, .null_count = 1, .n_buffers = 2, .buffers = dict_buffers,
+                              .dictionary = labels, .release = release_array};
+    int64_t starts[] = {0, 2, 3};
+    const void *list_buffers[] = {NULL, starts};
+    struct ArrowSchema *child = &keys;
+    struct ArrowArray *items = &dict;
+    struct ArrowSchema list = {.format = "+L", .n_children = 1, .children = &child, .release = release_schema};
+    struct ArrowArray data = {.length = 2, .n_children = 1, .children = &items,
+                              .n_buffers = 2, .buffers = list_buffers, .release = release_array};
+    r->schema.children[0] = &list;
+    r->batch.children[0] = &data;
+    idx_t path[] = {0, 0, UINT64_MAX, 0};
+    idx_t children;
+    bool dictionary, ordered;
+    assert(bloodduck_arrow_field(r, path, 1, &children, &dictionary, &ordered));
+    assert(children == 1 && !dictionary && !ordered);
+    assert(bloodduck_arrow_field(r, path, 2, &children, &dictionary, &ordered));
+    assert(!children && dictionary && ordered);
+    assert(bloodduck_arrow_length(r, path, 1) == 2 && bloodduck_arrow_length(r, path, 2) == 3);
+    assert(bloodduck_arrow_length(r, path, 3) == 2 && bloodduck_arrow_length(r, path, 4) == UINT64_MAX);
+    assert(bloodduck_arrow_length(r, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_length(r, path, 66) == UINT64_MAX);
+    assert(bloodduck_arrow_length(r, path + 2, 1) == UINT64_MAX);
+    visitor_check check = {.expected = {&valid, indices, NULL}, .size = {1, 3, 0}};
+    assert(bloodduck_arrow_visit(r, path, 2, visit, &check) && check.calls == 1);
+    visitor_check text = {.expected = {NULL, buffers[1], buffers[2]}, .size = {0, 12, 3}};
+    assert(bloodduck_arrow_visit(r, path, 3, visit, &text) && text.calls == 1);
+    visitor_check parent = {.expected = {NULL, starts, NULL}, .size = {0, 24, 0}};
+    assert(bloodduck_arrow_visit(r, path, 1, visit, &parent) && parent.calls == 1);
+    assert(!bloodduck_arrow_visit(r, path, 3, NULL, NULL));
+
+    starts[2] = -1;
+    assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
+    starts[2] = 4;
+    assert(bloodduck_arrow_length(r, path, 2) == UINT64_MAX);
+    starts[2] = 3;
+    dict.dictionary = NULL;
+    assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
+    dict.dictionary = labels;
+    keys.format = "u";
+    assert(!bloodduck_arrow_field(r, path, 2, &children, &dictionary, &ordered));
+    keys.format = "C";
+    dict.n_buffers = 3;
+    assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
+    dict.n_buffers = 2;
+    dict.null_count = 4;
+    assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
+    dict.null_count = 1;
+    dict_buffers[1] = NULL;
+    assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
+    dict_buffers[1] = indices;
+    assert(check.calls == 1);
+
+    list.format = "+s";
+    data.n_buffers = 1;
+    assert(bloodduck_arrow_length(r, path, 2) == UINT64_MAX);
+    dict.length = 2;
+    assert(bloodduck_arrow_length(r, path, 2) == 2);
+    list.format = "+w:2";
+    assert(bloodduck_arrow_length(r, path, 2) == UINT64_MAX);
+    dict.length = 4;
+    assert(bloodduck_arrow_length(r, path, 2) == 4);
+    list.format = "+w:2147483648";
+    assert(bloodduck_arrow_length(r, path, 2) == UINT64_MAX);
+    list.format = "+w:0";
+    assert(bloodduck_arrow_length(r, path, 2) == UINT64_MAX);
+    list.format = "+w:x";
+    assert(bloodduck_arrow_length(r, path, 2) == UINT64_MAX);
+    list.n_children = 2;
+    assert(!bloodduck_arrow_field(r, path, 1, &children, &dictionary, &ordered));
+    assert(releases == 1);
+    r->schema.children[0] = strings;
+    r->batch.children[0] = labels;
+}
+
 int main(void) {
     struct ArrowSchema field = {.name = "txt", .format = "u", .release = release_schema};
     struct ArrowSchema *fields[] = {&field};
@@ -41,38 +139,57 @@ int main(void) {
     arrow_reader r = {.schema = {.format = "+s", .n_children = 1, .children = fields}};
     uint8_t dst[3] = {0};
     idx_t n = 0;
-    assert(bloodduck_arrow_copy(&r, 0, 4, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 4, NULL, 0) == UINT64_MAX);
     assert(bloodduck_arrow_next(&r, &n, NULL) == 0 && n == 2);
     assert(fetches == 2 && releases == 1);
-    assert(bloodduck_arrow_copy(&r, 0, 4, dst, 2) == 3 && !dst[0]);
-    assert(bloodduck_arrow_copy(&r, 0, 4, dst, 3) == 3 && !memcmp(dst, "abc", 3));
-    assert(bloodduck_arrow_copy(&r, 1, 0, NULL, 0) == UINT64_MAX);
-    assert(bloodduck_arrow_copy(&r, 0, 5, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 4, dst, 2) == 3 && !dst[0]);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 4, dst, 3) == 3 && !memcmp(dst, "abc", 3));
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){1}, 1, 0, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 5, NULL, 0) == UINT64_MAX);
 
+    nested_layout(&r, &field, &data);
+    const idx_t path[] = {0};
+    visitor_check check = {.expected = {NULL, offsets, buffers[2]}, .size = {0, 12, 3}};
+    assert(bloodduck_arrow_visit(&r, path, 1, visit, &check) && check.calls == 1);
+    data.null_count = -1; // Unknown count and no bitmap means all-valid.
+    assert(bloodduck_arrow_visit(&r, path, 1, visit, &check) && check.calls == 2);
+    data.null_count = 0;
+    field.format = "n";
+    data.n_buffers = 0;
+    data.buffers = NULL;
+    visitor_check empty = {0};
+    assert(bloodduck_arrow_visit(&r, path, 1, visit, &empty) && empty.calls == 1);
+    field.format = "w:4";
+    data.n_buffers = 2;
+    data.buffers = buffers;
+    assert(bloodduck_arrow_copy(&r, path, 1, 3, NULL, 0) == 8);
+    field.format = "u";
+    data.n_buffers = 3;
     offsets[2] = -1;
-    assert(bloodduck_arrow_copy(&r, 0, 4, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 4, NULL, 0) == UINT64_MAX);
     offsets[2] = 3;
     data.offset = 1;
-    assert(bloodduck_arrow_copy(&r, 0, 3, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 3, NULL, 0) == UINT64_MAX);
     data.offset = 0;
     data.null_count = 1;
-    assert(bloodduck_arrow_copy(&r, 0, 2, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 2, NULL, 0) == UINT64_MAX);
     data.null_count = 0;
     data.n_buffers = -1;
-    assert(bloodduck_arrow_copy(&r, 0, 4, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 4, NULL, 0) == UINT64_MAX);
     data.n_buffers = 3;
     data.length = r.batch.length = INT64_MAX;
-    assert(bloodduck_arrow_copy(&r, 0, 4, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 4, NULL, 0) == UINT64_MAX);
     data.length = r.batch.length = 2;
     field.metadata = "extension";
-    assert(bloodduck_arrow_copy(&r, 0, 1, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 1, NULL, 0) == UINT64_MAX);
     field.metadata = NULL;
     field.format = "d:38,0";
-    assert(bloodduck_arrow_copy(&r, 0, 3, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 3, NULL, 0) == UINT64_MAX);
     arrays[0] = NULL;
-    assert(bloodduck_arrow_copy(&r, 0, 2, NULL, 0) == UINT64_MAX);
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 2, NULL, 0) == UINT64_MAX);
 
     assert(bloodduck_arrow_next(&r, &n, NULL) == 0 && n == 0);
     assert(releases == 2 && fetches == 3);
+    assert(!bloodduck_arrow_visit(&r, path, 1, visit, &check) && check.calls == 2);
     return 0;
 }

@@ -63,8 +63,61 @@ pub fn ArrowStream.advance(mut s: ArrowStream) -> u64 needs { Engine } fails { E
 @derive(Copy)
 pub enum ArrowPart { Name, Format, Validity, Values, Data }
 
-/// Copy one native buffer into owned Blood memory. No native borrow can escape.
+/// A path starts with the column index. Append a child index to descend
+/// into a nested array, or ARROW_DICTIONARY to visit dictionary values.
+pub const ARROW_DICTIONARY: u64 = std.u64.MAX
+
+pub struct ArrowField {
+    pub name: str
+    pub format: str
+    pub children: u64
+    pub dictionary: bool
+    pub ordered: bool
+}
+
+pub fn ArrowStream.field(s: ArrowStream, path: [u64]) -> ArrowField needs { Engine } fails { Error } {
+    let children: u64 = 0
+    let dictionary = false
+    let ordered = false
+    if !Engine.arrow_field(s.handle, path, mut children, mut dictionary, mut ordered) {
+        fail invalid("Unsupported Arrow field or extension metadata")
+    }
+    let name_bytes = s.copy_path(path, .Name)?
+    let name = name_bytes.to_str() catch { std.Malformed { .. } => fail invalid("Invalid Arrow field name") }
+    let fmt_bytes = s.copy_path(path, .Format)?
+    let format = fmt_bytes.to_str() catch { std.Malformed { .. } => fail invalid("Invalid Arrow format") }
+    ArrowField { name, format, children, dictionary, ordered }
+}
+
+/// Length of a column, its flattened child or its dictionary in the active batch.
+pub fn ArrowStream.length(s: ArrowStream, path: [u64]) -> u64 needs { Engine } fails { Error } {
+    let n = Engine.arrow_length(s.handle, path)
+    if n == std.u64.MAX { fail invalid("Invalid Arrow child layout or length") }
+    n
+}
+
+/// Borrow the validity bitmap, values (or offsets) and variable-width data
+/// until the closure returns. The result may not borrow these slices.
+pub fn ArrowStream.with_buffers<T>(
+    s: ArrowStream, path: [u64], body: |[u8], [u8], [u8]| -> T from { body }
+) -> T needs { Engine } fails { Error } {
+    let result: Option<T> = .None
+    let ok = Engine.arrow_visit(s.handle, path, |valid: [u8], values: [u8], data: [u8], ctx: std.ffi.Ctx| {
+        let _ = ctx
+        let value = body(valid, values, data)
+        result = .Some(move value)
+    }, std.ffi.Ctx.null())
+    if !ok { fail invalid("Invalid or unsupported Arrow buffer layout") }
+    let .Some(out) = move result else { fail invalid("Missing Arrow buffer callback") }
+    out
+}
+
 pub fn ArrowStream.copy_part(s: ArrowStream, col: u64, part: ArrowPart) -> std.bytes.Bytes needs { Engine } fails { Error } {
+    s.copy_path([col], part)?
+}
+
+/// Copy one native buffer into owned Blood memory. No native borrow can escape.
+pub fn ArrowStream.copy_path(s: ArrowStream, path: [u64], part: ArrowPart) -> std.bytes.Bytes needs { Engine } fails { Error } {
     let index: u64 = match part {
         .Name => 0
         .Format => 1
@@ -73,12 +126,12 @@ pub fn ArrowStream.copy_part(s: ArrowStream, col: u64, part: ArrowPart) -> std.b
         .Data => 4
     }
     let b = std.bytes.Bytes.new()
-    let n = Engine.arrow_copy(s.handle, col, index, mut b.slice_mut(0, 0))
-    if n == std.u64.MAX { fail invalid("Unsupported Arrow layout at column $col") }
+    let n = Engine.arrow_copy(s.handle, path, index, mut b.slice_mut(0, 0))
+    if n == std.u64.MAX { fail invalid("Unsupported Arrow layout") }
     if n > 0 {
         b.resize(n, 0)
-        if Engine.arrow_copy(s.handle, col, index, mut b.slice_mut(0, n)) != n {
-            fail invalid("Arrow buffer size changed at column $col")
+        if Engine.arrow_copy(s.handle, path, index, mut b.slice_mut(0, n)) != n {
+            fail invalid("Arrow buffer size changed")
         }
     }
     b

@@ -10,13 +10,16 @@ priv fn validate_name(name: str) fails { duckdb.Error } {
 
 // Determine the SQL type of each source vector before staging any rows.
 // Destination columns may differ, in which case DuckDB applies INSERT casts.
-priv fn source_type(field: arrow.Field) -> duckdb.ColumnType fails { duckdb.Error } {
+priv fn check_metadata(field: arrow.Field) fails { duckdb.Error } {
     for entry in field.metadata {
         if entry.key == "ARROW:extension:name" {
             fail append_error("Unsupported Arrow extension in column ${field.name}")
         }
     }
-    match field.data_type {
+}
+
+priv fn source_type(dt: arrow.DataType, name: str) -> duckdb.ColumnType fails { duckdb.Error } {
+    match dt {
         .Null => .Int32
         .Boolean => .Boolean
         .Int8 => .Int8
@@ -30,7 +33,7 @@ priv fn source_type(field: arrow.Field) -> duckdb.ColumnType fails { duckdb.Erro
         .Float32 => .Float32
         .Float64 => .Float64
         .Utf8 | .LargeUtf8 => .Text
-        .Binary | .LargeBinary => .Bytes
+        .Binary | .LargeBinary | .FixedSizeBinary { .. } => .Bytes
         .Date32 | .Date64 => .Date
         .Time32 { .. } => .Time
         .Time64 { unit } => if unit is .Nanosecond { .TimeNs } else { .Time }
@@ -48,11 +51,11 @@ priv fn source_type(field: arrow.Field) -> duckdb.ColumnType fails { duckdb.Erro
         }
         .Decimal128 { precision, scale } => {
             if precision == 0 || precision > 38 || scale < 0 || scale.to_u8() > precision {
-                fail append_error("Unsupported decimal precision or scale in column ${field.name}")
+                fail append_error("Unsupported decimal precision or scale in column $name")
             }
             .Decimal { precision, scale: scale.to_u8() }
         }
-        _ => fail append_error("Unsupported Arrow input type in column ${field.name}")
+        _ => fail append_error("Unsupported Arrow input type in column $name")
     }
 }
 
@@ -63,13 +66,19 @@ pub fn append(conn: duckdb.Connection, table: str, batch: arrow.RecordBatch) -> 
     let width = batch.num_columns()
     if width == 0 || width > 65535 { fail append_error("Arrow input requires 1 to 65535 columns") }
     validate_name(table)?
+    for field in batch.schema().fields {
+        if field.data_type is .List { .. } | .LargeList { .. } | .FixedSizeList { .. } | .Struct { .. } | .Dictionary { .. } {
+            return append_nested(conn, table, batch)?
+        }
+    }
     let types = Vec.with_capacity<duckdb.ColumnType>(width)
     let names = Vec.with_capacity<str>(width)
     for i in 0..width {
         let field = batch.schema().fields[i]
         validate_name(field.name)?
         names.push(field.name.clone())
-        types.push(source_type(field)?)
+        check_metadata(field)?
+        types.push(source_type(field.data_type, field.name)?)
         if batch.column(i) is .Primitive(p) { check_temporal(p, i)? }
     }
     if batch.num_rows() == 0 { return 0 }

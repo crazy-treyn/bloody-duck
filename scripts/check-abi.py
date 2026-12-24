@@ -23,7 +23,16 @@ scalar = {
 }
 
 
+# Synchronous Arrow visitor. Check the callback signature itself, including
+# the buffer lengths and context, rather than treating it as an opaque word.
+VISITOR = "void (*)(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, void *)"
+
+
 def native(t):
+    if t == VISITOR:
+        return "arrow_visitor"
+    if t == "void *":
+        return "ctx"
     t = t.replace("const ", "").strip()
     if t in scalar:
         return scalar[t]
@@ -40,11 +49,14 @@ def native(t):
 
 
 def blood(params):
+    params = params.replace("|[u8], [u8], [u8], std.ffi.Ctx| -> ()", "arrow_visitor")
     for p in params.split(","):
         if not p:
             continue
         name, t = p.strip().split(": ")
-        if t.startswith("["):
+        if t == "std.ffi.Ctx":
+            yield "ctx"
+        elif t.startswith("["):
             yield t[1:-1] + "*"
             yield "u64"
         else:

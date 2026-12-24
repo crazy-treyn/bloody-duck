@@ -16,16 +16,18 @@ NAME = f"duckdb-blood-{VERSION}"
 
 # Require a complete checkout, even when packaging before the first Git commit.
 REQUIRED = {
-    ".": ".gitattributes .gitignore README.md RELEASING.md LICENSE workspace.blood package.lock",
+    ".": ".gitattributes .gitignore README.md RELEASING.md LICENSE workspace.blood package.lock duckdb.py",
     ".github/workflows": "native.yml",
     "assets": "icon.svg",
     "bench": "README.md compile.py main.blood native.c package.blood run.sh streaming.py workloads.blood workloads.sh",
     "examples/sales": "example_tests.blood main.blood package.blood",
     "pkg/arrow": (
         "LICENSE README.md package.blood append.blood columnar.blood reader.blood temporal.blood "
-        "append_tests.blood reader_tests.blood temporal_tests.blood"
+        "nested_write.blood view.blood append_tests.blood reader_tests.blood temporal_tests.blood "
+        "nested_read_tests.blood nested_write_tests.blood view_tests.blood"
     ),
     "pkg/duckdb": "LICENSE README.md package.blood",
+    "pkg/duckdb/tools": "shared-clang static-clang windows-clang.c with-duckdb.py with-duckdb.sh",
     "pkg/duckdb/src": (
         "arrow.c arrow_bridge.blood bridge.c bulk.blood bulk.c client.blood columns.c control.blood "
         "describe.blood engine.blood extensions.blood json.c nested.blood nested.c params.c "
@@ -38,11 +40,11 @@ REQUIRED = {
     "research": "architecture.md developer-experience.md",
     "research/probe": ".gitignore lib.blood package.blood reference.c run.sh",
     "scripts": (
-        "build-native.py check-abi.py measure-size.sh package-release.py shared-clang static-clang test-cache.sh "
+        "build-native.py check-abi.py measure-size.sh package-release.py ci-linux.sh test-cache.sh "
         "test-consumer.sh test-docs.sh test-engine-tsan.sh test-native.sh test-ownership.sh test.sh verify-release.sh "
-        "windows-clang.c with-duckdb.py with-duckdb.sh"
+        "with-duckdb.py with-duckdb.sh"
     ),
-    "tests": "arrow_layout.c bulk.c native_bundle.py native_stress.c vector_views.c",
+    "tests": "arrow_layout.c bulk.c installation.py native_bundle.py native_stress.c vector_views.c",
     "tests/consumer": "main.blood package.blood.in",
 }
 

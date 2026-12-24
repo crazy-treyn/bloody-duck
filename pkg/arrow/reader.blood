@@ -75,17 +75,78 @@ pub fn query_prepared(mut stmt: duckdb.Statement, params: [duckdb.Value], batch_
     reader_from(stmt.arrow_stream(params, batch_size)?)?
 }
 
+priv fn child_path(path: [u64], index: u64) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(path.len + 1)
+    for i in path { out.push(i) }
+    out.push(index)
+    out
+}
+
+priv fn dict_key(fmt: str) -> arrow.DictKeyType fails { duckdb.Error } {
+    match fmt {
+        "c" => .Int8
+        "C" => .UInt8
+        "s" => .Int16
+        "S" => .UInt16
+        "i" => .Int32
+        "I" => .UInt32
+        "l" => .Int64
+        "L" => .UInt64
+        _ => fail unsupported(fmt)
+    }
+}
+
+priv fn width_of(text: str) -> i32 fails { duckdb.Error } {
+    let width = std.num.parse_u64(text) ?? std.u64.MAX
+    if width > std.i32.MAX.to_u64() { fail unsupported(text) }
+    width.to_i32()
+}
+
+priv fn field_at(s: duckdb.ArrowStream, path: [u64]) -> arrow.Field
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    if path.len > arrow.MAX_NESTING_DEPTH + 1 { fail unsupported("excessive nesting") }
+    let field = s.field(path)?
+    let fmt = field.format
+    let dt: arrow.DataType = if field.dictionary {
+        let child = child_path(path, duckdb.ARROW_DICTIONARY)
+        let values = field_at(s, child.view_of())?
+        .Dictionary { key_type: dict_key(fmt)?, value_type: Box.new(move values.data_type), ordered: field.ordered }
+    } else if fmt == "+s" {
+        let fields = Vec.with_capacity<arrow.Field>(field.children)
+        for i in 0..field.children {
+            let child = child_path(path, i)
+            fields.push(field_at(s, child.view_of())?)
+        }
+        .Struct { fields: move fields }
+    } else if fmt == "+l" || fmt == "+L" || fmt.starts_with("+w:") {
+        let child = child_path(path, 0)
+        let item = Box.new(field_at(s, child.view_of())?)
+        if fmt == "+l" {
+            .List { item: move item }
+        } else if fmt == "+L" {
+            .LargeList { item: move item }
+        } else {
+            let width = width_of(fmt[3..fmt.len()])?
+            if width == 0 { fail unsupported(fmt) }
+            .FixedSizeList { item: move item, list_size: width }
+        }
+    } else if fmt.starts_with("w:") {
+        .FixedSizeBinary { byte_width: width_of(fmt[2..fmt.len()])? }
+    } else {
+        data_type(fmt)?
+    }
+    arrow.Field.new(field.name, move dt, true)
+}
+
 priv fn reader_from(move stream: duckdb.ArrowStream) -> Reader needs { duckdb.Engine } fails { duckdb.Error } {
     errdefer duckdb.ArrowStream.close(move stream)
-    let fields: Vec<arrow.Field> = []
+    let fields = Vec.with_capacity<arrow.Field>(stream.column_count())
     for i in 0..stream.column_count() {
-        let name_bytes = stream.copy_part(i, .Name)?
-        let name = name_bytes.to_str() catch { std.Malformed { .. } => fail unsupported("invalid column name") }
-        let fmt_bytes = stream.copy_part(i, .Format)?
-        let fmt = fmt_bytes.to_str() catch { std.Malformed { .. } => fail unsupported("invalid format") }
-        fields.push(arrow.Field.new(name, data_type(fmt)?, true))
+        fields.push(field_at(stream, [i])?)
     }
-    Reader { stream: move stream, schema: arrow.Schema.new(move fields) }
+    let schema = arrow.Schema.new(move fields)
+    schema.validate() catch { _ => fail unsupported("invalid Arrow schema") }
+    Reader { stream: move stream, schema: move schema }
 }
 
 pub fn Reader.close(move reader: Reader) needs { duckdb.Engine } {
@@ -98,7 +159,7 @@ pub fn Reader.schema(reader: Reader) -> view arrow.Schema from { reader } { read
 // Arrow 1.5 allows decimal32 and decimal64. Blood's decimal array is
 // always decimal128. Sign-extend the unscaled integer without using floats.
 priv fn decimal_values(move raw: std.bytes.Bytes, n: u64) -> arrow.Buffer fails { duckdb.Error } {
-    if n == 0 || n > std.u64.MAX / 16 { fail unsupported("invalid decimal length") }
+    if n > std.u64.MAX / 16 { fail unsupported("invalid decimal length") }
     if raw.len() == n * 16 { return arrow.Buffer.from_bytes(move raw) }
     if raw.len() != n * 4 && raw.len() != n * 8 { fail unsupported("invalid decimal width") }
     let out = std.bytes.Bytes.with_capacity(n * 16)
@@ -114,34 +175,72 @@ priv fn decimal_values(move raw: std.bytes.Bytes, n: u64) -> arrow.Buffer fails 
     arrow.Buffer.from_bytes(move out)
 }
 
-priv fn column(s: duckdb.ArrowStream, i: u64, dt: arrow.DataType, n: u64) -> arrow.Array
+priv fn binary_kind(dt: arrow.DataType) -> arrow.BinaryKind fails { duckdb.Error } {
+    match dt {
+        .Utf8 => .Utf8
+        .LargeUtf8 => .LargeUtf8
+        .Binary => .Binary
+        .LargeBinary => .LargeBinary
+        _ => fail unsupported("expected a binary or string column")
+    }
+}
+
+priv fn read_child(s: duckdb.ArrowStream, path: [u64], index: u64, dt: arrow.DataType) -> arrow.Array
+    needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    let child = child_path(path, index)
+    column(s, child.view_of(), dt, s.length(child.view_of())?)?
+}
+
+priv fn column(s: duckdb.ArrowStream, path: [u64], dt: arrow.DataType, n: u64) -> arrow.Array
     needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
     if dt is .Null { return .Null(arrow.NullArray.new(n)) }
-    let valid = s.copy_part(i, .Validity)?
+    let valid = s.copy_path(path, .Validity)?
     let nulls = if valid.is_empty() {
-        arrow.NullBuffer.new_valid(n)
+        arrow.NullBuffer.none(n)
     } else {
         arrow.NullBuffer.from_buffer(arrow.Buffer.from_bytes(move valid), 0, n)?
     }
-    let raw = s.copy_part(i, .Values)?
+    // Struct and fixed-list parents have only a validity bitmap. List
+    // parents carry offsets, with the flattened values in their one child.
+    if dt is .Struct { fields } {
+        let children = Vec.with_capacity<arrow.Array>(fields.len())
+        for i in 0..fields.len() {
+            children.push(read_child(s, path, i, fields[i].data_type)?)
+        }
+        return .Struct(arrow.StructArray.from_parts(fields.clone(), move children, move nulls, n)?)
+    }
+    if dt is .FixedSizeList { item, list_size } {
+        let values = read_child(s, path, 0, item.view().data_type)?
+        return .FixedSizeList(arrow.FixedSizeListArray.from_parts(item.view().to_owned(), list_size, move values, move nulls, 0, n)?)
+    }
+    let raw = s.copy_path(path, .Values)?
     let values = if dt is .Decimal128 { .. } {
         decimal_values(move raw, n)?
     } else { arrow.Buffer.from_bytes(move raw) }
+    match dt {
+        .List { item } | .LargeList { item } => {
+            let child = read_child(s, path, 0, item.view().data_type)?
+            return .List(arrow.ListArray.from_parts(item.view().to_owned(), dt is .LargeList { .. }, move values, move child, move nulls, 0, n)?)
+        }
+        _ => {}
+    }
+    if dt is .Dictionary { key_type, value_type, ordered } {
+        let keys = arrow.PrimitiveArray.from_parts(key_type.to_data_type(), move values, move nulls, 0, n)?
+        let dictionary = read_child(s, path, duckdb.ARROW_DICTIONARY, value_type.view())?
+        return .Dictionary(arrow.DictionaryArray.from_parts(key_type, ordered, move keys, move dictionary)?)
+    }
     if dt is .Boolean {
         return .Boolean(arrow.BooleanArray.from_parts(move values, move nulls, 0, n)?)
     }
+    if dt is .FixedSizeBinary { byte_width } {
+        return .FixedSizeBinary(arrow.FixedSizeBinaryArray.from_parts(byte_width, move values, move nulls, 0, n)?)
+    }
     if dt is .Utf8 | .LargeUtf8 | .Binary | .LargeBinary {
-        let kind: arrow.BinaryKind = match dt {
-            .Utf8 => .Utf8
-            .LargeUtf8 => .LargeUtf8
-            .Binary => .Binary
-            _ => .LargeBinary
-        }
-        let data = arrow.Buffer.from_bytes(s.copy_part(i, .Data)?)
-        return .Binary(arrow.BinaryArray.from_parts(kind, move values, move data, move nulls, 0, n)?)
+        let data = arrow.Buffer.from_bytes(s.copy_path(path, .Data)?)
+        return .Binary(arrow.BinaryArray.from_parts(binary_kind(dt)?, move values, move data, move nulls, 0, n)?)
     }
     let p = arrow.PrimitiveArray.from_parts(dt.clone(), move values, move nulls, 0, n)?
-    check_temporal(p, i)?
+    check_temporal_view(p.view(), dt, path)?
     .Primitive(move p)
 }
 
@@ -153,7 +252,7 @@ pub fn Reader.next_batch(mut r: Reader) -> Option<arrow.RecordBatch>
     if n == 0 { return .None }
     let columns: Vec<arrow.Array> = []
     for i in 0..r.schema.fields.len() {
-        columns.push(column(r.stream, i, r.schema.fields[i].data_type, n)?)
+        columns.push(column(r.stream, [i], r.schema.fields[i].data_type, n)?)
     }
     .Some(arrow.RecordBatch.with_row_count(r.schema.clone(), move columns, n)?)
 }

@@ -2,17 +2,40 @@
 
 # duckdb-blood
 
-Embed DuckDB 2.0.1 in a Blood 0.0.22 application and ship one executable. The native client runs in process. Add the SQL and Arrow adapters independently when you need them.
+> [!WARNING]
+> **duckdb-blood is experimental.** [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. This client targets DuckDB’s [v2 C API](pkg/duckdb/src/duckdb/duckdb_v2.h) and opts into its unstable functions with `DUCKDB_V2_API_ALLOW_UNSTABLE`. Both interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
 
-**0.1.0 release candidate** · Linux x86-64 · Apple Silicon macOS · Windows x64 · [MIT license](LICENSE)
+Embed DuckDB in a Blood application and ship one executable. Pick the native client alone or add SQL and Apache Arrow independently.
 
-DuckDB's v2 C API is still unstable. The client pins the headers and libraries together and checks the engine version at startup.
+**0.1.0 experimental** · Blood 0.0.22 · DuckDB 2.0.1 · Linux x86-64 · Apple Silicon macOS · Windows x64 · [MIT license](LICENSE)
 
 | Package | Use it for |
 | --- | --- |
 | [duckdb](research/developer-experience.md) | Prepared statements, transactions, exact values, native chunk scans, columnar writes and cancellation |
 | [duckdb.sql](pkg/sql-duckdb/README.md) | Blood SQL literals, derived rows and transaction scopes |
-| [duckdb.arrow](pkg/arrow/README.md) | Reading owned Arrow record batches and appending batches to tables |
+| [duckdb.arrow](pkg/arrow/README.md) | Borrowing Arrow buffers, reading owned batches and appending nested data |
+
+## Install in your application
+
+Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and the [native build tools](#build-from-source). Start with an existing package or run `blood new my_app` and `cd my_app`. Save [duckdb.py](duckdb.py) beside your `package.blood`. You need Git access to this repository over HTTPS. On Windows use `python` in an x64 Developer PowerShell.
+
+```sh
+python3 duckdb.py add
+```
+
+Paste the [first query](#first-query) below your namespace in `main.blood`, then run it as a test.
+
+```sh
+python3 duckdb.py test
+python3 duckdb.py run
+python3 duckdb.py build --release
+```
+
+The launcher uses Blood’s package manager to pin the current `master` commit on first install and grant FFI to the driver. Use `add --rev <40-character-commit>` to choose the initial pin. Repeating `add` keeps it. Commit `duckdb.py`, `package.blood` and `package.lock`. On a fresh checkout, `run`, `test` and `build` restore the locked packages and verify their contents before using the packaged build tools. The first native build downloads and checks the matching DuckDB archives. Later builds reuse them.
+
+- `python3 duckdb.py add --arrow` adds Blood Arrow and the Arrow adapter.
+- `python3 duckdb.py add --sql` adds Blood SQL and its adapter with the `Clock` capability. Combine both flags to install all three packages.
+- `python3 duckdb.py exec bash` opens a project shell for ordinary `blood run`, `blood test` and `blood build` commands. Use `exec pwsh` on Windows. Exit the shell to restore your usual environment.
 
 ## First query
 
@@ -36,6 +59,8 @@ test "total sales" {
 The [sales example](examples/sales/main.blood) opens an in-memory database, inserts two rows and prints `Revenue: 750 cents`. To try a prebuilt example, extract the matching [native build artifact](RELEASING.md#native-binary-bundles), open a terminal in the extracted directory and run `./sales` or `.\sales.exe`. No Blood compiler, DuckDB installation or network access is needed to run it.
 
 ## Build from source
+
+The following commands build the sales example from a checkout of this repository. The same prerequisites apply to applications using the launcher.
 
 Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), Git, curl and Python 3.9+ on the target machine. Use a native shell and the corresponding toolchain.
 
@@ -69,13 +94,11 @@ python scripts/with-duckdb.py blood test --release
 
 The wrappers download the [official DuckDB archives](https://github.com/duckdb/duckdb/releases/tag/v2.0.1) and check pinned SHA-256 digests. The cache lives under `duckdb-blood` in `~/.cache` on Linux, `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. Unix builds respect `XDG_CACHE_HOME`. The Windows wrapper also builds a small Clang adapter to match DuckDB's static runtime. The wrappers set paths only for the wrapped command.
 
-## Use it in your project
+## Manual integration
 
-1. Put [pkg/duckdb](pkg/duckdb) in your Blood workspace and list it in `workspace.blood`. The [example manifest](examples/sales/package.blood) uses `Dep { name: "duckdb", allow_ffi: true }`.
-2. For an external Git dependency, use a commit containing the release sources. The [consumer manifest template](tests/consumer/package.blood.in) shows the subpaths and capability grants for all three packages. Replace `@URL@` and `@REV@` with the repository URL and full commit ID, remove unwanted adapters and their dependencies, then run `blood pkg lock` and `blood pkg fetch`.
-3. Keep the matching [scripts directory](scripts) together. Invoke the wrapper by path from your application directory, such as `/path/to/duckdb-blood/scripts/with-duckdb.sh blood build app.main --release -o app`. On Windows use `python C:\path\to\duckdb-blood\scripts\with-duckdb.py blood build app.main --release -o app.exe`.
+The native package has no dependency on Blood SQL or Arrow. Its [build tools](pkg/duckdb/tools) ship inside the package. For a local workspace, list `pkg/duckdb` in `workspace.blood` and use the [example manifest](examples/sales/package.blood). For a Git dependency see the [consumer manifest](tests/consumer/package.blood.in). Supply the URL and full commit, keep the selected packages and their grants, then run `blood pkg lock` and `blood pkg fetch`. Use the matching checkout’s `scripts/with-duckdb.sh` or `scripts/with-duckdb.py` from your application directory.
 
-The native package has no dependencies on Blood SQL or Arrow. The [external application](tests/consumer/main.blood) uses all three packages with a Parquet round trip. See the [native guide](research/developer-experience.md) for configuration, exact type mappings, lifetimes, transactions and bulk inserts.
+The [external application](tests/consumer/main.blood) uses all three packages with a Parquet round trip. See the [native guide](research/developer-experience.md) for configuration, exact type mappings, lifetimes, transactions and bulk inserts.
 
 ## Deployment and iteration
 
@@ -115,6 +138,6 @@ Use `blood check` for quick feedback without linking. The normal application bui
 
 Start with `each_chunk` or `scan` for large results, `column_batch` for bulk inserts and prepared statements for repeated lookups. The [benchmark suite](bench/README.md) checks a direct C baseline, typed and nullable reads, bulk inserts, Arrow batches and compile times. The regular `query` API and Blood SQL adapter materialize owned rows. For memory-sensitive scans, [tune the result queue](research/developer-experience.md#scan-by-chunk) and [measure peak memory](bench/README.md#peak-memory-during-a-long-scan).
 
-DuckDB 2.0.1 has no transaction savepoints. The Arrow adapter supports owned flat batches and copies buffers. Native reads include nested types. See the [architecture](research/architecture.md) for deliberate limits, including extension callbacks and platform coverage.
+DuckDB 2.0.1 has no transaction savepoints. The [Arrow adapter](pkg/arrow/README.md) supports nested data. Use `next_view` for zero-copy access to DuckDB’s exported buffers or `next_batch` to keep an owned copy. Appending stages data in DuckDB vectors. See the [architecture](research/architecture.md) for deliberate limits, including extension callbacks and platform coverage.
 
 Client code is [MIT licensed](LICENSE). Vendored headers retain [DuckDB's MIT notice](pkg/duckdb/src/duckdb/LICENSE). The source archive contains no prebuilt engine. Check the notices for all linked components when distributing an application.

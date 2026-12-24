@@ -45,8 +45,10 @@ priv fn arrow_total() -> i64 needs { duckdb.Engine } fails { duckdb.Error, arrow
     defer duckdb.Connection.close(move conn)
     let sink = db.connect()?
     defer duckdb.Connection.close(move sink)
-    let _ = sink.exec("CREATE TABLE imported(cents BIGINT)")?
-    let reader = duckdb.arrow.query(mut conn, "SELECT cents FROM read_parquet('sales.parquet')", 1)?
+    let _ = sink.exec("CREATE TABLE imported(cents BIGINT, detail STRUCT(amounts BIGINT[]))")?
+    let reader = duckdb.arrow.query(mut conn, """
+        SELECT cents, {'amounts': [cents, NULL]} AS detail FROM read_parquet('sales.parquet')
+    """, 1)?
     defer duckdb.arrow.Reader.close(move reader)
     let total: i64 = 0
     while reader.next_batch()? is .Some(batch) {
@@ -58,6 +60,16 @@ priv fn arrow_total() -> i64 needs { duckdb.Engine } fails { duckdb.Error, arrow
     if sink.scalar_i64("SELECT sum(cents)::BIGINT FROM imported")? != total {
         fail duckdb.Error { code: -1, message: "Arrow round trip lost data" }
     }
+    let check = duckdb.arrow.query(mut sink, "SELECT detail FROM imported", 32)?
+    defer duckdb.arrow.Reader.close(move check)
+    let borrowed: i64 = 0
+    while check.next_view()? is .Some(batch) {
+        let detail = batch.column(0)?
+        let amounts = detail.child(0)?
+        let elements = amounts.child(0)?
+        borrowed += (elements.sum_i64()? ?? 0)
+    }
+    if borrowed != total { fail duckdb.Error { code: -1, message: "Nested Arrow sum mismatch" } }
     total
 }
 

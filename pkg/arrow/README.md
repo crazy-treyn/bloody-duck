@@ -1,8 +1,81 @@
 # DuckDB and Blood Arrow
 
-## Export query results
+Add this optional adapter with `python3 duckdb.py add --arrow` from your [application](../../README.md#install-in-your-application). It uses DuckDB 2.0.1’s v2 Arrow execution API and Blood’s `arrow` package. No IPC serialization is required for queries or appends.
 
-`duckdb.arrow` runs SQL through DuckDB 2.0.1's Arrow result API. Each call to `next_batch` copies one batch of flat column buffers into an owned Blood `arrow.RecordBatch`. No per-row C calls or IPC serialization are needed. The batch stays valid after advancing or closing the reader.
+## Choose what to keep
+
+| Method | Use it when | Lifetime |
+| --- | --- | --- |
+| `reader.next_view()?` | Scan, aggregate or inspect selected columns without copying their data buffers | Finish using the batch and columns before advancing or closing the reader |
+| `column.to_array()?` | Retain one column and all of its children | Owned `arrow.Array` |
+| `reader.next_batch()?` | Save, pass on, append or serialize all columns | Owned `arrow.RecordBatch` |
+
+Each call to either `next_*` method advances to the next batch. You can alternate them on the same reader. Both return `.None` after the last batch. Use `reader.schema()` before reading to inspect fields, including for an empty result. Fields are conservatively nullable.
+
+### Borrow the current batch
+
+```blood
+test "sum nested values without copying buffers" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = duckdb.arrow.query(mut conn, "SELECT [i, NULL, i+1] AS xs FROM range(10) t(i)", 4)?
+        defer duckdb.arrow.Reader.close(move reader)
+        let total: i64 = 0
+        while reader.next_view()? is .Some(batch) {
+            let xs = batch.column(0)?
+            let items = xs.child(0)?
+            total += (items.sum_i64()? ?? 0)
+        }
+        assert total == 100
+    }
+}
+```
+
+`column.visit` gives your callback a typed `duckdb.arrow.ArrayView` on the calling thread. The validity, offsets and payload slices point into the current DuckDB Arrow array. The callback can update captured state or return an owned result. Blood refuses to let a borrowed slice leave the callback. The adapter allocates small path and schema descriptors. DuckDB can still allocate or convert data while constructing its Arrow result.
+
+```blood
+test "count long labels in borrowed UTF-8" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = duckdb.arrow.query(mut conn, "SELECT * FROM (VALUES ('duck'), (NULL), ('db')) t(label)", 64)?
+        defer duckdb.arrow.Reader.close(move reader)
+        let count: u64 = 0
+        while reader.next_view()? is .Some(batch) {
+            let labels = batch.column(0)?
+            labels.visit { data: duckdb.arrow.ArrayView =>
+                let .Binary(text) = data else { assert false; return }
+                for i in 0..text.len() {
+                    if text.is_valid(i) && text.bytes_at(i).len > 2 { count += 1 }
+                }
+            }?
+        }
+        assert count == 1
+    }
+}
+```
+
+Use `column.data_type()` for the logical type and `column.len()` for the physical length. `column.sum_i64()` sums valid BIGINTs with Blood Arrow’s wrapping arithmetic. An empty or all-null column returns `.None`.
+
+| View | Interpretation |
+| --- | --- |
+| `.Primitive(p)`, `.Boolean(bits)`, `.Binary(bytes)`, `.FixedSizeBinary(bytes)` | Blood Arrow views. Check validity before reading any value. Narrow decimals keep their 4- or 8-byte physical width. |
+| `.List { offsets, nulls }` | The half-open range for row `i` runs from offset `i` to offset `i + 1` in `column.child(0)?`. Large lists use 64-bit offsets. |
+| `.FixedSizeList(nulls)` | Each row occupies the declared number of positions in `column.child(0)?`, including null parents. |
+| `.Struct(nulls)` | `column.child(i)?` has one entry per parent row in field order. Apply the parent’s validity when interpreting a child. |
+| `.Dictionary(keys)` | A valid key selects an entry in `column.dictionary()?`. Use the schema’s signedness and key width. |
+| `.Null` | All values are null. |
+
+Children are physical arrays. Check the parent mask before interpreting any child range. For example, summing a flattened list child visits every stored element. It loses the distinction between empty and null lists.
+
+### Own a record batch
+
+`next_batch` copies each column into Blood-owned Arrow buffers. The batch remains valid after the reader is closed.
 
 ```blood
 test "sum in Arrow" {
@@ -27,10 +100,13 @@ test "sum in Arrow" {
 
 For trusted SQL without parameters, use `duckdb.arrow.query(mut conn, sql, batch_size)?`. Zero selects DuckDB's default of 131,072 rows. A nonzero size caps the number of rows per batch. Large values or strings can still use substantial memory. The reader pins the session and occupies its execution slot until drained or closed. Always defer its close. Closing early cancels unread work, so prefer read-only statements. Open readers outside `Connection.tx`. Use the native `each_chunk` for scoped reads inside a transaction.
 
-- `reader.schema()` borrows the output schema even when the result is empty. Fields are conservatively nullable.
-- `reader.next_batch()?` returns `.None` at end of stream. It can fail with `duckdb.Error` or `arrow.Error`. After a failed batch the reader rejects further reads. Close it and start a fresh query.
-- Supported layouts include nulls, booleans, signed and unsigned 8–64-bit integers, 32/64-bit floats, UTF-8, binary, date32, time64, timestamps and decimals with precision up to 38. The reader widens Arrow 1.5 decimal32 and decimal64 to Blood's decimal128 while preserving their precision and scale.
-- Nested, dictionary-encoded, extension-metadata, string/binary view and nonzero-offset layouts are rejected. Cast unsupported columns in the query. Use DuckDB's default `arrow_output_version` for ordinary binary buffers.
+A failed fetch prevents more reads. Close the reader and start a fresh query. Owned conversion validates the entire batch and fails the reader if a column is invalid. Borrowed access is lazy. An error visiting a single column leaves the other columns available.
+
+### Supported layouts
+
+- Both read paths support null, booleans, signed and unsigned 8–64-bit integers, 32/64-bit floats, UTF-8, binary, fixed-size binary, date32, time64, timestamps and decimals through precision 38. Owned reads sign-extend Arrow 1.5 decimal32 and decimal64 to decimal128.
+- Lists, large lists, fixed-size lists, structs and dictionaries can be nested. DuckDB exports `ENUM` as dictionary-encoded labels. Both paths accept 32- and 64-bit string and list offsets. Blood Arrow limits nesting to 64 levels.
+- Cast unsupported types such as maps, unions and intervals before export. The reader rejects extension metadata, nonzero array offsets, list views and string/binary views. Use DuckDB’s default `arrow_output_version` for ordinary buffers.
 
 ### Preserve exact values
 
@@ -41,7 +117,7 @@ The reader and writer preserve nulls and accept only temporal values that both s
 - Microsecond and nanosecond timestamps reject `std.i64.MAX` and `-std.i64.MAX`. The distinct value `std.i64.MIN` is a finite instant and round-trips exactly.
 - Times must be at least `00:00:00` and strictly before `24:00:00`.
 
-A read fails on the first affected batch. To retain DuckDB infinities or `24:00:00`, use the native client or cast the column to `VARCHAR`. An append checks every temporal value in the active slice before issuing the first insert.
+An owned read fails on the first affected batch. A borrowed visitor checks temporal values in the selected leaf before invoking your callback. To retain DuckDB infinities or `24:00:00`, use the native client or cast the column to `VARCHAR`. An append checks every temporal value in the active slice before issuing the first insert.
 
 DuckDB controls the [Arrow export format](https://github.com/duckdb/duckdb/blob/v2.0.1/src/common/arrow/arrow_converter.cpp). Its default settings apply these conversions before the reader sees the data.
 
@@ -84,7 +160,11 @@ test "append an Arrow batch after closing its reader" {
 
 Every supported nonempty batch executes **one atomic INSERT**, including mixed text, binary, temporal and decimal columns. The adapter stages the whole batch in a DuckDB collection. If a late row violates a constraint, the statement leaves no partial rows. Use `conn.tx` for atomicity across several appends. Split large inputs into smaller batches to bound staging memory.
 
-Input supports nulls, booleans, signed and unsigned 8–64-bit integers, 32/64-bit floats, UTF-8 and binary (both offset widths), dates, times, timestamps and decimal128. Sliced arrays and independent validity offsets are supported. The adapter copies buffers into DuckDB-owned vectors without registering foreign buffers or running Blood callbacks on engine threads. It validates inputs before executing the insert. Destination casts and constraints use DuckDB's SQL rules. An empty batch returns zero after input validation without checking the destination.
+Input accepts the primitive and nested layouts above, plus date64 and time32. Struct field names must be unique under DuckDB’s ASCII case folding. Dictionary keys can be signed or unsigned integers of any supported width. The writer resolves the keys to their values, skipping null keys and masked parents. Fixed-size binary maps to BLOB. Empty structs, zero-width fixed lists, Arrow extensions and durations are unsupported.
+
+For one write, the layout is limited to 65,535 slots after fixed-array expansion. The product of fixed-list widths along a path must be at most 16,384. A single chunk may address up to 33,554,432 child positions per vector. Selecting noncontiguous primitive or binary values uses a scratch buffer limited to 256 MiB per gather. Use smaller batches for wide or deeply nested inputs.
+
+Sliced arrays and independent validity offsets are supported. The adapter copies buffers into DuckDB-owned vectors without registering foreign buffers or running Blood callbacks on engine threads. It validates inputs before executing the insert. Destination casts and constraints use DuckDB's SQL rules. An empty batch returns zero after input validation without checking the destination.
 
 - Decimal scale must be between zero and the declared precision. Values stay as exact integers throughout binding.
 - Date64 values must represent whole days within DuckDB's DATE range. Time32 values are widened to microseconds. Time64 retains its microsecond or nanosecond resolution.

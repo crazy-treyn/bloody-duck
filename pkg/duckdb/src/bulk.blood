@@ -46,6 +46,7 @@ pub linear struct ColumnBatch {
     priv handle: u64
     priv width: u64
     priv capacity: u64
+    priv nested: bool = false
 }
 
 pub fn Connection.column_batch(conn: Connection, types: [ColumnType]) -> ColumnBatch
@@ -70,6 +71,79 @@ pub fn Connection.column_batch(conn: Connection, types: [ColumnType]) -> ColumnB
     Engine.retain(conn.env)
     Engine.owner_retain(conn.owner)
     ColumnBatch { env: conn.env, owner: conn.owner, handle, width: types.len, capacity }
+}
+
+/// One slot in a depth-first, parent-before-children column layout.
+/// Lists and arrays have one child. Struct children follow the field order.
+pub enum ColumnNode {
+    Scalar(ColumnType),
+    List,
+    Array(u64),
+    Struct(Vec<str>),
+}
+
+/// Stage nested columns. `width` counts top-level columns. A slot number
+/// passed to a write method indexes `nodes` including parents and children.
+pub fn Connection.column_tree(conn: Connection, width: u64, nodes: [ColumnNode]) -> ColumnBatch
+    needs { Engine } fails { Error } {
+    ensure_session(conn.owner)?
+    if width == 0 || width > nodes.len || nodes.len > 65535 {
+        fail invalid("Expected 1 to 65535 column nodes including all children")
+    }
+    let ids = Vec.with_capacity<i32>(nodes.len)
+    let args = Vec.with_capacity<u64>(nodes.len)
+    let names = std.bytes.Bytes.new()
+    for node in nodes {
+        match node {
+            .Scalar(kind) => {
+                ids.push(column_id(kind))
+                args.push(0)
+            }
+            .List => {
+                ids.push(101)
+                args.push(0)
+            }
+            .Array(size) => {
+                ids.push(108)
+                args.push(size)
+            }
+            .Struct(fields) => {
+                let seen = std.Set.new<str>()
+                for name in fields {
+                    check_field(name, mut seen)?
+                    names.push_str(name)
+                    names.push_byte(0)
+                }
+                ids.push(100)
+                args.push(fields.len())
+            }
+        }
+    }
+    let factory: u64 = 0
+    let handle: u64 = 0
+    let capacity: u64 = 0
+    let err: u64 = 0
+    checked(Engine.factory(conn.handle, mut factory, mut err), mut err)?
+    let code = Engine.bulk_nested(factory, width, ids.view_of(), args.view_of(), names.view_of(),
+                                  mut handle, mut capacity, mut err)
+    if code == -2 && err == 0 {
+        fail invalid("Invalid column tree. Check the slot order, field counts, array widths and nesting depth.")
+    }
+    checked(code, mut err)?
+    Engine.retain(conn.env)
+    Engine.owner_retain(conn.owner)
+    ColumnBatch { env: conn.env, owner: conn.owner, handle, width, capacity, nested: true }
+}
+
+/// Write a parent slot's validity then write each of its children. For a list
+/// provide one length per row, zero for nulls. For a struct or a fixed-size
+/// array pass empty lengths. A null struct or array still occupies its
+/// child slots and makes them null. Lists under a null parent must have
+/// length zero. Validity starts at bit zero, least significant bit first.
+pub fn ColumnBatch.write_group(mut batch: ColumnBatch, slot: u64, count: u64, lengths: [u64], validity: [u8])
+    needs { Engine } fails { Error } {
+    let err: u64 = 0
+    write_status(Engine.bulk_group(batch.handle, slot, count, lengths, validity, mut err), slot, mut err)?
 }
 
 pub fn ColumnBatch.close(move batch: ColumnBatch) needs { Engine } {
@@ -106,7 +180,9 @@ pub fn ColumnBatch.write_f64(mut batch: ColumnBatch, col: u64, values: [f64])
 /// input use write_binary to pass offsets and a validity bitmap directly.
 pub fn ColumnBatch.write_text(mut batch: ColumnBatch, col: u64, values: [str])
     needs { Engine } fails { Error } {
-    if values.len == 0 || values.len > batch.capacity { fail invalid("Invalid text column length") }
+    if values.len > 33554432 || (!batch.nested && (values.len == 0 || values.len > batch.capacity)) {
+        fail invalid("Invalid text column length")
+    }
     let offsets = std.bytes.Bytes.with_capacity((values.len + 1) * 8)
     let data = std.bytes.Bytes.new()
     offsets.push_u64_le(0)

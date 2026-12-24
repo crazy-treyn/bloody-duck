@@ -70,7 +70,7 @@ test "Arrow closes on early exit, unsupported schemas and empty results" {
         let conn = db.connect()?
         defer duckdb.Connection.close(move conn)
         assert read_one(mut conn, "SELECT 1 WHERE false")? is .None
-        assert (try read_one(mut conn, "SELECT [1,2] AS nested")) is .Err(_)
+        assert (try read_one(mut conn, "SELECT map([1], [2]) AS unsupported_map")) is .Err(_)
         assert (try read_one(mut conn, "SELECT 1; SELECT 2")) is .Err(_)
         let .Some(batch) = read_one(mut conn, "SELECT * FROM range(10000)")? else {
             assert false

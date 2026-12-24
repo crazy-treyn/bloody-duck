@@ -1,5 +1,5 @@
-// Only DuckDB-produced C Data Interface objects cross this boundary. We never
-// import caller pointers. Copy each column buffer while its parent is alive.
+// Only DuckDB-produced C Data Interface objects cross this boundary. Schema and
+// array children borrow the root. Never release a child or retain its buffers.
 #define DUCKDB_V2_API_ALLOW_UNSTABLE 1
 #include "duckdb/duckdb_v2.h"
 #include <stdlib.h>
@@ -91,90 +91,203 @@ int32_t bloodduck_arrow_next(arrow_reader *r, idx_t *rows, duckdb_v2_error_info_
     return 0;
 }
 
-// 0=name, 1=format, 2=validity, 3=values or offsets, 4=binary payload.
-// A zero-capacity call measures the buffer. UINT64_MAX signals a rejected layout.
-uint64_t bloodduck_arrow_copy(arrow_reader *r, idx_t col, idx_t part, uint8_t *dest, size_t cap) {
-    if (r->schema.n_children < 0 || col >= (idx_t)r->schema.n_children || !r->schema.children)
-        return UINT64_MAX;
-    const struct ArrowSchema *s = r->schema.children[col];
-    if (!s || !s->release || !s->format || s->dictionary || s->n_children || s->metadata)
-        return UINT64_MAX;
+// A path starts with the top-level column. UINT64_MAX selects dictionary
+// values. DuckDB exports zero-offset arrays. Reject any other layout before
+// interpreting the data. The depth bound matches Blood Arrow's schema limit.
+static bool arrow_width(const char *p, size_t *width) {
+    size_t w = 0;
+    if (!*p) return false;
+    for (; *p; ++p) {
+        if (*p < '0' || *p > '9' || w > (INT32_MAX - (size_t)(*p - '0')) / 10)
+            return false;
+        w = w * 10 + (*p - '0');
+    }
+    *width = w;
+    return true;
+}
+
+static bool arrow_shape(const struct ArrowSchema *s) {
+    if (!s || !s->release || !s->format || s->metadata || s->n_children < 0 ||
+        (s->n_children && !s->children)) return false;
     const char *fmt = s->format;
-    const void *data = NULL;
-    size_t size = 0;
+    if (s->dictionary)
+        return !s->n_children && fmt[0] && !fmt[1] && strchr("cCsSiIlL", fmt[0]);
+    if (!strcmp(fmt, "+s")) return true;
+    if (!strcmp(fmt, "+l") || !strcmp(fmt, "+L") || !strncmp(fmt, "+w:", 3))
+        return s->n_children == 1;
+    return s->n_children == 0;
+}
+
+static bool arrow_array_matches(const struct ArrowSchema *s, const struct ArrowArray *a) {
+    if (!a || !a->release || a->offset || a->length < 0 || (uint64_t)a->length > PTRDIFF_MAX / 16 ||
+        a->null_count < -1 || a->null_count > a->length || a->n_children != s->n_children ||
+        (a->n_children && !a->children) || !!a->dictionary != !!s->dictionary)
+        return false;
+    const char *fmt = s->format;
+    if (!strcmp(fmt, "n")) return !a->n_buffers;
+    int buffers = !strcmp(fmt, "+s") || !strncmp(fmt, "+w:", 3) ? 1 :
+                  fmt[0] && !fmt[1] && strchr("uUzZ", fmt[0]) ? 3 : 2;
+    return a->n_buffers == buffers && a->buffers && (a->null_count <= 0 || a->buffers[0]);
+}
+
+static bool arrow_child_length(const struct ArrowSchema *s, const struct ArrowArray *parent,
+                               const struct ArrowArray *child) {
+    if (!strcmp(s->format, "+s")) return parent->length == child->length;
+    if (!strncmp(s->format, "+w:", 3)) {
+        size_t width;
+        return arrow_width(s->format + 3, &width) && width &&
+               (uint64_t)parent->length <= PTRDIFF_MAX / width &&
+               (uint64_t)child->length == (uint64_t)parent->length * width;
+    }
+    // List offsets can only address elements within the child. Blood's
+    // constructor checks every offset when building the owned array.
+    if (!parent->buffers[1]) return false;
+    size_t n = parent->length;
+    if (!strcmp(s->format, "+l")) {
+        int32_t end;
+        memcpy(&end, (const uint8_t *)parent->buffers[1] + n * 4, 4);
+        return end == child->length;
+    }
+    if (!strcmp(s->format, "+L")) {
+        int64_t end;
+        memcpy(&end, (const uint8_t *)parent->buffers[1] + n * 8, 8);
+        return end == child->length;
+    }
+    return false;
+}
+
+static bool arrow_lookup(arrow_reader *r, const idx_t *path, size_t depth,
+                         const struct ArrowSchema **schema, const struct ArrowArray **array) {
+    if (!path || !depth || depth > 65 || r->schema.n_children < 0 || !r->schema.children) return false;
+    const struct ArrowSchema *s = &r->schema;
+    const struct ArrowArray *a = &r->batch;
+    if (array && (r->prefetched || !a->release || !a->children || a->offset || a->null_count ||
+                  a->dictionary || a->n_children != s->n_children)) return false;
+    for (size_t i = 0; i < depth; ++i) {
+        idx_t child = path[i];
+        bool dictionary = child == UINT64_MAX;
+        if (dictionary ? !i || !s->dictionary : child >= (idx_t)s->n_children) return false;
+        const struct ArrowSchema *next = dictionary ? s->dictionary : s->children[child];
+        if (!arrow_shape(next)) return false;
+        if (array) {
+            const struct ArrowArray *v = dictionary ? a->dictionary : a->children[child];
+            if (!arrow_array_matches(next, v) || (!dictionary && !arrow_child_length(s, a, v))) return false;
+            a = v;
+        }
+        s = next;
+    }
+    *schema = s;
+    if (array) *array = a;
+    return true;
+}
+
+bool bloodduck_arrow_field(arrow_reader *r, const idx_t *path, size_t depth, idx_t *children,
+                           bool *dictionary, bool *ordered) {
+    const struct ArrowSchema *s;
+    if (!arrow_lookup(r, path, depth, &s, NULL)) return false;
+    *children = s->n_children;
+    *dictionary = s->dictionary != NULL;
+    *ordered = (s->flags & ARROW_FLAG_DICTIONARY_ORDERED) != 0;
+    return true;
+}
+
+uint64_t bloodduck_arrow_length(arrow_reader *r, const idx_t *path, size_t depth) {
+    const struct ArrowSchema *s;
+    const struct ArrowArray *a;
+    if (!arrow_lookup(r, path, depth, &s, &a)) return UINT64_MAX;
+    return a->length;
+}
+
+typedef struct {
+    const uint8_t *data[3];
+    size_t size[3];
+} arrow_buffers;
+
+static bool arrow_data(const struct ArrowSchema *s, const struct ArrowArray *a, arrow_buffers *b) {
+    size_t n = a->length;
+    const char *fmt = s->format;
+    if (!strcmp(fmt, "n")) return true;
+    if (a->null_count && a->buffers[0]) b->size[0] = (n + 7) / 8;
+    if (a->n_buffers == 3) {
+        if (!a->buffers[1]) return false;
+        int64_t end;
+        if (*fmt == 'u' || *fmt == 'z') {
+            int32_t small;
+            memcpy(&small, (const uint8_t *)a->buffers[1] + 4 * n, 4);
+            end = small;
+            b->size[1] = 4 * (n + 1);
+        } else {
+            memcpy(&end, (const uint8_t *)a->buffers[1] + 8 * n, 8);
+            b->size[1] = 8 * (n + 1);
+        }
+        if (end < 0 || end > PTRDIFF_MAX) return false;
+        b->size[2] = end;
+    } else if (!strcmp(fmt, "+l") || !strcmp(fmt, "+L")) {
+        b->size[1] = (n + 1) * (fmt[1] == 'l' ? 4 : 8);
+    } else if (!strcmp(fmt, "+s") || !strncmp(fmt, "+w:", 3)) {
+        // Only the validity bitmap belongs to these parents.
+    } else if (!strcmp(fmt, "b")) {
+        b->size[1] = (n + 7) / 8;
+    } else if (!strncmp(fmt, "w:", 2)) {
+        size_t width;
+        if (!arrow_width(fmt + 2, &width) || (width && n > PTRDIFF_MAX / width)) return false;
+        b->size[1] = n * width;
+    } else if (!strcmp(fmt, "tdD")) {
+        b->size[1] = n * 4;
+    } else if (!strncmp(fmt, "d:", 2)) {
+        const char *width = strrchr(fmt, ',');
+        if (!width || width == strchr(fmt, ',')) return false;
+        if (!strcmp(width, ",32")) b->size[1] = n * 4;
+        else if (!strcmp(width, ",64")) b->size[1] = n * 8;
+        else if (!strcmp(width, ",128")) b->size[1] = n * 16;
+        else return false;
+    } else if (!strncmp(fmt, "ts", 2) || !strcmp(fmt, "ttu") || !strcmp(fmt, "ttn")) {
+        b->size[1] = n * 8;
+    } else if (fmt[0] && !fmt[1] && strchr("cC", *fmt)) b->size[1] = n;
+    else if (fmt[0] && !fmt[1] && strchr("sS", *fmt)) b->size[1] = n * 2;
+    else if (fmt[0] && !fmt[1] && strchr("iIf", *fmt)) b->size[1] = n * 4;
+    else if (fmt[0] && !fmt[1] && strchr("lLg", *fmt)) b->size[1] = n * 8;
+    else return false;
+    for (int64_t i = 0; i < a->n_buffers; ++i) {
+        if (b->size[i] && !a->buffers[i]) return false;
+        b->data[i] = b->size[i] ? a->buffers[i] : NULL;
+    }
+    return true;
+}
+
+// 0=name, 1=format, 2=validity, 3=values or offsets, 4=binary payload.
+uint64_t bloodduck_arrow_copy(arrow_reader *r, const idx_t *path, size_t depth, idx_t part,
+                              uint8_t *dest, size_t cap) {
+    const struct ArrowSchema *s;
+    const struct ArrowArray *a;
+    if (part > 4 || !arrow_lookup(r, path, depth, &s, part < 2 ? NULL : &a)) return UINT64_MAX;
+    const void *data;
+    size_t size;
     if (part < 2) {
-        data = part ? fmt : s->name;
+        data = part ? s->format : s->name;
         size = data ? strlen(data) : 0;
     } else {
-        if (r->prefetched || !r->batch.release || !r->batch.children || r->batch.offset || r->batch.n_children != r->schema.n_children)
-            return UINT64_MAX;
-        const struct ArrowArray *a = r->batch.children[col];
-        // 16 bytes is the widest supported element. This bound also covers
-        // the n+1 offsets used by variable-length columns.
-        if (!a || !a->release || a->offset || a->length != r->batch.length || a->length < 0 ||
-            (uint64_t)a->length > SIZE_MAX / 16 || a->null_count < -1 || a->null_count > a->length ||
-            a->dictionary || a->n_children || !a->buffers || a->n_buffers < 0 || part > 4 ||
-            part - 2 >= (idx_t)a->n_buffers)
-            return UINT64_MAX;
-        size_t n = a->length;
-        data = a->buffers[part - 2];
-        if (part == 2) {
-            if (!a->null_count)
-                return 0;
-            size = (n + 7) / 8;
-        } else if (part == 4) {
-            if (!a->buffers[1])
-                return UINT64_MAX;
-            if (!strcmp(fmt, "u") || !strcmp(fmt, "z")) {
-                int32_t end;
-                memcpy(&end, (const uint8_t *)a->buffers[1] + 4 * n, 4);
-                if (end < 0)
-                    return UINT64_MAX;
-                size = end;
-            } else if (!strcmp(fmt, "U") || !strcmp(fmt, "Z")) {
-                int64_t end;
-                memcpy(&end, (const uint8_t *)a->buffers[1] + 8 * n, 8);
-                if (end < 0)
-                    return UINT64_MAX;
-                size = end;
-            } else
-                return UINT64_MAX;
-        } else if (!strcmp(fmt, "b"))
-            size = (n + 7) / 8;
-        else if (!strcmp(fmt, "u") || !strcmp(fmt, "z"))
-            size = 4 * (n + 1);
-        else if (!strcmp(fmt, "U") || !strcmp(fmt, "Z"))
-            size = 8 * (n + 1);
-        else if (!strcmp(fmt, "tdD"))
-            size = 4 * n;
-        else if (!strncmp(fmt, "d:", 2)) {
-            const char *width = strrchr(fmt, ',');
-            if (!width || width == strchr(fmt, ','))
-                return UINT64_MAX;
-            if (!strcmp(width, ",32"))
-                size = 4 * n;
-            else if (!strcmp(width, ",64"))
-                size = 8 * n;
-            else if (!strcmp(width, ",128"))
-                size = 16 * n;
-            else
-                return UINT64_MAX;
-        } else if (!strncmp(fmt, "ts", 2) || !strcmp(fmt, "ttu") || !strcmp(fmt, "ttn"))
-            size = 8 * n;
-        else if (fmt[0] && !fmt[1] && strchr("cC", fmt[0]))
-            size = n;
-        else if (fmt[0] && !fmt[1] && strchr("sS", fmt[0]))
-            size = 2 * n;
-        else if (fmt[0] && !fmt[1] && strchr("iIf", fmt[0]))
-            size = 4 * n;
-        else if (fmt[0] && !fmt[1] && strchr("lLg", fmt[0]))
-            size = 8 * n;
-        else
-            return UINT64_MAX;
+        arrow_buffers b = {0};
+        if (part - 2 >= (idx_t)a->n_buffers || !arrow_data(s, a, &b)) return UINT64_MAX;
+        data = b.data[part - 2];
+        size = b.size[part - 2];
     }
-    if (size && !data)
-        return UINT64_MAX;
-    if (size && cap >= size)
+    if (size && cap >= size) {
+        if (!dest) return UINT64_MAX;
         memcpy(dest, data, size);
+    }
     return size;
+}
+
+// Only this synchronous helper invokes Blood, on the calling thread. DuckDB
+// never receives a callback or context. The slices expire on return.
+bool bloodduck_arrow_visit(arrow_reader *r, const idx_t *path, size_t depth,
+                           void (*visit)(const uint8_t *, size_t, const uint8_t *, size_t,
+                                         const uint8_t *, size_t, void *), void *ctx) {
+    const struct ArrowSchema *s;
+    const struct ArrowArray *a;
+    arrow_buffers b = {0};
+    if (!visit || !arrow_lookup(r, path, depth, &s, &a) || !arrow_data(s, a, &b)) return false;
+    visit(b.data[0], b.size[0], b.data[1], b.size[1], b.data[2], b.size[2], ctx);
+    return true;
 }
