@@ -7,7 +7,7 @@ on:
         description: Native target (both = macOS and Windows)
         type: choice
         default: both
-        options: [both, macos, windows, linux, all]
+        options: [both, macos, windows, linux, all, windows-engine]
 permissions:
   contents: read
 concurrency:
@@ -15,7 +15,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  windows-engine:
+    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'windows-engine'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Compile static DuckDB for Blood's Windows runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ tools required' }
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          ./scripts/build-windows-engine.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: build/duckdb-*-windows-x64-md.tar.gz
+          if-no-files-found: error
+          archive: false
+          retention-days: 14
   build:
+    if: inputs.platform != 'windows-engine'
     name: Build and test on ${{ matrix.runner }}
     strategy:
       fail-fast: false
