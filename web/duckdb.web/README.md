@@ -1,0 +1,21 @@
+# duckdb.web
+
+> [!WARNING]
+> Experimental. Built for Blood 0.0.22 and DuckDB 2.0.1. Pin the package and serve the matching runtime files together.
+
+Run SQL in a browser worker and read Arrow IPC in Blood. Install in the package that builds your Wasm application.
+
+```sh
+blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/wasm32 --path duckdb.web
+blood pkg info duckdb.web --json
+```
+
+Open the reported `cache_path`. The **browser/** folder in the distribution is a complete static site with both a working demo and a small `sales.html` example. Copy it to your static host. Serve `.wasm` as `application/wasm`, using HTTPS or localhost. The demo reads a public Parquet object only when you run **Amazon S3**. No installer, package manager for JavaScript, CDN, AWS key or database server is required.
+
+To replace the sample with your own app, copy `starter/app.blood` from the installed package into a new Blood library named `sales_web`. Replace its initial library source. Keep the dependency that `blood pkg add` wrote and include `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` in your **app** manifest for its exports. Build into the copy of the site you control.
+
+```sh
+blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm
+```
+
+Open `/sales.html`. The expected output is `Revenue: 750 cents`. Keep `engine.js`, `duckdb-base.wasm`, `duckdb-browser-base.worker.js`, `NOTICE.txt` and any requested `extensions/` beside your own app. See the [browser guide](https://github.com/crazy-treyn/duckdb-blood/tree/master/web) for the full example, asynchronous API, deployment policy, S3, tests and limitations. The source checkout has the [client code](src/) and builds these assets separately.

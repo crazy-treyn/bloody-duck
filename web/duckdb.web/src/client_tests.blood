@@ -1,0 +1,318 @@
+namespace duckdb.web
+
+priv fn take(mut c: Client, op: str) -> str fails { std.Malformed } {
+    let out: [u8; 1024] = [0; 1024]
+    let n = c.write_request(mut out).to_u64()
+    assert n >= 4 && n <= out.len()
+    let end = std.bytes.load_u32_le(out, 0).to_u64() + 4
+    assert end == n
+    let json = std.bytes.to_str(out[4..end])?
+    assert std.text.contains(json, "\"op\":\"$op\"")
+    json
+}
+
+priv fn open_test(mut c: Client) -> Connection fails { Error, std.Malformed } {
+    let req = c.connect()?
+    let _ = take(mut c, "connect")?
+    let event = c.complete(req.id(), 0, 71, [])?
+    assert event.request == req
+    let .Connected(conn) = event.outcome else { fail .InvalidResponse }
+    assert conn.id() == 71
+    conn
+}
+
+priv fn fixture(values: [Option<i64>]) -> std.bytes.Bytes fails { arrow.Error } {
+    let schema = arrow.Schema.new([arrow.Field.new("total", .Int64, true)])
+    let batch = arrow.RecordBatch.new(schema.clone(), [arrow.Array.from_i64_options(values)])?
+    arrow.write_stream(schema, [move batch])?
+}
+
+test "empty and short writes preserve the FIFO and never expose an unsent request" {
+    let c = Client.new()
+    let tiny: [u8; 4] = [0xf0; 4]
+    assert c.write_request(mut tiny) == 0
+    let first = c.connect()?
+    let second = c.connect()?
+    assert first.id() == 1 && second.id() == 2 && c.pending() == 2
+    let needed = c.write_request(mut tiny)
+    assert needed > 4 && c.write_request(mut tiny) == needed
+    assert tiny[0] == 0xf0 && tiny[3] == 0xf0
+    assert (try c.complete(1, 0, 1, [])) is .Err(.UnknownRequest)
+    let json = take(mut c, "connect")?
+    assert json == "{\"id\":1,\"op\":\"connect\",\"target\":0,\"sql\":\"\",\"params\":[],\"name\":\"\",\"create\":false}"
+    assert needed.to_u64() == json.len() + 4
+    assert std.text.contains(take(mut c, "connect")?, "\"id\":2,")
+    assert c.write_request(mut tiny) == 0 && c.pending() == 2
+    assert c.complete(2, 0, 9, [])?.request == second
+    assert c.complete(1, 0, 8, [])?.request == first
+    assert c.pending() == 0
+    assert (try c.complete(2, 0, 9, [])) is .Err(.UnknownRequest)
+}
+
+test "reject malformed responses without consuming a valid request" {
+    let c = Client.new()
+    let id = c.connect()?.id()
+    let _ = take(mut c, "connect")?
+    assert (try c.complete(id, 0, 0, [])) is .Err(.InvalidResponse)
+    assert (try c.complete(id, 0, 1, b"x")) is .Err(.InvalidResponse)
+    assert (try c.complete(id, 1, 1, b"error")) is .Err(.InvalidResponse)
+    assert (try c.complete(id, 1, 0, [])) is .Err(.InvalidResponse)
+    assert (try c.complete(id, 1, 0, b"\xff")) is .Err(.InvalidResponse)
+    assert (try c.complete(id, 2, 0, [])) is .Err(.InvalidResponse)
+    assert (try c.complete(id, 3, 0, [])) is .Err(.InvalidResponse)
+    assert (try c.complete(id, 99, 0, [])) is .Err(.InvalidResponse)
+    let message: [u8] = "échec 🦆"
+    let event = c.complete(id, 1, 0, message)?
+    assert event.outcome is .Failed(s) && s == "échec 🦆"
+    assert c.pending() == 0
+}
+
+test "query result bytes preserve the full signed integer range" {
+    let c = Client.new()
+    let conn = open_test(mut c)?
+    let id = c.query(conn, "SELECT 9223372036854775807::BIGINT")?.id()
+    let json = take(mut c, "query")?
+    assert std.text.contains(json, "\"target\":71")
+    assert (try c.complete(id, 0, 0, [])) is .Err(.InvalidResponse)
+    assert (try c.complete(id, 0, 0, b"not IPC")) is .Err(.InvalidResponse)
+    let wire = fixture([.Some(std.i64.MAX)])?
+    assert (try c.complete(id, 0, 3, wire.view_of())) is .Err(.InvalidResponse)
+    assert c.complete(id, 0, 0, wire.view_of())?.outcome is .Result
+    assert scalar_i64(wire.view_of())? == std.i64.MAX
+    let min = fixture([.Some(std.i64.MIN)])?
+    assert scalar_i64(min.view_of())? == std.i64.MIN
+}
+
+test "scalar rejects null, multiple rows, missing EOS and non-BIGINT schemas" {
+    let nulls = fixture([.None])?
+    assert (try scalar_i64(nulls.view_of())) is .Err(.InvalidScalar)
+    let two = fixture([.Some(1), .Some(2)])?
+    assert (try scalar_i64(two.view_of())) is .Err(.InvalidScalar)
+    assert (try reader(two.view_range(0, two.len() - 8))) is .Err(.InvalidArrow)
+    let schema = arrow.Schema.new([arrow.Field.new("s", .Utf8, false)])
+    let other = arrow.write_stream(schema, [])?
+    assert (try scalar_i64(other.view_of())) is .Err(.InvalidScalar)
+}
+
+test "bind finite scalar parameters, preserve JSON escapes and reject lossy input" {
+    let c = Client.new()
+    let conn = open_test(mut c)?
+    let req = c.prepare(conn, "SELECT ?::VARCHAR")?
+    let _ = take(mut c, "prepare")?
+    let event = c.complete(req.id(), 0, 91, [])?
+    let .Prepared(stmt) = event.outcome else { fail Error.InvalidResponse }
+    assert stmt.id() == 91
+    assert (try c.execute(stmt, [.Int(9_007_199_254_740_992)])) is .Err(.UnsafeInteger)
+    assert (try c.execute(stmt, [.Int(-9_007_199_254_740_992)])) is .Err(.UnsafeInteger)
+    assert (try c.execute(stmt, [.Double(-0.0)])) is .Err(.InvalidDouble)
+    assert (try c.execute(stmt, [.Double(9007199254740992.0)])) is .Err(.UnsafeInteger)
+    assert (try c.execute(stmt, [.Double(std.f64.from_bits(0x7ff0000000000000))])) is .Err(.InvalidDouble)
+    assert (try c.execute(stmt, [.Double(std.f64.from_bits(0x7ff8000000000000))])) is .Err(.InvalidDouble)
+    assert (try c.execute(stmt, [.Text("bad\x00bind")])) is .Err(.InvalidText)
+    assert (try c.query(conn, "bad\x00sql")) is .Err(.InvalidText)
+    assert c.pending() == 0
+    let exec = c.execute(stmt, [.Null, .Bool(true), .Int(-9_007_199_254_740_991), .Double(0.25), .Text("é\"\n\\")])?
+    assert exec.id() == req.id() + 1
+    let json = take(mut c, "execute")?
+    assert std.text.contains(json, "\"target\":91")
+    assert std.text.contains(json, "[null,true,-9007199254740991,0.25,\"é\\\"\\n\\\\\"]")
+    let wire = fixture([.Some(700)])?
+    assert c.complete(exec.id(), 0, 0, wire.view_of())?.outcome is .Result
+    let stream = c.stream_prepared(stmt, [])?
+    let _ = take(mut c, "stream_prepared")?
+    assert c.complete(stream.id(), 0, 45, wire.view_of())?.outcome is .Opened(_)
+    let close = c.close_statement(stmt)?
+    let _ = take(mut c, "close_statement")?
+    assert c.complete(close.id(), 0, 0, [])?.outcome is .Done
+}
+
+test "open, pull, cancel and close use explicit stream and connection targets" {
+    let c = Client.new()
+    let conn = open_test(mut c)?
+    let req = c.stream(conn, "SELECT 125::BIGINT AS total")?
+    let _ = take(mut c, "stream")?
+    let header = arrow.write_stream(arrow.Schema.new([arrow.Field.new("total", .Int64, true)]), [])?
+    assert (try c.complete(req.id(), 0, 0, header.view_of())) is .Err(.InvalidResponse)
+    assert (try c.complete(req.id(), 0, 42, [])) is .Err(.InvalidResponse)
+    let opened = c.complete(req.id(), 0, 42, header.view_of())?
+    let .Opened(stream) = opened.outcome else { fail Error.InvalidResponse }
+    assert stream.id() == 42
+    let schema = reader(header.view_of())?
+    assert schema.schema().fields[0].name == "total"
+    assert schema.next_layout(header.view_of())? is .None
+
+    let next = c.next(stream)?
+    assert std.text.contains(take(mut c, "next")?, "\"target\":42")
+    let bytes = fixture([.Some(125)])?
+    assert c.complete(next.id(), 0, 0, bytes.view_of())?.outcome is .Batch
+    assert scalar_i64(bytes.view_of())? == 125
+    let end = c.next(stream)?
+    let _ = take(mut c, "next")?
+    let cancel = c.cancel(conn)?
+    assert std.text.contains(take(mut c, "cancel")?, "\"target\":71")
+    assert (try c.complete(cancel.id(), 3, 42, [])) is .Err(.InvalidResponse)
+    assert c.complete(cancel.id(), 3, 0, [])?.outcome is .CancelRefused
+    assert (try c.complete(end.id(), 2, 0, b"x")) is .Err(.InvalidResponse)
+    assert c.complete(end.id(), 2, 0, [])?.outcome is .End
+    let another = c.cancel(conn)?
+    let _ = take(mut c, "cancel")?
+    assert c.complete(another.id(), 0, 0, [])?.outcome is .Cancelled
+    let reopen = c.stream(conn, "SELECT 1")?
+    let _ = take(mut c, "stream")?
+    let reopened = c.complete(reopen.id(), 0, 43, header.view_of())?
+    let .Opened(early) = reopened.outcome else { fail Error.InvalidResponse }
+    let close = c.close_stream(early)?
+    assert std.text.contains(take(mut c, "close_stream")?, "\"target\":43")
+    assert c.complete(close.id(), 0, 0, [])?.outcome is .Done
+    assert c.pending() == 0
+}
+
+test "transaction and lifecycle commands accept only empty success replies" {
+    let c = Client.new()
+    let conn = open_test(mut c)?
+    let begin = c.begin(conn)?
+    let exec = c.exec(conn, "UPDATE tbl SET name = '🦆'")?
+    let commit = c.commit(conn)?
+    let rollback = c.rollback(conn)?
+    let close = c.close_connection(conn)?
+    let _ = take(mut c, "begin")?
+    assert std.text.contains(take(mut c, "exec")?, "UPDATE tbl SET name")
+    let _ = take(mut c, "commit")?
+    let _ = take(mut c, "rollback")?
+    let _ = take(mut c, "close_connection")?
+    let requests: [Request; 5] = [begin, exec, commit, rollback, close]
+    for req in requests {
+        assert (try c.complete(req.id(), 0, 1, [])) is .Err(.InvalidResponse)
+        assert (try c.complete(req.id(), 0, 0, b"bad")) is .Err(.InvalidResponse)
+        assert c.complete(req.id(), 0, 0, [])?.outcome is .Done
+    }
+    assert c.pending() == 0
+}
+
+test "local files and Arrow insertion preserve trailing binary bytes independently of JSON" {
+    let c = Client.new()
+    let conn = open_test(mut c)?
+    let out: [u8; 2048] = [0xaa; 2048]
+    let data: [u8; 5] = [0xff, 0, 42, 0, 0x80]
+    assert (try c.drop_file("")) is .Err(.InvalidFileName)
+    assert (try c.read_file("broken\x00file")) is .Err(.InvalidFileName)
+    assert (try c.insert_arrow(conn, "tbl", b"bad", true)) is .Err(.InvalidArrow)
+    assert (try c.register_file("../escape", data)) is .Err(.InvalidFileName)
+    assert (try c.read_file("https://example.org/data.csv")) is .Err(.InvalidFileName)
+    assert (try c.drop_file("🦆.csv")) is .Err(.InvalidFileName)
+    assert (try c.read_file(std.text.repeat("a", 256))) is .Err(.InvalidFileName)
+    let put = c.register_file("in_2-test.bin", data)?
+    data[0] = 4
+    let n = c.write_request(mut out).to_u64()
+    let e = 4 + std.bytes.load_u32_le(out, 0).to_u64()
+    let json = std.bytes.to_str(out[4..e])?
+    assert std.text.contains(json, "\"op\":\"register_file\"")
+    assert std.text.contains(json, "\"name\":\"in_2-test.bin\"")
+    assert out[e..n].eq([0xff, 0, 42, 0, 0x80])
+    assert out[n] == 0xaa
+    assert c.complete(put.id(), 0, 0, [])?.outcome is .Done
+    let get = c.read_file("in_2-test.bin")?
+    let _ = take(mut c, "read_file")?
+    assert c.complete(get.id(), 0, 0, data)?.outcome is .File
+    let empty = c.read_file("empty")?
+    let _ = take(mut c, "read_file")?
+    assert c.complete(empty.id(), 0, 0, [])?.outcome is .File
+    let drop = c.drop_file("in_2-test.bin")?
+    let _ = take(mut c, "drop_file")?
+    assert c.complete(drop.id(), 0, 0, [])?.outcome is .Done
+    let wire = fixture([.Some(250)])?
+    let insert = c.insert_arrow(conn, "tbl", wire.view_of(), true)?
+    let size = c.write_request(mut out).to_u64()
+    let end = 4 + std.bytes.load_u32_le(out, 0).to_u64()
+    let header = std.bytes.to_str(out[4..end])?
+    assert std.text.contains(header, "\"op\":\"insert_arrow\"")
+    assert std.text.contains(header, "\"create\":true")
+    assert out[end..size].eq(wire.view_of())
+    assert c.complete(insert.id(), 0, 0, [])?.outcome is .Done
+}
+
+test "queue limit includes dispatched work and reset rejects old request IDs" {
+    let c = Client.new()
+    for i in 0..MAX_PENDING {
+        assert c.connect()?.id().to_u64() == i + 1
+    }
+    assert (try c.connect()) is .Err(.QueueFull)
+    for i in 0..MAX_PENDING {
+        let json = take(mut c, "connect")?
+        assert std.text.contains(json, "\"id\":${i + 1},")
+    }
+    assert (try c.connect()) is .Err(.QueueFull)
+    assert c.complete(2, 0, 21, [])?.request.id() == 2
+    let later = c.connect()?
+    c.reset()
+    assert c.pending() == 0
+    assert (try c.complete(1, 0, 22, [])) is .Err(.UnknownRequest)
+    assert c.connect()?.id() == later.id() + 1
+}
+
+test "limits reject oversized commands, responses and escaped headers before dispatch" {
+    let c = Client.new()
+    let conn = open_test(mut c)?
+    let long = std.text.repeat("x", MAX_HEADER_BYTES + 1)
+    assert (try c.query(conn, long)) is .Err(.HeaderTooLarge)
+    let escaped = std.text.repeat("\n", MAX_HEADER_BYTES / 2)
+    assert (try c.query(conn, escaped)) is .Err(.HeaderTooLarge)
+    let large = std.bytes.Bytes.new()
+    large.resize(MAX_DATA_BYTES + 1, 0)
+    assert (try c.register_file("big", large.view_of())) is .Err(.DataTooLarge)
+    assert (try reader(large.view_of())) is .Err(.DataTooLarge)
+    let file = c.read_file("big")?
+    let _ = take(mut c, "read_file")?
+    assert (try c.complete(file.id(), 0, 0, large.view_of())) is .Err(.DataTooLarge)
+    assert c.complete(file.id(), 1, 0, b"large")?.outcome is .Failed(_)
+    large.truncate(MAX_DATA_BYTES)
+    let _ = c.register_file("left", large.view_of())?
+    assert (try c.register_file("right", large.view_of())) is .Err(.QueueFull)
+    c.reset()
+    assert c.register_file("right", large.view_of())?.id() == file.id() + 2
+}
+
+test "request IDs stop at u32 maximum instead of aliasing an earlier request" {
+    let c = Client.new()
+    c.last_id = std.u32.MAX - 1
+    assert c.connect()?.id() == std.u32.MAX
+    assert std.text.contains(take(mut c, "connect")?, "\"id\":4294967295")
+    assert c.complete(std.u32.MAX, 0, std.u32.MAX, [])?.outcome is .Connected(_)
+    assert (try c.connect()) is .Err(.IdExhausted)
+}
+
+test "an exact 1 MiB header survives sizing and a full little-endian write" {
+    let c = Client.new()
+    let conn = open_test(mut c)?
+    let probe = c.query(conn, "")?
+    let overhead = take(mut c, "query")?.len()
+    let _ = c.complete(probe.id(), 1, 0, b"empty")?
+    let sql = std.text.repeat("x", MAX_HEADER_BYTES - overhead)
+    let _ = c.query(conn, sql)?
+    let size = MAX_HEADER_BYTES + 4
+    let out: Vec<u8> = []
+    out.resize_u8(size, 0)
+    assert c.write_request(mut out.slice_mut(0, size - 1)).to_u64() == size
+    assert c.write_request(mut out.slice_mut(0, size)).to_u64() == size
+    assert std.bytes.load_u32_le(out.view_of(), 0).to_u64() == MAX_HEADER_BYTES
+    assert out[size - 1] == '}'
+    let too_long = std.text.repeat("x", MAX_HEADER_BYTES - overhead + 1)
+    assert (try c.query(conn, too_long)) is .Err(.HeaderTooLarge)
+}
+
+test "reject impossible Arrow metadata lengths even with a valid EOS marker" {
+    let c = Client.new()
+    let conn = open_test(mut c)?
+    let id = c.query(conn, "SELECT 1")?.id()
+    let _ = take(mut c, "query")?
+    let bad = std.bytes.Bytes.new()
+    bad.push_u32_le(std.u32.MAX)
+    bad.push_u32_le(65536)
+    bad.push_u64_le(0)
+    bad.push_u32_le(std.u32.MAX)
+    bad.push_u32_le(0)
+    assert (try c.complete(id, 0, 0, bad.view_of())) is .Err(.InvalidResponse)
+    assert (try c.insert_arrow(conn, "example", bad.view_of(), true)) is .Err(.InvalidArrow)
+    assert (try reader(bad.view_of())) is .Err(.InvalidArrow)
+    assert c.pending() == 1
+}

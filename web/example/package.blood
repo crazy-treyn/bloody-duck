@@ -1,0 +1,6 @@
+Package {
+    name: "sales_web"
+    src: "."
+    deps: [Dep { name: "duckdb.web" }]
+    ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }
+}

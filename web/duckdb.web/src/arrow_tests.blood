@@ -1,0 +1,123 @@
+namespace duckdb.web
+
+priv fn single_column(move field: arrow.Field, move column: arrow.Array) -> std.bytes.Bytes fails { arrow.Error } {
+    let schema = arrow.Schema.new([move field])
+    let batch = arrow.RecordBatch.new(schema.clone(), [move column])?
+    arrow.write_stream(schema, [move batch])?
+}
+
+priv fn primitive_wire(move kind: arrow.DataType) -> std.bytes.Bytes fails { arrow.Error } {
+    let field = arrow.Field.new("x", kind.clone(), false)
+    let bytes: [u8; 16] = [0xff; 16]
+    let column = arrow.PrimitiveArray.from_parts(move kind, arrow.Buffer.from_slice(bytes), arrow.NullBuffer.none(1), 0, 1)?
+    single_column(move field, arrow.Array.Primitive(move column))?
+}
+
+priv fn opaque_metadata(name: str, json: str) -> Vec<arrow.MetadataEntry> {
+    [
+        arrow.MetadataEntry { key: "ARROW:extension:metadata", value: json.clone() },
+        arrow.MetadataEntry { key: "ARROW:extension:name", value: name.clone() },
+    ]
+}
+
+priv fn fixed_wire(move metadata: Vec<arrow.MetadataEntry>, low: u64, high: u64, width: i32 = 16)
+    -> std.bytes.Bytes fails { arrow.Error } {
+    let field = arrow.Field {
+        name: "x",
+        data_type: .FixedSizeBinary { byte_width: width },
+        metadata: move metadata,
+    }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(low)
+    bytes.push_u64_le(high)
+    let column = arrow.FixedSizeBinaryArray.from_parts(width, arrow.Buffer.from_bytes(move bytes), arrow.NullBuffer.none(1), 0, 1)?
+    single_column(move field, arrow.Array.FixedSizeBinary(move column))?
+}
+
+test "integer scalars preserve signed minima, unsigned maxima and the high limb of SUM(BIGINT)" {
+    let signed = opaque_metadata("arrow.opaque", r#"{"type_name":"hugeint","vendor_name":"DuckDB"}"#)
+    let unsigned = opaque_metadata("arrow.opaque", r#"{"vendor_name":"DuckDB", "type_name":"uhugeint"}"#)
+    let min = fixed_wire(signed.clone(), 0, 0x8000000000000000)?
+    let max = fixed_wire(unsigned.clone(), std.u64.MAX, std.u64.MAX)?
+    let beyond = fixed_wire(signed.clone(), 1, 1)?
+    let negative = fixed_wire(signed.clone(), std.u64.MAX, std.u64.MAX)?
+    assert scalar_bigint(min.view_of())?.to_str() == "-170141183460469231731687303715884105728"
+    assert scalar_bigint(max.view_of())?.to_str() == "340282366920938463463374607431768211455"
+    assert scalar_bigint(beyond.view_of())?.to_str() == "18446744073709551617"
+    assert scalar_bigint(negative.view_of())?.to_str() == "-1"
+    assert (try scalar_i64(min.view_of())) is .Err(.InvalidScalar)
+    assert (try scalar_i64(max.view_of())) is .Err(.InvalidScalar)
+}
+
+test "bigint rejects binary, UUID, decimal and ambiguous extension metadata" {
+    let valid = r#"{"type_name":"hugeint","vendor_name":"DuckDB"}"#
+    let annotations: Vec<Vec<arrow.MetadataEntry>> = [
+        [],
+        opaque_metadata("arrow.uuid", ""),
+        opaque_metadata("arrow.uuid", valid),
+        opaque_metadata("arrow.opaque", r#"{"type_name":"hugeint","vendor_name":"other"}"#),
+        opaque_metadata("arrow.opaque", r#"{"type_name":"uuid","vendor_name":"DuckDB"}"#),
+        opaque_metadata("arrow.opaque", r#"{"type_name":"uhugeint","type_name":"hugeint","vendor_name":"DuckDB"}"#),
+        opaque_metadata("arrow.opaque", "broken"),
+        [arrow.MetadataEntry { key: "ARROW:extension:metadata", value: valid.clone() }],
+        [arrow.MetadataEntry { key: "ARROW:extension:name", value: "arrow.opaque" }],
+    ]
+    for entries in annotations {
+        let wire = fixed_wire(entries.clone(), 123, 0)?
+        assert (try scalar_bigint(wire.view_of())) is .Err(.InvalidScalar)
+    }
+    let short = fixed_wire(opaque_metadata("arrow.opaque", valid), 123, 0, 8)?
+    assert (try scalar_bigint(short.view_of())) is .Err(.InvalidScalar)
+    let decimal = primitive_wire(.Decimal128 { precision: 38, scale: 9 })?
+    assert (try scalar_bigint(decimal.view_of())) is .Err(.InvalidScalar)
+    let r = reader(decimal.view_of())?
+    let .Some(batch) = r.next_batch(decimal.view_of())? else { fail Error.InvalidArrow }
+    let .Primitive(column) = batch.column(0) else { fail Error.InvalidScalar }
+    let (low, high) = column.decimal128_at(0)
+    assert low == std.u64.MAX && high == -1
+}
+
+test "bigint supports all plain Arrow integer widths with exact signedness" {
+    let kinds: Vec<arrow.DataType> = [.Int8, .Int16, .Int32, .Int64, .UInt8, .UInt16, .UInt32, .UInt64]
+    let want: [str; 8] = ["-1", "-1", "-1", "-1", "255", "65535", "4294967295", "18446744073709551615"]
+    for i in 0..kinds.len() {
+        let wire = primitive_wire(kinds[i].clone())?
+        assert scalar_bigint(wire.view_of())?.to_str() == want[i]
+        if i != 3 { assert (try scalar_i64(wire.view_of())) is .Err(.InvalidScalar) }
+    }
+    let nulls = fixture([.None])?
+    assert (try scalar_bigint(nulls.view_of())) is .Err(.InvalidScalar)
+}
+
+test "integer storage used by an extension is not an integer result" {
+    let kinds: Vec<arrow.DataType> = [.Int8, .Int64]
+    for kind in kinds {
+        let field = arrow.Field {
+            name: "value",
+            data_type: kind.clone(),
+            metadata: opaque_metadata("arrow.bool8", ""),
+        }
+        let bytes: [u8; 8] = [1; 8]
+        let data = arrow.PrimitiveArray.from_parts(kind.clone(), arrow.Buffer.from_slice(bytes), arrow.NullBuffer.none(1), 0, 1)?
+        let wire = single_column(move field, .Primitive(move data))?
+        assert (try scalar_bigint(wire.view_of())) is .Err(.InvalidScalar)
+        assert (try scalar_i64(wire.view_of())) is .Err(.InvalidScalar)
+    }
+}
+
+test "an early EOS or a body overlapping the EOS cannot silently change a scalar" {
+    let wire = fixture([.Some(200)])?
+    let n = wire.len()
+    let truncated = std.bytes.Bytes.new()
+    truncated.push_bytes(wire.view_range(0, n - 16))
+    truncated.push_bytes(wire.view_of()[n - 8..n])
+    assert (try scalar_i64(truncated.view_of())) is .Err(.InvalidArrow)
+    let two = std.bytes.Bytes.new()
+    two.push_bytes(wire.view_of())
+    two.push_bytes(wire.view_of())
+    assert (try scalar_i64(two.view_of())) is .Err(.InvalidArrow)
+    let c = Client.new()
+    let conn = open_test(mut c)?
+    assert (try c.insert_arrow(conn, "values", two.view_of(), true)) is .Err(.InvalidArrow)
+    assert c.pending() == 0
+}

@@ -42,6 +42,37 @@ The [builder](scripts/build-native.py) compiles the application, inspects the ex
 
 For a downloaded artifact, compare its SHA-256 to the hash printed by the build job before unpacking. In the extracted directory run `./sales` on Unix or `.\sales.exe` in PowerShell. Expect `Revenue: 750 cents` and exit status zero. A Windows Server runner exercises the native Windows ABI. Check on a Windows 10 or 11 desktop before making desktop compatibility claims.
 
+## Browser package and static site
+
+The [browser workflow](.github/workflows/browser.yml) checks the separate [web workspace](web/README.md). It builds the site, checks the generated Git package, installs into a new application and restores it offline. The tests run the installed application in Chromium, Firefox and WebKit in a network-disabled container. The demo and packaged site must have identical bytes. Push and manual builds keep the ZIP for 14 days. Pull request checks skip artifact upload and live public data.
+
+For a local release build, use Linux, the official Blood 0.0.22 compiler with its notices, Node.js 22.16+ and Info-ZIP. Start in a clean checkout. These are maintainer commands.
+
+```sh
+cd web
+npm ci --ignore-scripts --no-fund --no-audit
+blood pkg fetch
+BLOOD_NO_VERDICT_CACHE=1 blood test --release
+blood check
+blood lint
+npm run package -- "$(git rev-parse HEAD)"
+npm run test:install
+```
+
+`npm run build` by itself builds the static demo and test fixtures under `build/web/`. `npm run package` rebuilds and stages only the reviewed files, with checksums and [third-party notices](web/notices/README.md). Supply the full Git revision to enforce clean source and pin the package guide. Omit it only for local experiments or an unpacked source archive. The ZIP is `build/duckdb-blood-0.1.0-browser.zip` with a separate SHA-256 file. Check the hash and the extracted `SHA256SUMS` before distribution.
+
+Use the workflow's pinned Playwright container, or install matching browser dependencies locally. These commands run from `web/` after the installation check.
+
+```sh
+npx --no-install playwright install --with-deps chromium firefox webkit
+DUCKDB_WEB_SITE=../build/web/installed npm test
+npm run bench
+```
+
+Run `npm run test:remote` or dispatch the browser workflow with `live` enabled to [test real S3 reads](web/README.md#query-a-public-s3-object). This sends requests to two public object URLs. Record HTTP ranges, byte totals and query results. If an object changes, verify the new data independently before updating assertions. Use `node checks/server.mjs --remote` for local interactive testing, or omit `--remote` for a policy that only allows requests to the static origin.
+
+Publish the prepared `build/web/package/` tree on `pkg/wasm32`, preserving the previous package commit and binary attributes. Use the same source, generated tree and `npm run test:install -- <full-package-commit>` for a clean GitHub installation. Rerun the installed browser tests. Keep development on the source branch.
+
 ## Linux source release
 
 Use the toolchain listed in the [README](README.md), including Git, binutils and Python 3.9+. The local Linux repacker also uses llvm-readelf, llvm-objcopy, llvm-ar and llvm-nm. The full verification also needs Clang's address, undefined behavior and thread sanitizer runtimes, an executable temporary filesystem and enough space for several builds. Install Bubblewrap and enable unprivileged user namespaces to run the empty-filesystem check.
@@ -92,6 +123,6 @@ To include that check in the release gate, set `DUCKDB_TSAN_LIBRARY` to the abso
 
 ## Maintain the source package
 
-The [packager](scripts/package-release.py) enumerates release files explicitly, including the wrapper, test programs, native headers and both licenses. Update its list when adding a source file. It rejects unexpected sources and symlinks, normalizes modes and timestamps, and excludes build products and compiler state. New releases need matching versions in all three package manifests, matching library and header pins, updated documentation and a successful run from the candidate archive.
+The [packager](scripts/package-release.py) enumerates release files explicitly, including the web workspace, wrapper, test programs, native headers and licenses. Update its list when adding a source file. It rejects unexpected sources and symlinks, normalizes modes and timestamps, and excludes build products and compiler state. New releases need matching versions in all four package manifests, matching library and header pins, updated documentation and a successful run from the candidate archive.
 
 The [client license](LICENSE) and [DuckDB notice](pkg/duckdb/src/duckdb/LICENSE) travel with the source. Applications distributing linked binaries should review notices for the engine, extensions, runtime and toolchain. Static glibc account lookup warnings and LLD warnings about conservative identical code folding in the supplied archives can appear during builds. An upstream Arrow lint advisory about copying `SchemaBudget` can also appear.

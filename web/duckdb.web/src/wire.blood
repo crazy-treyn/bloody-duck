@@ -1,0 +1,147 @@
+namespace duckdb.web
+
+@derive(Copy, Eq)
+priv enum Reply {
+    Connected
+    Prepared
+    Opened
+    Result
+    Batch
+    File
+    Done
+    Cancelled
+}
+
+priv struct Frame {
+    id: u32
+    reply: Reply
+    header: std.bytes.Bytes
+    payload: std.bytes.Bytes
+}
+
+priv fn validate_text(text: str) fails { Error } {
+    if text.len() > MAX_HEADER_BYTES { fail .HeaderTooLarge }
+    let bytes: [u8] = text
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 0) != bytes.len() || !std.bytes.is_valid_utf8(bytes) {
+        fail .InvalidText
+    }
+}
+
+priv fn write_param(mut w: std.json.Writer, p: Param) fails { Error } {
+    match p {
+        .Null => w.null()
+        .Bool(value) => w.bool(value)
+        .Text(value) => {
+            validate_text(value)?
+            w.str(value)
+        }
+        .Int(value) => {
+            if value < -9_007_199_254_740_991 || value > 9_007_199_254_740_991 { fail .UnsafeInteger }
+            w.i64(value)
+        }
+        .Double(value) => {
+            // JSON.stringify turns negative zero into positive zero. Every
+            // binary64 value outside the safe integer range is integral.
+            if !std.f64.is_finite(value) || value.to_bits() == std.f64.SIGN { fail .InvalidDouble }
+            if value < -9007199254740991.0 || value > 9007199254740991.0 { fail .UnsafeInteger }
+            w.f64(value)
+        }
+    }
+}
+
+priv fn submit(mut c: Client, op: str, target: u32, reply: Reply, sql: str, params: [Param],
+               name: str, create: bool, data: [u8]) -> Request fails { Error } {
+    if c.pending() >= MAX_PENDING { fail .QueueFull }
+    if c.last_id == std.u32.MAX { fail .IdExhausted }
+    if data.len() > MAX_DATA_BYTES { fail .DataTooLarge }
+    validate_text(sql)?
+    validate_text(name)?
+    let id = c.last_id + 1
+    let w = std.json.Writer.with_capacity(128 + sql.len() + name.len())
+    w.begin_object()
+    w.field_u64("id", id.to_u64())
+    w.field_str("op", op)
+    w.field_u64("target", target.to_u64())
+    w.field_str("sql", sql)
+    w.key("params")
+    w.begin_array()
+    for i in 0..params.len() {
+        if w.len() >= MAX_HEADER_BYTES { fail .HeaderTooLarge }
+        write_param(mut w, params[i])?
+    }
+    w.end_array()
+    w.field_str("name", name)
+    w.field_bool("create", create)
+    w.end_object()
+    if w.len() > MAX_HEADER_BYTES { fail .HeaderTooLarge }
+    let len = 4 + w.len() + data.len()
+    if len > MAX_QUEUE_BYTES - c.queued_bytes { fail .QueueFull }
+
+    let payload = std.bytes.Bytes.with_capacity(data.len())
+    payload.push_bytes(data)
+    c.queue.push_back(Frame { id, reply, header: w.finish_bytes(), payload: move payload })
+    c.queued_bytes += len
+    c.last_id = id
+    Request { raw: id }
+}
+
+/// Return zero for an empty queue. A short output slice is untouched and the
+/// returned size can be used to retry. One complete frame is consumed on success.
+pub fn Client.write_request(mut c: Client, mut out: [u8]) -> u32 {
+    let .Some(front) = c.queue.front() else { return 0 }
+    let len = 4 + front.header.len() + front.payload.len()
+    if out.len() < len { return len.to_u32() }
+    let .Some(frame) = c.queue.pop_front() else { return 0 }
+    let n = frame.header.len()
+    out[0] = (n & 255).to_u8()
+    out[1] = ((n >> 8) & 255).to_u8()
+    out[2] = ((n >> 16) & 255).to_u8()
+    out[3] = (n >> 24).to_u8()
+    let _ = std.slice.copy_bytes(mut out[4..4 + n], frame.header.view_of())
+    let _ = std.slice.copy_bytes(mut out[4 + n..len], frame.payload.view_of())
+    c.queued_bytes -= len
+    c.sent.insert(frame.id, frame.reply)
+    len.to_u32()
+}
+
+/// Validate the reply shape before forgetting its request. The host may repair
+/// a malformed reply and retry. Duplicate, stale or unsent IDs are rejected.
+pub fn Client.complete(mut c: Client, id: u32, status: u32, resource: u32, data: [u8])
+    -> Event fails { Error } {
+    let .Some(reply) = c.sent.get_cloned(id) else { fail .UnknownRequest }
+    if data.len() > MAX_DATA_BYTES { fail .DataTooLarge }
+    let outcome = decode(reply, status, resource, data)?
+    let _ = c.sent.remove(id)
+    Event { request: Request { raw: id }, outcome: move outcome }
+}
+
+priv fn decode(reply: Reply, status: u32, resource: u32, data: [u8]) -> Outcome fails { Error } {
+    if status != 0 {
+        if resource != 0 { fail .InvalidResponse }
+        if status == 1 && data.len() > 0 {
+            let message = std.bytes.to_str(data) ?? fail .InvalidResponse
+            return .Failed(move message)
+        }
+        if data.len() != 0 { fail .InvalidResponse }
+        if status == 2 && reply is .Batch { return .End }
+        if status == 3 && reply is .Cancelled { return .CancelRefused }
+        fail .InvalidResponse
+    }
+    let has_handle = reply is .Connected || reply is .Prepared || reply is .Opened
+    if has_handle != (resource != 0) { fail .InvalidResponse }
+    if reply is .Result || reply is .Batch || reply is .Opened {
+        if !framed(data) { fail .InvalidResponse }
+    } else if !(reply is .File) && data.len() != 0 {
+        fail .InvalidResponse
+    }
+    match reply {
+        .Connected => .Connected(Connection { raw: resource })
+        .Prepared => .Prepared(Statement { raw: resource })
+        .Opened => .Opened(Stream { raw: resource })
+        .Result => .Result
+        .Batch => .Batch
+        .File => .File
+        .Done => .Done
+        .Cancelled => .Cancelled
+    }
+}

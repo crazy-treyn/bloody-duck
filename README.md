@@ -3,21 +3,22 @@
 # duckdb-blood
 
 > [!WARNING]
-> **duckdb-blood is experimental.** [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. This client targets DuckDB’s [v2 C API](pkg/duckdb/src/duckdb/duckdb_v2.h) and opts into its unstable functions with `DUCKDB_V2_API_ALLOW_UNSTABLE`. Both interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
+> **duckdb-blood is experimental.** [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. The native client targets DuckDB’s [v2 C API](pkg/duckdb/src/duckdb/duckdb_v2.h) and opts into its unstable functions with `DUCKDB_V2_API_ALLOW_UNSTABLE`. The browser client uses a pinned DuckDB-Wasm development build. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
 
-Embed DuckDB in a Blood application and ship one executable. Pick the native client alone or add SQL and Apache Arrow independently.
+Embed DuckDB in a Blood application. Ship a single native executable or [run SQL in the browser](#browser-wasm) with Blood, DuckDB-Wasm and Arrow.
 
-**0.1.0 experimental** · Blood 0.0.22 · DuckDB 2.0.1 · Linux x86-64 · Apple Silicon macOS · Windows x64 · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/duckdb-blood/SKILL.md)
+**0.1.0 experimental** · Blood 0.0.22 · DuckDB 2.0.1 · Linux x86-64 · Apple Silicon macOS · Windows x64 · Browser Wasm · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/duckdb-blood/SKILL.md)
 
 | Package | Use it for |
 | --- | --- |
 | [duckdb](research/developer-experience.md) | Prepared statements, transactions, exact values, native chunk scans, columnar writes and cancellation |
 | [duckdb.sql](pkg/sql-duckdb/README.md) | Blood SQL literals, derived rows and transaction scopes |
 | [duckdb.arrow](pkg/arrow/README.md) | Borrowing Arrow buffers, reading owned batches and appending nested data |
+| [duckdb.web](web/README.md) | Browser workers, Arrow IPC streams, local files and remote Parquet on S3 |
 
 ## Install in your application
 
-Start in a [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) project with Git access to this repository and the usual native compiler for your platform. For a new project, run `blood new my_app` and `cd my_app`. **Run one command for your target.** The package includes the compiled DuckDB engine. No installer, Python, environment setup or separate DuckDB download is needed.
+For [browser applications](#browser-wasm), use `duckdb.web`. For native applications, start in a [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) project with Git access to this repository and the usual native compiler for your platform. For a new project, run `blood new my_app` and `cd my_app`. **Run one command for your target.** The package includes the compiled DuckDB engine. No installer, Python, environment setup or separate DuckDB download is needed.
 
 **Linux x86-64** with AVX2, glibc, Clang and the libstdc++ development files
 
@@ -87,6 +88,16 @@ Each branch packages one architecture so a Linux build only fetches Linux librar
 
 To migrate from the old launcher, change each DuckDB dependency's Git `rev` to `branch: "pkg/linux-x64"` (or your platform branch) and its `path` to the package name, such as `"duckdb.arrow"`. Preserve the FFI and Clock grants, run `blood pkg lock` and `blood test`, then remove the old launcher from your application.
 
+## Browser Wasm
+
+```sh
+blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/wasm32 --path duckdb.web
+```
+
+The package includes the prebuilt worker, DuckDB 2.0.1, a small JavaScript host, signed JSON and Parquet extensions, and a working Blood demo. Run `blood pkg info duckdb.web --json` and serve the `browser/` folder under `cache_path` from a static web host. Try **Local sales**, **Stream 1M rows** or **Amazon S3**. Only the S3 query contacts an external data source.
+
+Blood sends SQL and consumes Arrow batches. The worker runs DuckDB locally, with no database server, AWS key or CDN. To read public Parquet, the application grants access to specific HTTPS objects. The server needs browser CORS and byte-range support. See the [browser guide](web/README.md) for a [minimal app](web/example/app.blood), [S3 example](web/README.md#query-a-public-s3-object), deployment and benchmarks.
+
 ## AI agents
 
 Point an agent at the [DuckDB for Blood skill](pkg/duckdb/skills/duckdb-blood/SKILL.md) or install the containing `duckdb-blood` directory in a skill manager. In Codex, invoke it with `$duckdb-blood`. For the exact version in your app, run `blood pkg info duckdb --json` and open `skills/duckdb-blood/SKILL.md` under the reported `cache_path`. The package leaves your agent configuration untouched.
@@ -133,7 +144,7 @@ The wrappers download the [official DuckDB archives](https://github.com/duckdb/d
 
 ## Deployment and iteration
 
-**The package embeds DuckDB in the executable.** Ship your app without a DuckDB DLL, shared library, server or package cache. Ordinary Blood builds still use the platform's system runtimes, including libstdc++ on Linux and the Microsoft Visual C++ runtime on Windows. The [source checkout](#build-from-source) also supports a fully static glibc build on Linux and a static Microsoft runtime build on Windows. Include the [client license](LICENSE), [DuckDB license](pkg/duckdb/src/duckdb/LICENSE) and [third-party notices](pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt) when distributing your application.
+**The native package embeds DuckDB in the executable.** Ship your app without a DuckDB DLL, shared library, server or package cache. Ordinary Blood builds still use the platform's system runtimes, including libstdc++ on Linux and the Microsoft Visual C++ runtime on Windows. The [source checkout](#build-from-source) also supports a fully static glibc build on Linux and a static Microsoft runtime build on Windows. Include the [client license](LICENSE), [DuckDB license](pkg/duckdb/src/duckdb/LICENSE) and [third-party notices](pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt) when distributing your application.
 
 Call `duckdb.enable_json()?` or `duckdb.enable_parquet()?` before opening the first database to use those extensions. Core functions, including `sum`, are always registered. By default the client disables automatic extension installation. DuckDB can still access files, even for an in-memory database. Keep SQL trusted, use bound parameters and consider `external_access: false`.
 

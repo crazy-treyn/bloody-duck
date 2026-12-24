@@ -1,0 +1,30 @@
+# Browser component notices
+
+Keep [JavaScript.txt](JavaScript.txt) and [WebAssembly.txt](WebAssembly.txt) with
+the browser assets and the separate client, Blood and DuckDB notices. The two
+files collect upstream texts with section headings and normalized line endings
+and trailing whitespace.
+
+## JavaScript
+
+The host bundles the browser API from
+[@duckdb/duckdb-wasm 1.33.1-dev136.0](https://registry.npmjs.org/@duckdb/duckdb-wasm/1.33.1-dev136.0),
+Apache Arrow JS 17.0.0, FlatBuffers 24.12.23 and tslib 2.9.1.
+The browser API includes the `web-worker` browser shim.
+
+The prebuilt worker comes from the same DuckDB-Wasm package. Its
+[upstream build](https://github.com/duckdb/duckdb-wasm/blob/d30fb3ae0e99ccbb86d4da22876110580a44d10d/packages/duckdb-wasm/bundle.mjs)
+bundles Arrow JS. The [upstream lockfile](https://github.com/duckdb/duckdb-wasm/blob/d30fb3ae0e99ccbb86d4da22876110580a44d10d/yarn.lock)
+pins Arrow JS 17.0.0, FlatBuffers 24.3.25, tslib 2.6.2, js-sha256 0.11.1 and
+web-worker 1.2.0. The worker also contains the `ws` browser shim. The
+FlatBuffers and tslib license texts match across the host and worker versions.
+
+## WebAssembly
+
+The engine embeds [DuckDB 2.0.1](https://github.com/duckdb/duckdb/tree/8d78114e90a53823803660bf821f6073ac87da8c).
+The [DuckDB-Wasm build](https://github.com/duckdb/duckdb-wasm/blob/d30fb3ae0e99ccbb86d4da22876110580a44d10d/lib/CMakeLists.txt)
+links [duckdb-nanoarrow](https://github.com/duckdb/duckdb-nanoarrow/tree/8f9b4434ef037c421a95e07d1b955fa41d832daf)
+and [RapidJSON](https://github.com/Tencent/rapidjson/tree/973dc9c06dcd3d035ebd039cfb9ea457721ec213).
+The Arrow integration uses [Apache nanoarrow and its bundled FlatCC](https://github.com/apache/arrow-nanoarrow/tree/665794510011c07d4a6932b248608c2c02113796).
+The runtime notices come from [Emscripten 6.0.9](https://github.com/emscripten-core/emscripten/tree/4e4223852a0835923411059a3929907d7df1232e),
+the SDK selected in the [upstream workflow](https://github.com/duckdb/duckdb-wasm/blob/d30fb3ae0e99ccbb86d4da22876110580a44d10d/.github/workflows/main.yml).

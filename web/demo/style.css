@@ -1,0 +1,85 @@
+* { box-sizing: border-box }
+:root {
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  color: #1c302d;
+  background: #f7f8f5;
+  font-synthesis: none;
+  --quiet: #576b64;
+  --line: #d7dfda;
+  --accent: #156550;
+  --mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+}
+body { width: min(840px, 91%); margin: auto }
+button, a { color: inherit; font: inherit }
+button { cursor: pointer; background: transparent; border: none; padding: 0; font-weight: 600 }
+button:disabled { cursor: default; opacity: .7 }
+button:focus-visible, a:focus-visible { outline: 3px solid #ed872a; outline-offset: 4px }
+header, footer, .toolbar, .output, .controls, .brand, #run, .modes {
+  display: flex;
+  align-items: center;
+}
+header, footer, .toolbar, .output, .controls { justify-content: space-between; gap: 1rem }
+header { border-bottom: 1px solid var(--line); padding: 24px 0 }
+.brand { font-weight: 750; font-size: 1.2rem; letter-spacing: -.04em; gap: .26em }
+.brand img { margin-right: .35em }
+.brand span { font-weight: 500 }
+.tag { padding: 4px 9px; font-size: .74rem; font-weight: 600; color: #67512b; border-radius: 5px; background: #f9ebca }
+.intro { padding: clamp(28px, 5vh, 52px) 0 24px }
+h1, h2, p, pre, dl, dd { margin: 0 }
+h1 { font-size: clamp(2rem, 5vw, 3.1rem); letter-spacing: -.055em; line-height: 1.16 }
+p { color: var(--quiet); line-height: 1.55 }
+.intro p { max-width: 590px; margin-top: 12px; font-size: 1.04rem }
+.modes { gap: 7px; margin-bottom: 14px }
+.modes button { font-size: .9rem; padding: 9px 16px; border-radius: 8px; color: var(--quiet) }
+.modes button:enabled:hover { background: #e9eee9 }
+.modes button[aria-pressed=true], .modes button[aria-pressed=true]:hover { color: #124e3e; background: #d9ede3 }
+.editor { border-radius: 14px; background: #142c2a; color: #f6f7f3; box-shadow: 0 4px 12px #142c2a0c }
+.toolbar { border-bottom: 1px solid #fff2; color: #c0d4cc; font: .82rem var(--mono); padding: 12px 23px }
+#copy { font: 500 .84rem system-ui, sans-serif; padding: 4px 0 }
+#copy:hover { color: white }
+pre, code { font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
+.editor pre { font-size: clamp(.84rem, 2vw, 1rem); line-height: 1.75; min-height: 8.35em; padding: 24px }
+.kw { color: #9be8c4 }
+.num { color: #ffcf70 }
+.lit { color: #ffa899 }
+.controls { padding: 0 23px 20px; color: #c0d4cc; font-size: .81rem }
+#run, #stop { background: #ffcf52; color: #142c2a; padding: 12px 18px; border-radius: 8px; gap: 10px; font-size: .94rem }
+#run:enabled:hover, #stop:hover { background: #ffdc7d }
+#run[hidden] { display: none }
+#context { text-align: right }
+#description, #detail { font-size: .865rem }
+#description { padding: 13px 2px 0; min-height: 3.7rem; overflow-wrap: anywhere }
+a { text-underline-offset: 3px }
+.results { padding: 22px 24px; background: white; border-radius: 14px; border: 1px solid var(--line); margin: 10px 0 34px }
+.output { margin-bottom: 18px }
+h2 { font-size: 1.07rem; letter-spacing: -.03em }
+#status { display: flex; align-items: center; font-size: .84rem; color: var(--quiet); gap: 7px }
+#status::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; background: #bac7c1 }
+#status[data-state=success]::before { background: #208259 }
+#status[data-state=working]::before { background: #efad21 }
+#status[data-state=error]::before { background: #c93932 }
+dl { display: grid; grid-template-columns: 1fr 1.6fr 1fr .95fr; gap: 16px }
+dt { color: var(--quiet); font-size: .83rem }
+dd { font-size: clamp(1.1rem, 2.8vw, 1.62rem); font-weight: 620; letter-spacing: -.045em; font-variant-numeric: tabular-nums; margin-top: 5px }
+#detail { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 19px }
+#error { color: #942e2a; padding-top: 14px }
+footer { border-top: 1px solid var(--line); padding: 20px 0 40px; font-size: .8rem; color: var(--quiet) }
+.sep { margin: 0 .35em; color: #98a79f }
+@media (max-width: 660px) {
+  header { padding: 18px 0 }
+  .brand { font-size: 1.08rem }
+  .brand img { width: 30px; height: 30px }
+  .intro p { font-size: .96rem }
+  .modes { gap: 3px; justify-content: space-between }
+  .modes button { font-size: clamp(.72rem, 3vw, .87rem); padding: 10px 8px }
+  .editor pre { padding: 18px 15px }
+  .toolbar { padding: 10px 15px }
+  .controls { padding: 0 15px 16px }
+  .controls, footer { font-size: .74rem }
+  #run, #stop { font-size: .86rem; padding: 11px 13px; gap: 6px; flex-shrink: 0 }
+  .results { padding: 18px 16px }
+  dl { grid-template-columns: .88fr 1.12fr }
+  dd { font-size: clamp(.96rem, 4.5vw, 1.25rem) }
+  .tag { font-size: .69rem }
+  #description { line-height: 1.48 }
+}

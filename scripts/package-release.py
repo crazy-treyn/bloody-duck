@@ -17,7 +17,7 @@ NAME = f"duckdb-blood-{VERSION}"
 # Require a complete checkout, even when packaging before the first Git commit.
 REQUIRED = {
     ".": ".gitattributes .gitignore README.md RELEASING.md LICENSE workspace.blood package.lock",
-    ".github/workflows": "native.yml",
+    ".github/workflows": "browser.yml native.yml",
     "assets": "icon.svg",
     "bench": "README.md compile.py main.blood native.c package.blood run.sh streaming.py workloads.blood workloads.sh",
     "examples/sales": "example_tests.blood main.blood package.blood",
@@ -48,6 +48,21 @@ REQUIRED = {
     ),
     "tests": "arrow_layout.c bulk.c installation.py native_bundle.py native_stress.c vector_views.c windows-install.ps1",
     "tests/consumer": "main.blood package.blood.in",
+    "web": "README.md package.json package-lock.json package.lock workspace.blood",
+    "web/checks": (
+        "bench.mjs bridge.mjs engine.mjs extensions.mjs install.mjs matrix.mjs "
+        "reference.mjs remote.mjs server.mjs suite.mjs through-blood.mjs"
+    ),
+    "web/demo": "app.blood demo.js duck.svg index.html package.blood style.css",
+    "web/duckdb.web": "LICENSE README.md package.blood",
+    "web/duckdb.web/src": "arrow.blood arrow_tests.blood client.blood client_tests.blood types.blood wire.blood",
+    "web/example": "app.blood package.blood sales.html sales.js",
+    "web/extensions": "README.md extensions.mjs fetch.mjs",
+    "web/fixture": "app.blood package.blood",
+    "web/host": (
+        "bridge.mjs build.mjs connection.mjs engine.mjs index.mjs package.mjs protocol.mjs resources.mjs wire.mjs"
+    ),
+    "web/notices": "README.md JavaScript.txt WebAssembly.txt",
 }
 
 
@@ -60,7 +75,8 @@ def sources():
     files = {}
     for directory, dirs, names in os.walk(ROOT, onerror=walk_error):
         parent = Path(directory).relative_to(ROOT)
-        dirs[:] = [d for d in dirs if d not in (".git", ".blood", "__pycache__") and parent / d != Path("build")]
+        dirs[:] = [d for d in dirs if d not in (".git", ".blood", "__pycache__")
+                   and parent / d not in (Path("build"), Path("web/node_modules"), Path("web/extensions/assets"))]
         for name in dirs + names:
             path = parent / name
             source = ROOT / path
@@ -73,6 +89,7 @@ def sources():
                     continue
                 if name == "LICENSE" or name.endswith((
                     ".md", ".blood", ".blood.in", ".c", ".h", ".py", ".sh", ".ps1", ".svg", ".yml", ".yaml", "-clang",
+                    ".js", ".mjs", ".html", ".css", ".json", ".lock",
                 )):
                     raise SystemExit(f"Source outside the release allowlist: {path}")
                 continue
@@ -82,13 +99,13 @@ def sources():
     missing = required - files.keys()
     if missing:
         raise SystemExit("Missing release files: " + ", ".join(map(str, sorted(missing))))
-    for package in ("duckdb", "arrow", "sql-duckdb"):
-        if files[Path("pkg", package, "LICENSE")] != files[Path("LICENSE")]:
-            raise SystemExit(f"License mismatch in pkg/{package}")
-        manifest = files[Path("pkg", package, "package.blood")].decode()
+    for package in ("pkg/duckdb", "pkg/arrow", "pkg/sql-duckdb", "web/duckdb.web"):
+        if files[Path(package, "LICENSE")] != files[Path("LICENSE")]:
+            raise SystemExit(f"License mismatch in {package}")
+        manifest = files[Path(package, "package.blood")].decode()
         versions = re.findall(r'(?m)^[ \t]*version[ \t]*:[ \t]*"([^"\n]+)"[ \t]*,?[ \t]*(?://.*)?$', manifest)
         if versions != [VERSION]:
-            raise SystemExit(f"Release version mismatch in pkg/{package}")
+            raise SystemExit(f"Release version mismatch in {package}")
     vendor = files[Path("pkg/duckdb/src/duckdb/LICENSE")]
     if sha256(vendor).hexdigest() != "075c33400ffcb0c586dd106a029d3e733e9da3693f8fcb9cebfc651c8a2f14e3":
         raise SystemExit("Expected the original DuckDB v2.0.1 license")

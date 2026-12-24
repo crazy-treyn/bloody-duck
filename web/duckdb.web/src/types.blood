@@ -1,0 +1,88 @@
+/// Asynchronous browser client. One Client belongs to one DuckDB-Wasm host.
+namespace duckdb.web
+
+/// These limits are shared with the JavaScript host. The four-byte header length
+/// is counted in the queue budget, outside the JSON and binary size limits.
+pub const MAX_HEADER_BYTES: u64 = 1_048_576
+pub const MAX_DATA_BYTES: u64 = 16_777_216
+pub const MAX_QUEUE_BYTES: u64 = 33_554_432
+pub const MAX_PENDING: u64 = 256
+
+/// Errors detected locally. A failure reported by DuckDB arrives as Outcome.Failed.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    QueueFull
+    IdExhausted
+    HeaderTooLarge
+    DataTooLarge
+    InvalidText
+    InvalidFileName
+    UnsafeInteger
+    InvalidDouble
+    InvalidArrow
+    InvalidScalar
+    UnknownRequest
+    InvalidResponse
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .QueueFull => "DuckDB web request queue is full"
+        .IdExhausted => "DuckDB web request IDs exhausted"
+        .HeaderTooLarge => "DuckDB web request header exceeds 1 MiB"
+        .DataTooLarge => "DuckDB web payload exceeds 16 MiB"
+        .InvalidText => "Expected UTF-8 without NUL and a nonempty table name"
+        .InvalidFileName => "Expected a simple ASCII file name without a path or URL"
+        .UnsafeInteger => "Integer is outside the exact JavaScript bind range"
+        .InvalidDouble => "Cannot bind non-finite values or negative zero"
+        .InvalidArrow => "Invalid or unsupported Arrow IPC stream"
+        .InvalidScalar => "Expected one non-null value of the requested integer type"
+        .UnknownRequest => "No matching in-flight DuckDB web request"
+        .InvalidResponse => "Unexpected DuckDB web response"
+    }
+}
+
+/// IDs are unique for the lifetime of this client, including across reset().
+@derive(Copy, Eq, Show)
+pub struct Request { priv raw: u32 }
+@derive(Copy, Eq, Show)
+pub struct Connection { priv raw: u32 }
+@derive(Copy, Eq, Show)
+pub struct Statement { priv raw: u32 }
+@derive(Copy, Eq, Show)
+pub struct Stream { priv raw: u32 }
+
+pub fn Request.id(r: Request) -> u32 { r.raw }
+pub fn Connection.id(conn: Connection) -> u32 { conn.raw }
+pub fn Statement.id(stmt: Statement) -> u32 { stmt.raw }
+pub fn Stream.id(stream: Stream) -> u32 { stream.raw }
+
+/// Scalar binds supported by the worker's JSON parameter interface.
+pub enum Param {
+    Null
+    Bool(bool)
+    Int(i64)
+    Double(f64)
+    Text(str)
+}
+
+/// A response never retains the host buffer. Read the bytes supplied to complete()
+/// in the same callback for Result, Batch, Opened (schema) and File.
+pub struct Event {
+    pub request: Request
+    pub outcome: Outcome
+}
+
+pub enum Outcome {
+    Connected(Connection)
+    Prepared(Statement)
+    Opened(Stream)
+    Result
+    Batch
+    File
+    Done
+    End
+    Cancelled
+    CancelRefused
+    Failed(str)
+}

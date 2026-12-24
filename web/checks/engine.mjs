@@ -1,0 +1,258 @@
+// Browser conformance checks. Compare deterministic IPC to independently
+// generated SQL results and read whole batches back through DuckDB itself.
+export async function testEngine(openEngine) {
+  openEngine ??= (await import(new URL('engine.js', location.href).href)).openEngine
+  let checks = 0
+  const check = (condition, label) => {
+    if (!condition) throw Error('DuckDB browser check failed: ' + label)
+    checks++
+  }
+  const same = (actual, expected, label) => {
+    check(
+      actual instanceof Uint8Array &&
+        actual.length === expected.length &&
+        expected.every((value, i) => actual[i] === value),
+      label
+    )
+  }
+  const rejects = async (promise, pattern) => {
+    try {
+      await promise
+    } catch (error) {
+      check(pattern.test(error.message), 'unexpected error: ' + error.message)
+      return
+    }
+    throw Error('Expected a rejection matching ' + pattern)
+  }
+
+  for (const maxBytes of [0, -1, 0.5, NaN, 64 * 1024 * 1024 + 1]) {
+    await rejects(openEngine({ maxBytes }), /maxBytes/)
+  }
+
+  let batches = 0
+  let cancelled = false
+  const db = await openEngine()
+  try {
+    check(db.version === 'v2.0.1' && db.platform === 'wasm_eh', 'matched engine')
+    await rejects(db.readFile('data.csv'), /files/)
+    const a = await db.connect()
+    const b = await db.connect()
+    const expected = await a.query('SELECT 750::BIGINT AS amount')
+    await rejects(a.query('SELECT 1\0; SELECT 2'), /NUL/)
+    await rejects(a.query('SELECT \ud800'), /Unicode/)
+    await rejects(a.query('SELECT * FROM missing_demo_table'), /missing_demo_table/)
+    same(await a.query('SELECT (500 + 250)::BIGINT AS amount'), expected, 'recovery after SQL error')
+
+    const stmt = await a.prepare(
+      'SELECT ?::BIGINT AS amount, ?::VARCHAR AS label, ?::BOOLEAN AS ok, ?::DOUBLE AS x, ?::INT IS NULL AS empty'
+    )
+    const args = ['9007199254740993', 'Café 🦆 東京', false, 1.25, null]
+    const reference = await a.query(
+      "SELECT 9007199254740993::BIGINT AS amount, 'Café 🦆 東京' AS label, false AS ok, 1.25::DOUBLE AS x, true AS empty"
+    )
+    const snapshot = [...args]
+    const bound = stmt.query(snapshot)
+    snapshot[0] = 1
+    same(await bound, reference, 'exact integer as text and snapshot of parameters')
+    for (const bad of [
+      NaN,
+      Infinity,
+      -Infinity,
+      -0,
+      2 ** 53,
+      1n,
+      undefined,
+      [1],
+      {},
+      new Date(),
+      new Uint8Array(1),
+      4503599627370495.5,
+      -103.51648461073637,
+      1e-23,
+    ]) {
+      await rejects(stmt.query([bad]), /parameter/)
+    }
+    await rejects(stmt.query(['x\0y']), /NUL/)
+    await rejects(stmt.query(['\ud800']), /Unicode/)
+    const prepared = await stmt.stream(args)
+    same(await prepared.next(), reference, 'prepared stream')
+    check((await prepared.next()) === null, 'prepared end of stream')
+    await prepared.close()
+    await Promise.all([stmt.close(), stmt.close()])
+    await rejects(stmt.query(args), /closed/)
+
+    // The upstream default aliases the largest UHUGEINT to -1. Exercise
+    // both signed limits and the exact UUID and decimal via real Arrow IPC.
+    const exact = await a.query(`
+      SELECT '340282366920938463463374607431768211455'::UHUGEINT AS umax,
+             '170141183460469231731687303715884105727'::HUGEINT AS imax,
+             '-170141183460469231731687303715884105728'::HUGEINT AS imin,
+             '42e32fff-e601-4cc7-b61c-a5b1605a551a'::UUID AS uuid_value,
+             123456789123456789.123456789::DECIMAL(38,9) AS price`)
+    await b.insertArrow('exact_values', exact)
+    same(
+      await b.query(`
+      SELECT typeof(umax) AS u, typeof(imax) AS i, typeof(uuid_value) AS id, typeof(price) AS d,
+             umax::VARCHAR AS umax, imax::VARCHAR AS imax, imin::VARCHAR AS imin,
+             uuid_value::VARCHAR AS uuid_value, price::VARCHAR AS price
+      FROM exact_values`),
+      await a.query(`
+      SELECT 'UHUGEINT' AS u, 'HUGEINT' AS i, 'UUID' AS id, 'DECIMAL(38,9)' AS d,
+             '340282366920938463463374607431768211455' AS umax,
+             '170141183460469231731687303715884105727' AS imax,
+             '-170141183460469231731687303715884105728' AS imin,
+             '42e32fff-e601-4cc7-b61c-a5b1605a551a' AS uuid_value,
+             '123456789123456789.123456789' AS price`),
+      'exact Arrow extension types'
+    )
+
+    const cursor = await a.stream('SELECT i::BIGINT AS i FROM range(5000) t(i)')
+    same(cursor.schema, await b.query('SELECT 0::BIGINT AS i LIMIT 0'), 'standalone schema')
+    await rejects(a.query('SELECT 1'), /stream/)
+    check((await a.cancel()) === false, 'no cancellation after header')
+    const first = cursor.next()
+    await rejects(cursor.next(), /one DuckDB stream read/)
+    for (let chunk = await first; chunk; chunk = await cursor.next()) {
+      check(chunk.length > cursor.schema.length, 'nonempty stream batch')
+      await b.insertArrow('stream_rows', chunk, batches === 0)
+      check(chunk.length > 0, 'caller bytes stay attached')
+      batches++
+    }
+    check(batches >= 2 && (await cursor.next()) === null, 'multi-batch stream and stable EOF')
+    same(
+      await b.query('SELECT count(*) AS n, sum(i)::BIGINT AS total FROM stream_rows'),
+      await a.query('SELECT 5000::BIGINT AS n, 12497500::BIGINT AS total'),
+      'stream reassembly'
+    )
+    await cursor.close()
+
+    const enums = await a.stream("SELECT (i%2)::VARCHAR::ENUM('0','1') AS k FROM range(5000) t(i)")
+    let firstEnum = true
+    for (let part = await enums.next(); part; part = await enums.next()) {
+      await b.insertArrow('enum_rows', part, firstEnum)
+      firstEnum = false
+    }
+    same(
+      await b.query("SELECT count(*) AS n, count(*) FILTER (k='1') AS n1 FROM enum_rows"),
+      await a.query('SELECT 5000::BIGINT AS n, 2500::BIGINT AS n1'),
+      'standalone dictionary batches'
+    )
+
+    await rejects(b.insertArrow('broken', expected.subarray(0, expected.length - 8)), /stream/)
+    await rejects(b.insertArrow('broken', new Uint8Array([...expected, 0])), /stream/)
+    const upload = expected.slice()
+    const inserting = b.insertArrow('snapshot', upload)
+    upload.fill(0)
+    await inserting
+    same(await b.query('SELECT * FROM snapshot'), expected, 'input snapshot')
+
+    await a.query('BEGIN')
+    await a.query('CREATE TABLE rolled_back (i INTEGER)')
+    const early = await a.stream('SELECT i FROM range(10000000) t(i)')
+    check((await early.next()).length > 0, 'read one chunk')
+    await Promise.all([early.close(), early.close()])
+    check((await early.next()) === null, 'closed cursor')
+    await a.query('INSERT INTO rolled_back VALUES (1)')
+    await a.query('ROLLBACK')
+    same(
+      await a.query("SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = 'rolled_back'"),
+      await b.query('SELECT 0::BIGINT AS n'),
+      'explicit transaction survived cursor cleanup'
+    )
+
+    check((await a.cancel()) === false, 'idle cancel')
+    const outcome = a.query('SELECT sum(i)::BIGINT FROM range(100000000) t(i)').then(
+      () => null,
+      (error) => error
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    cancelled = await a.cancel()
+    const error = await outcome
+    check(cancelled ? /cancel/i.test(error?.message) : error === null, 'honest pending cancellation')
+    same(await a.query('SELECT 750::BIGINT AS amount'), expected, 'usable after pending query')
+    const last = a.query('SELECT 750::BIGINT AS amount')
+    const closed = a.close()
+    same(await last, expected, 'accepted SQL finishes before close')
+    await Promise.all([closed, a.close()])
+    await rejects(a.query('SELECT 1'), /closed/)
+    await b.stream('SELECT 1')
+  } finally {
+    await Promise.all([db.close(), db.close()])
+  }
+  await rejects(db.connect(), /closed/)
+
+  const tiny = await openEngine({ maxBytes: 1 })
+  try {
+    const c = await tiny.connect()
+    await c.exec('CREATE TABLE tally(n BIGINT)')
+    await c.exec('BEGIN')
+    await c.exec('INSERT INTO tally SELECT i FROM range(10000) t(i) RETURNING n')
+    await c.exec('COMMIT')
+    await c.exec('BEGIN')
+    await c.exec('DELETE FROM tally')
+    await c.exec('ROLLBACK')
+    await c.exec("SELECT IF(count(*) = 10000 AND sum(n) = 49995000, 1, error('Lost rows')) FROM tally")
+    await rejects(
+      c.exec("SELECT IF(i>8000, error('late failure'), i) FROM range(10000) t(i)"),
+      /late failure/
+    )
+    await rejects(c.query('SELECT * FROM tally'), /maxBytes/)
+    await rejects(c.exec('SELECT * FROM no_such_tally'), /no_such_tally/)
+  } finally {
+    await tiny.close()
+  }
+
+  const limited = await openEngine({
+    maxBytes: 16384,
+    files: true,
+    remoteFiles: { 'named.csv': 'https://example.invalid/data.csv' },
+  })
+  try {
+    const c = await limited.connect()
+    await rejects(c.query('SELECT i::INTEGER AS i FROM range(5000) t(i)'), /maxBytes/)
+    const bounded = await c.stream('SELECT i::INTEGER AS i FROM range(5000) t(i)')
+    await rejects(limited.readFile('test.csv'), /stream/)
+    let parts = 0
+    for (let chunk = await bounded.next(); chunk; chunk = await bounded.next()) {
+      check(chunk.length <= 16384, 'bounded chunk')
+      parts++
+    }
+    check(parts > 1, 'larger result can still stream')
+    const wide = await c.stream("SELECT repeat('x', 16384) AS x")
+    await rejects(wide.next(), /maxBytes/)
+    await wide.close()
+    const csv = new TextEncoder().encode('n\n10\n20\n')
+    const registration = limited.registerFile('data.csv', csv)
+    csv.fill(0)
+    const read = c.query("SELECT sum(n)::BIGINT AS n FROM read_csv('files/data.csv')")
+    await registration
+    same(await read, await c.query('SELECT 30::BIGINT AS n'), 'registered bytes and file barrier')
+    await c.query("COPY (SELECT 7 AS n) TO 'files/out.csv' (FORMAT CSV, HEADER)")
+    check(new TextDecoder().decode(await limited.readFile('out.csv')).trim() === 'n\n7', 'in-memory output')
+    for (const path of ['../x', 'a/b', 'a\\b', 'https://example.invalid', '.hidden', '..', 'x\0']) {
+      await rejects(limited.readFile(path), /file name/)
+    }
+    await rejects(limited.registerFile('wide.csv', new Uint8Array(16385)), /maxBytes/)
+    await rejects(c.query('SET enable_external_access = true'), /external access/)
+    for (const path of ['remote/unlisted.csv', 'https://example.invalid/data.csv', 'remote/../data.csv']) {
+      await rejects(
+        c.query("SELECT * FROM read_csv('" + path + "')"),
+        /disabled by configuration|Permission Error/
+      )
+    }
+    await rejects(c.query("SELECT * FROM read_csv('files/../data.csv')"), /disabled by configuration/)
+    await c.query("COPY (SELECT i FROM range(5000) t(i)) TO 'files/large.csv' (FORMAT CSV)")
+    await rejects(limited.readFile('large.csv'), /maxBytes/)
+    await limited.dropFile('large.csv')
+    await limited.dropFile('data.csv')
+    await rejects(limited.readFile('data.csv'), /No such DuckDB file/)
+    await limited.dropFile('out.csv')
+    const waiting = c.query('SELECT sum(i)::BIGINT FROM range(100000000) t(i)')
+    limited.terminate()
+    await rejects(waiting, /terminated|closed/)
+    await rejects(c.query('SELECT 1'), /closed/)
+  } finally {
+    await limited.close()
+  }
+  return { checks, batches, cancelled }
+}

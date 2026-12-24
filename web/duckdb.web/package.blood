@@ -1,0 +1,7 @@
+Package {
+    name: "duckdb.web"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    deps: [Dep { name: "arrow", source: .Blood }]
+}

@@ -1,0 +1,122 @@
+namespace duckdb.web
+
+/// Check the modern IPC envelope in constant time. Schema and record validity
+/// are checked separately by the reader, or by the host for uploaded data.
+priv fn framed(ipc: [u8]) -> bool {
+    let n = ipc.len()
+    if n < 24 || n % 8 != 0 { return false }
+    let schema_len = std.bytes.load_u32_le(ipc, 4).to_u64()
+    schema_len >= 8 && schema_len % 8 == 0 && schema_len <= n - 16 &&
+        std.bytes.load_u32_le(ipc, 0) == std.u32.MAX &&
+        std.bytes.load_u32_le(ipc, n - 8) == std.u32.MAX &&
+        std.bytes.load_u32_le(ipc, n - 4) == 0
+}
+
+// Walk headers with the final marker excluded. Otherwise a truncated message
+// could consume the marker as its last value, or an early EOS could hide data.
+priv fn check_stream(ipc: [u8]) -> arrow.IpcReadOptions fails { Error } {
+    if ipc.len() > MAX_DATA_BYTES { fail .DataTooLarge }
+    if !framed(ipc) { fail .InvalidArrow }
+    let options = arrow.IpcReadOptions {
+        max_message_bytes: MAX_DATA_BYTES,
+        max_decompressed_bytes: MAX_DATA_BYTES,
+    }
+    let messages = ipc[0..ipc.len() - 8]
+    let pos: u64 = 0
+    while pos < messages.len() {
+        let next = arrow.parse_encapsulated_message(messages, pos, options) ?? fail .InvalidArrow
+        let .Some(msg) = next else { fail .InvalidArrow }
+        if msg.next_pos <= pos || msg.next_pos % 8 != 0 { fail .InvalidArrow }
+        pos = msg.next_pos
+    }
+    options
+}
+
+/// Parse the schema and set per-batch limits. Supply the same IPC bytes to
+/// next_batch() for owned columns or next_layout() for flat, borrowed views.
+pub fn reader(ipc: [u8]) -> arrow.StreamReader fails { Error } {
+    let options = check_stream(ipc)?
+    arrow.StreamReader.with_options(ipc, options) ?? fail .InvalidArrow
+}
+
+priv fn scalar_layout(ipc: [u8]) -> arrow.BatchLayout fails { Error } {
+    let r = reader(ipc)?
+    if r.schema().num_fields() != 1 { fail .InvalidScalar }
+    // A logical extension type can use integer storage, e.g. arrow.bool8.
+    // Only the explicitly recognized 128-bit extensions are integers here.
+    if !(r.schema().fields[0].data_type is .FixedSizeBinary { .. }) {
+        for entry in r.schema().fields[0].metadata {
+            if entry.key == "ARROW:extension:name" || entry.key == "ARROW:extension:metadata" {
+                fail .InvalidScalar
+            }
+        }
+    }
+    let first = r.next_layout(ipc) ?? fail .InvalidArrow
+    let .Some(batch) = first else { fail .InvalidScalar }
+    if batch.num_rows() != 1 || batch.column_span(0).null_count != 0 { fail .InvalidScalar }
+    let more = r.next_layout(ipc) ?? fail .InvalidArrow
+    if more is .Some(_) { fail .InvalidScalar }
+    move batch
+}
+
+/// Read one non-null BIGINT from an uncompressed, single-column query result.
+pub fn scalar_i64(ipc: [u8]) -> i64 fails { Error } {
+    let batch = scalar_layout(ipc)?
+    if !(batch.schema().fields[0].data_type is .Int64) { fail .InvalidScalar }
+    let values = batch.primitive_view(ipc, 0) ?? fail .InvalidArrow
+    values.i64_at(0)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct OpaqueType {
+    type_name: str
+    vendor_name: str
+}
+
+// DuckDB's 128-bit integer extensions share their physical layout with UUIDs
+// and arbitrary fixed-width binary. Require both unambiguous field annotations.
+priv fn huge_is_signed(field: arrow.Field) -> bool fails { Error } {
+    let opaque = false
+    let signed: Option<bool> = .None
+    for entry in field.metadata {
+        if entry.key == "ARROW:extension:name" {
+            if opaque || entry.value != "arrow.opaque" { fail .InvalidScalar }
+            opaque = true
+        }
+        if entry.key == "ARROW:extension:metadata" {
+            if signed is .Some(_) { fail .InvalidScalar }
+            let info = std.json.decode<OpaqueType>(entry.value) ?? fail .InvalidScalar
+            if info.vendor_name != "DuckDB" { fail .InvalidScalar }
+            if info.type_name != "hugeint" && info.type_name != "uhugeint" { fail .InvalidScalar }
+            signed = .Some(info.type_name == "hugeint")
+        }
+    }
+    if !opaque { fail .InvalidScalar }
+    signed ?? fail .InvalidScalar
+}
+
+/// Read a single non-null signed or unsigned integer, including SUM(BIGINT).
+/// The host must enable lossless Arrow conversion for HUGEINT and UHUGEINT.
+pub fn scalar_bigint(ipc: [u8]) -> std.bigint.BigInt fails { Error } {
+    let batch = scalar_layout(ipc)?
+    let pos = batch.column_span(0).buf1_start
+    match batch.schema().fields[0].data_type {
+        .Int8 => std.bigint.BigInt.from_i64(ipc[pos].to_i8().to_i64())
+        .Int16 => std.bigint.BigInt.from_i64(std.bytes.load_i16_le(ipc, pos).to_i64())
+        .Int32 => std.bigint.BigInt.from_i64(std.bytes.load_i32_le(ipc, pos).to_i64())
+        .Int64 => std.bigint.BigInt.from_i64(std.bytes.load_i64_le(ipc, pos))
+        .UInt8 => std.bigint.BigInt.from_u64(ipc[pos].to_u64())
+        .UInt16 => std.bigint.BigInt.from_u64(std.bytes.load_u16_le(ipc, pos).to_u64())
+        .UInt32 => std.bigint.BigInt.from_u64(std.bytes.load_u32_le(ipc, pos).to_u64())
+        .UInt64 => std.bigint.BigInt.from_u64(std.bytes.load_u64_le(ipc, pos))
+        .FixedSizeBinary { byte_width } => {
+            if byte_width != 16 { fail .InvalidScalar }
+            let signed = huge_is_signed(batch.schema().fields[0])?
+            let upper = if signed { std.bigint.BigInt.from_i64(std.bytes.load_i64_le(ipc, pos + 8)) }
+                else { std.bigint.BigInt.from_u64(std.bytes.load_u64_le(ipc, pos + 8)) }
+            upper.shl(64).add(std.bigint.BigInt.from_u64(std.bytes.load_u64_le(ipc, pos)))
+        }
+        _ => fail .InvalidScalar
+    }
+}

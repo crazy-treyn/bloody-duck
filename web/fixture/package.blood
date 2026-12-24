@@ -1,0 +1,6 @@
+Package {
+    name: "web_checks"
+    src: "."
+    deps: [Dep { name: "duckdb.web" }, Dep { name: "arrow", source: .Blood }]
+    ffi: Ffi { symbols: ["verify_*", "duckdb_next", "duckdb_receive"] }
+}

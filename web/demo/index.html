@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Run local SQL, stream Arrow batches or read a public Parquet file from Amazon S3 directly in a Blood Wasm app.">
+  <title>DuckDB for Blood · Browser demo</title>
+  <link rel="icon" href="./duck.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./demo.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img alt="" src="./duck.svg" width="36" height="36">DuckDB <span>for Blood</span></div>
+    <span class="tag">Experimental</span>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>SQL in your browser</h1>
+      <p>Blood sends SQL to a local DuckDB worker and reads the Arrow batches. Choose a query to try it.</p>
+    </div>
+    <div role="group" aria-label="Example query" class="modes">
+      <button data-mode="0" aria-pressed="true" disabled>Local sales</button>
+      <button data-mode="1" aria-pressed="false" disabled>Stream 1M rows</button>
+      <button data-mode="2" aria-pressed="false" disabled>Amazon S3</button>
+    </div>
+    <section class="editor" aria-label="SQL">
+      <div class="toolbar"><span id="filename">sales.sql</span><button id="copy" disabled>Copy SQL</button></div>
+      <pre><code id="sql">Loading the Blood application…</code></pre>
+      <div class="controls">
+        <button id="run" disabled><svg aria-hidden="true" width="13" height="14" viewBox="0 0 13 14"><path fill="currentColor" d="M1 0L13 7 1 14Z"/></svg><span id="action">Run query</span></button>
+        <button id="stop" hidden>Stop query</button>
+        <span id="context">In memory</span>
+      </div>
+    </section>
+    <p id="description"></p>
+    <section class="results" aria-label="Query result">
+      <div class="output"><h2>Result</h2><span id="status" role="status">Starting Blood…</span></div>
+      <dl>
+        <div><dt>Rows</dt><dd id="rows">—</dd></div>
+        <div><dt id="label">Revenue (cents)</dt><dd id="total">—</dd></div>
+        <div><dt>Arrow batches</dt><dd id="batches">—</dd></div>
+        <div><dt>Query time</dt><dd id="time">—</dd></div>
+      </dl>
+      <p id="detail">Results appear here after you run the query.</p>
+      <pre id="error" role="alert" hidden></pre>
+    </section>
+    <noscript>Enable JavaScript to load the Blood and DuckDB Wasm modules.</noscript>
+  </main>
+  <footer>
+    <span>Blood 0.0.22 <span class="sep">/</span> DuckDB 2.0.1 <span class="sep">/</span> Wasm</span>
+    <a href="./NOTICE.txt">Licenses</a>
+  </footer>
+</body>
+</html>

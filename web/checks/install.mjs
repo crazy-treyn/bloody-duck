@@ -1,0 +1,146 @@
+// Install a Git package into a clean, unrelated consumer. A fresh checkout
+// must restore offline and build the replacement app without any bundler.
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const branch = 'pkg/wasm32'
+const name = 'duckdb.web'
+const path = fileURLToPath(new URL('../../build/web/', import.meta.url))
+const sha = async (file) =>
+  createHash('sha256')
+    .update(await readFile(file))
+    .digest('hex')
+const work = await mkdtemp(join(tmpdir(), 'blood-web-'))
+const env = {
+  ...process.env,
+  GIT_TERMINAL_PROMPT: '0',
+  BLOOD_PKG_CACHE: join(work, 'cache'),
+  BLOOD_OBJ_CACHE: join(work, 'objects'),
+  BLOOD_NO_VERDICT_CACHE: '1',
+}
+for (const key of [
+  'BLOOD_DB',
+  'BLOOD_DAEMON',
+  'BLOOD_CC',
+  'BLOOD_PKG_ALLOW_LOCAL',
+  'BLOOD_OFFLINE',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_COMMON_DIR',
+])
+  delete env[key]
+const run = (cwd, cmd, ...args) =>
+  execFileSync(cmd, args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()
+const blood = (cwd, ...args) => run(cwd, 'blood', ...args)
+const info = (app) => JSON.parse(blood(app, 'pkg', 'info', name, '--json'))
+
+try {
+  let source, commit
+  if (process.argv.length === 3 && /^[a-f0-9]{40}$/.test(process.argv[2])) {
+    source = 'github:crazy-treyn/duckdb-blood'
+    commit = process.argv[2]
+  } else {
+    if (process.argv.length !== 2) throw Error('Expected no args or a full published package commit')
+    const repo = join(work, 'fixture')
+    await cp(join(path, 'package'), repo, { recursive: true })
+    const git = (...args) =>
+      run(
+        repo,
+        'git',
+        '-c',
+        'core.hooksPath=/dev/null',
+        '-c',
+        'user.name=test',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        ...args
+      )
+    git('init', '-q', '--template=', '--object-format=sha1', '--initial-branch=' + branch)
+    git('add', '-f', '--', '.')
+    git('commit', '-qm', 'Browser package fixture')
+    commit = git('rev-parse', 'HEAD')
+    source = pathToFileURL(repo).href
+    env.BLOOD_PKG_ALLOW_LOCAL = '1'
+    blood(repo, 'pkg', 'fetch')
+    const result = spawnSync('blood', ['test', '--release'], { cwd: repo, env, encoding: 'utf8' })
+    const output = result.stdout + result.stderr
+    assert.equal(result.status, 0, output)
+    assert.match(output, /picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0/)
+    console.log(output.trim())
+  }
+  const app = join(work, 'sales_web')
+  blood(work, 'new', '--lib', 'sales_web')
+  console.time('blood pkg add')
+  blood(app, 'pkg', 'add', source, '--branch', branch, '--path', name)
+  console.timeEnd('blood pkg add')
+  const installed = info(app)
+  assert.equal(installed.source.commit, commit)
+  assert.equal(installed.source.branch, branch)
+  assert.equal(installed.source.path, name)
+  assert.equal(installed.allow_ffi, false)
+  assert.deepEqual(installed.caps, [])
+  assert.deepEqual(installed.deps, ['arrow'])
+  const mount = resolve(app, installed.cache_path)
+  assert.equal(dirname(mount), join(app, '.blood', 'pkgs'))
+  const checksums = join(path, 'package', name, 'SHA256SUMS')
+  assert.equal(await sha(join(mount, 'SHA256SUMS')), await sha(checksums))
+  for (const line of (await readFile(checksums, 'utf8')).trimEnd().split('\n')) {
+    const [digest, file] = line.split('  ')
+    assert.equal(await sha(join(mount, file)), digest, file)
+  }
+  const manifest = join(app, 'package.blood')
+  const exports = '    ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }'
+  await writeFile(manifest, (await readFile(manifest, 'utf8')).trimEnd().replace(/}$/, exports + '\n}\n'))
+  await copyFile(join(mount, 'starter/app.blood'), join(app, 'lib.blood'))
+  blood(app, 'check')
+  const fresh = join(work, 'clean restore')
+  await mkdir(fresh)
+  for (const file of ['lib.blood', 'package.blood', 'package.lock'])
+    await copyFile(join(app, file), join(fresh, file))
+  env.BLOOD_OFFLINE = '1'
+  blood(fresh, 'pkg', 'fetch', '--offline')
+  const cached = info(fresh)
+  assert.equal(cached.source.commit, commit)
+  const site = join(path, 'installed')
+  await rm(site, { recursive: true, force: true })
+  await cp(resolve(fresh, cached.cache_path, 'browser'), site, { recursive: true })
+  // A fresh build must supply the app. Do not allow the prebuilt example
+  // to hide a missing compiler output or leave a stale checksum manifest.
+  await rm(join(site, 'sales.wasm'))
+  await rm(join(site, 'SHA256SUMS'))
+  console.time('blood build (Wasm)')
+  blood(
+    fresh,
+    'build',
+    'sales_web',
+    '--target',
+    'wasm32-unknown-unknown',
+    '--emit',
+    'cdylib',
+    '--release',
+    '-o',
+    join(site, 'sales.wasm')
+  )
+  console.timeEnd('blood build (Wasm)')
+  const module = await WebAssembly.compile(await readFile(join(site, 'sales.wasm')))
+  assert.deepEqual(WebAssembly.Module.imports(module), [])
+  assert(WebAssembly.Module.exports(module).some((entry) => entry.name === 'duckdb_receive'))
+  assert.equal(await sha(join(site, 'sales.wasm')), await sha(join(mount, 'browser/sales.wasm')))
+  console.log(
+    'Verified',
+    name,
+    commit,
+    'and offline restore. Run the browser suite with DUCKDB_WEB_SITE=' + site
+  )
+} finally {
+  await rm(work, { recursive: true, force: true })
+}

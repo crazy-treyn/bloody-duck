@@ -1,0 +1,143 @@
+/// Three fixed queries so the demo only executes application-owned SQL.
+/// Mode 2 resolves one public Parquet object configured in demo.js.
+namespace duckdb_demo
+
+const STREAM: u32 = 1
+const S3: u32 = 2
+
+fn sql(mode: u32) -> str {
+    match mode {
+        0 => "SELECT count(*) AS rows,\n       sum(cents)::BIGINT AS revenue\nFROM (VALUES (125), (250), (375)) AS sales(cents)"
+        1 => "SELECT i AS value\nFROM range(1, 1000001) AS numbers(i)"
+        2 => "SELECT count(*) AS rows,\n       sum(\"Total Vehicles Involved\")::BIGINT AS vehicles\nFROM read_parquet('remote/traffic.parquet')"
+        _ => ""
+    }
+}
+
+struct App {
+    client: duckdb.web.Client
+    mode: u32
+    conn: Option<duckdb.web.Connection> = .None
+    stream: Option<duckdb.web.Stream> = .None
+    error: str = ""
+    rows: u64 = 0
+    total: i64 = 0
+    batches: u64 = 0
+    bytes: u64 = 0
+}
+
+fn copy(text: str, mut out: [u8]) -> u32 {
+    let bytes: [u8] = text
+    if out.len() < bytes.len() { return 0 }
+    let _ = std.slice.copy_bytes(mut out[0..bytes.len()], bytes)
+    bytes.len().to_u32()
+}
+
+@export("demo_sql")
+pub fn query_text(mode: u32, mut out: [u8]) -> u32 { copy(sql(mode), mut out) }
+
+@export("demo_open")
+pub fn open(mode: u32) -> u64 {
+    if mode > S3 { return 0 }
+    let app = App { client: duckdb.web.Client.new(), mode }
+    let _ = app.client.connect() ?? return 0
+    std.hot.box_new<App>(move app)
+}
+
+@export("demo_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<App>(handle) }
+
+@export("duckdb_next")
+pub fn next(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    app.client.write_request(mut out)
+}
+
+fn consume(mut app: App, data: [u8]) fails { duckdb.web.Error } {
+    let r = duckdb.web.reader(data)?
+    let more = r.next_layout(data) ?? fail .InvalidArrow
+    let .Some(batch) = more else { fail .InvalidArrow }
+    if batch.num_rows() == 0 || batch.num_columns() == 0 { fail .InvalidArrow }
+    let first = batch.primitive_view(data, 0) ?? fail .InvalidArrow
+    if !(batch.schema().fields[0].data_type is .Int64) { fail .InvalidScalar }
+    if app.mode == STREAM {
+        let sum = arrow.sum_i64_view(first) ?? fail .InvalidArrow
+        app.rows += batch.num_rows()
+        app.total += sum ?? 0
+    } else {
+        if batch.num_rows() != 1 || batch.num_columns() != 2 || !first.is_valid(0) {
+            fail .InvalidScalar
+        }
+        let second = batch.primitive_view(data, 1) ?? fail .InvalidArrow
+        if !(batch.schema().fields[1].data_type is .Int64) || !second.is_valid(0) {
+            fail .InvalidScalar
+        }
+        app.rows = first.i64_at(0).to_u64()
+        app.total = second.i64_at(0)
+    }
+    let extra = r.next_layout(data) ?? fail .InvalidArrow
+    if extra is .Some(_) { fail .InvalidArrow }
+    app.batches += 1
+    app.bytes += data.len()
+}
+
+fn update(mut app: App, move event: duckdb.web.Event, data: [u8]) fails { duckdb.web.Error } {
+    match event.outcome {
+        .Connected(conn) => {
+            app.conn = .Some(conn)
+            if app.mode == STREAM {
+                let _ = app.client.stream(conn, sql(app.mode))?
+            } else {
+                let _ = app.client.query(conn, sql(app.mode))?
+            }
+        }
+        .Opened(cursor) => {
+            app.stream = .Some(cursor)
+            let _ = app.client.next(cursor)?
+        }
+        .Batch => {
+            consume(mut app, data)?
+            let _ = app.client.next(app.stream ?? fail .InvalidResponse)?
+        }
+        .Result => {
+            consume(mut app, data)?
+            let _ = app.client.close_connection(app.conn ?? fail .InvalidResponse)?
+        }
+        .End => {
+            let _ = app.client.close_connection(app.conn ?? fail .InvalidResponse)?
+        }
+        .Failed(message) => { app.error = message.clone() }
+        .Done => {}
+        _ => fail .InvalidResponse
+    }
+}
+
+@export("duckdb_receive")
+pub fn receive(handle: u64, id: u32, status: u32, resource: u32, data: [u8]) -> bool {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return false }
+    defer { std.hot.box_put<App>(handle, move app) }
+    let event = app.client.complete(id, status, resource, data) ?? return false
+    update(mut app, move event, data) ?? return false
+    true
+}
+
+@export("demo_error")
+pub fn last_error(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    copy(app.error, mut out)
+}
+
+@export("demo_metric")
+pub fn metric(handle: u64, index: u32) -> u64 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    match index {
+        0 => app.rows
+        1 => app.total.to_u64()
+        2 => app.batches
+        3 => app.bytes
+        _ => 0
+    }
+}

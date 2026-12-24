@@ -1,11 +1,18 @@
 ---
 name: duckdb-blood
-description: Embed DuckDB in Blood applications with duckdb-blood. Use for package setup, static linking, parameterized queries, transactions, Blood SQL, Arrow views or batch ingestion, and tests of those integrations.
+description: Embed DuckDB in Blood applications with duckdb-blood. Use for package setup, static linking, browser Wasm, remote Parquet on S3, parameterized queries, transactions, Blood SQL, Arrow views or batch ingestion, and tests of those integrations.
 ---
 
 # DuckDB for Blood
 
-Use this skill for the experimental Blood client. This snapshot targets Blood 0.0.22 and DuckDB 2.0.1, including unstable v2 C functions. Respect the app’s pinned versions. The client checks its engine version at startup.
+Use this skill for the experimental Blood client. This snapshot targets Blood 0.0.22 and DuckDB 2.0.1. The native client uses unstable v2 C functions. The browser client uses a pinned DuckDB-Wasm build. Respect the app’s pinned versions. Both clients check their engine version at startup.
+
+## Browser applications
+
+- For browser Wasm use `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/wasm32 --path duckdb.web`. The package has no native FFI grant. Inspect `blood pkg info duckdb.web --json` and read `README.md`, `src/` and `starter/app.blood` under `cache_path`. Keep edits outside the cache. See the [browser guide](https://github.com/crazy-treyn/duckdb-blood/tree/master/web).
+- Copy the packaged `browser/` assets to the site's static output. Serve `.wasm` as `application/wasm` with the worker on the same origin. Keep `NOTICE.txt`. The app declares its exported symbols in its own `ffi` block. Use `blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm` for the starter. Run `sales.html` in a real browser and check for `Revenue: 750 cents`.
+- Import `loadApplication` and `attach` from `./engine.js`. Give one `duckdb.web.Client` to each host. Export `duckdb_next` and `duckdb_receive` as in the starter. Drain after each event that queued work. Process `client.complete` and handle `.Failed` in Blood. Read `.Result` and `.Batch` bytes during the callback. Request one batch per `next`. Handle `.End` or close early. Close the host before dropping the app handle.
+- For remote Parquet, set `extensions: ['parquet']` and map a simple file name to a public HTTPS URL in `remoteFiles`. Use `read_parquet('remote/name.parquet')`. Grant the exact URL in the worker's `connect-src` policy. Check HEAD and ranged GET, CORS, HTTP 206 and query results in a browser. Keep SQL trusted and AWS credentials out of the page. Native driver instructions below apply to desktop and server builds.
 
 ## Work from the app package
 

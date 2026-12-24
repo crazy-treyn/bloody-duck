@@ -8,3 +8,5 @@
 *.obj
 /build/
 __pycache__/
+/web/node_modules/
+/web/extensions/assets/

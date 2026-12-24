@@ -1,0 +1,6 @@
+Package {
+    name: "duckdb_demo"
+    src: "."
+    deps: [Dep { name: "duckdb.web" }, Dep { name: "arrow", source: .Blood }]
+    ffi: Ffi { symbols: ["demo_*", "duckdb_next", "duckdb_receive"] }
+}

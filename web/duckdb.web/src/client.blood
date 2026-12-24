@@ -1,0 +1,132 @@
+namespace duckdb.web
+
+/// Queues asynchronous work for the browser host. The host owns resource
+/// lifetimes and orders commands for each connection. Handles are host-local.
+pub struct Client {
+    priv last_id: u32
+    priv queue: std.VecDeque<Frame>
+    priv queued_bytes: u64
+    priv sent: Map<u32, Reply>
+}
+
+pub fn Client.new() -> Client {
+    Client { last_id: 0, queue: std.VecDeque.new(), queued_bytes: 0, sent: Map.new() }
+}
+
+/// Number of queued and transmitted requests still awaiting a completion.
+pub fn Client.pending(c: Client) -> u64 { c.queue.len() + c.sent.len() }
+
+/// Drop queued commands and forget outstanding responses after a host teardown.
+/// The host must release its own resources. Old handles cannot be reused.
+pub fn Client.reset(mut c: Client) {
+    c.queue.clear()
+    c.queued_bytes = 0
+    c.sent.clear()
+}
+
+priv fn command(mut c: Client, op: str, target: u32, reply: Reply, sql: str = "") -> Request fails { Error } {
+    submit(mut c, op, target, reply, sql, [], "", false, [])?
+}
+
+pub fn Client.connect(mut c: Client) -> Request fails { Error } {
+    command(mut c, "connect", 0, .Connected)?
+}
+
+/// Request a materialized Arrow IPC stream. Use stream() for incremental results.
+pub fn Client.query(mut c: Client, conn: Connection, sql: str) -> Request fails { Error } {
+    command(mut c, "query", conn.raw, .Result, sql)?
+}
+
+pub fn Client.exec(mut c: Client, conn: Connection, sql: str) -> Request fails { Error } {
+    command(mut c, "exec", conn.raw, .Done, sql)?
+}
+
+pub fn Client.begin(mut c: Client, conn: Connection) -> Request fails { Error } {
+    command(mut c, "begin", conn.raw, .Done)?
+}
+
+pub fn Client.commit(mut c: Client, conn: Connection) -> Request fails { Error } {
+    command(mut c, "commit", conn.raw, .Done)?
+}
+
+pub fn Client.rollback(mut c: Client, conn: Connection) -> Request fails { Error } {
+    command(mut c, "rollback", conn.raw, .Done)?
+}
+
+pub fn Client.prepare(mut c: Client, conn: Connection, sql: str) -> Request fails { Error } {
+    command(mut c, "prepare", conn.raw, .Prepared, sql)?
+}
+
+pub fn Client.execute(mut c: Client, stmt: Statement, params: [Param]) -> Request fails { Error } {
+    submit(mut c, "execute", stmt.raw, .Result, "", params, "", false, [])?
+}
+
+/// The Opened event supplies the stream handle and its Arrow schema.
+pub fn Client.stream(mut c: Client, conn: Connection, sql: str) -> Request fails { Error } {
+    command(mut c, "stream", conn.raw, .Opened, sql)?
+}
+
+pub fn Client.stream_prepared(mut c: Client, stmt: Statement, params: [Param]) -> Request fails { Error } {
+    submit(mut c, "stream_prepared", stmt.raw, .Opened, "", params, "", false, [])?
+}
+
+/// Request one batch at a time. End or a failed read releases the stream
+/// at the host. Use close_stream() to stop before the end.
+pub fn Client.next(mut c: Client, stream: Stream) -> Request fails { Error } {
+    command(mut c, "next", stream.raw, .Batch)?
+}
+
+/// Best effort. The original request still receives its own completion.
+pub fn Client.cancel(mut c: Client, conn: Connection) -> Request fails { Error } {
+    command(mut c, "cancel", conn.raw, .Cancelled)?
+}
+
+pub fn Client.close_connection(mut c: Client, conn: Connection) -> Request fails { Error } {
+    command(mut c, "close_connection", conn.raw, .Done)?
+}
+
+pub fn Client.close_statement(mut c: Client, stmt: Statement) -> Request fails { Error } {
+    command(mut c, "close_statement", stmt.raw, .Done)?
+}
+
+pub fn Client.close_stream(mut c: Client, stream: Stream) -> Request fails { Error } {
+    command(mut c, "close_stream", stream.raw, .Done)?
+}
+
+/// Queue a complete Arrow IPC stream, including the end-of-stream marker.
+pub fn Client.insert_arrow(mut c: Client, conn: Connection, name: str, ipc: [u8], create: bool)
+    -> Request fails { Error } {
+    let _ = check_stream(ipc)?
+    if name.len() == 0 { fail .InvalidText }
+    submit(mut c, "insert_arrow", conn.raw, .Done, "", [], name, create, ipc)?
+}
+
+// Keep names inside the worker's virtual files/ directory. This is the same
+// grammar used by the host, including its 255-byte bound.
+priv fn validate_file(name: str) fails { Error } {
+    let bytes: [u8] = name
+    if bytes.len() == 0 || bytes.len() > 255 { fail .InvalidFileName }
+    for i in 0..bytes.len() {
+        let ch = bytes[i]
+        if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') { continue }
+        if i > 0 && (ch == '.' || ch == '_' || ch == '-') { continue }
+        fail .InvalidFileName
+    }
+}
+
+/// Copy the file into the outgoing queue. The worker exposes it as files/<name>.
+/// Enable files on the host and use a simple ASCII name with no directory components.
+pub fn Client.register_file(mut c: Client, name: str, bytes: [u8]) -> Request fails { Error } {
+    validate_file(name)?
+    submit(mut c, "register_file", 0, .Done, "", [], name, false, bytes)?
+}
+
+pub fn Client.read_file(mut c: Client, name: str) -> Request fails { Error } {
+    validate_file(name)?
+    submit(mut c, "read_file", 0, .File, "", [], name, false, [])?
+}
+
+pub fn Client.drop_file(mut c: Client, name: str) -> Request fails { Error } {
+    validate_file(name)?
+    submit(mut c, "drop_file", 0, .Done, "", [], name, false, [])?
+}

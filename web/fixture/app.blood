@@ -1,0 +1,195 @@
+/// Test-only Wasm driver. The harness controls when each batch is fetched.
+/// SQL and operation names arrive as text, but all DB work and Arrow decoding
+/// go through the same public API available to an application.
+namespace web_checks
+
+struct State {
+    client: duckdb.web.Client
+    conn: Option<duckdb.web.Connection> = .None
+    stmt: Option<duckdb.web.Statement> = .None
+    stream: Option<duckdb.web.Stream> = .None
+    status: str = ""
+    result: i64 = 0
+    rows: u64 = 0
+    auto_read: bool = false
+    exact: bool = false
+    bytes: std.bytes.Bytes
+}
+
+@export("verify_open")
+pub fn open() -> u64 {
+    let s = State { client: duckdb.web.Client.new(), bytes: std.bytes.Bytes.new() }
+    let _ = s.client.connect() ?? return 0
+    std.hot.box_new<State>(move s)
+}
+
+@export("verify_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<State>(handle) }
+
+@export("duckdb_next")
+pub fn next(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.client.write_request(mut out)
+}
+
+priv fn request(mut s: State, action: str, text: str) -> duckdb.web.Request fails { duckdb.web.Error } {
+    let conn = s.conn ?? fail .InvalidResponse
+    match action {
+        "query" => s.client.query(conn, text)?
+        "bigint" => {
+            let req = s.client.query(conn, text)?
+            s.exact = true
+            req
+        }
+        "exec" => s.client.exec(conn, text)?
+        "begin" => s.client.begin(conn)?
+        "commit" => s.client.commit(conn)?
+        "rollback" => s.client.rollback(conn)?
+        "prepare" => s.client.prepare(conn, text)?
+        "execute" => s.client.execute(s.stmt ?? fail .InvalidResponse, [
+            .Int(250), .Text("Café 🦆 東京"), .Double(1.25), .Bool(true), .Null
+        ])?
+        "lossy" => s.client.execute(s.stmt ?? fail .InvalidResponse, [.Double(4503599627370495.5)])?
+        "numeric_text" => s.client.execute(s.stmt ?? fail .InvalidResponse, [.Text(text.clone())])?
+        "stream_prepared" => s.client.stream_prepared(s.stmt ?? fail .InvalidResponse, [
+            .Int(500), .Text("Café 🦆 東京"), .Double(1.25), .Bool(true), .Null
+        ])?
+        "stream" => s.client.stream(conn, text)?
+        "scan" => {
+            let req = s.client.stream(conn, text)?
+            s.auto_read = true
+            req
+        }
+        "next" => s.client.next(s.stream ?? fail .InvalidResponse)?
+        "cancel" => s.client.cancel(conn)?
+        "close_stream" => s.client.close_stream(s.stream ?? fail .InvalidResponse)?
+        "close_statement" => s.client.close_statement(s.stmt ?? fail .InvalidResponse)?
+        "close_connection" => s.client.close_connection(conn)?
+        "insert" => s.client.insert_arrow(conn, text, s.bytes.view_of(), true)?
+        "append" => s.client.insert_arrow(conn, text, s.bytes.view_of(), false)?
+        "register" => s.client.register_file("orders.json", text)?
+        "register_parquet" => s.client.register_file("copy.parquet", s.bytes.view_of())?
+        "read" => s.client.read_file(text)?
+        "drop" => s.client.drop_file(text)?
+        _ => fail .InvalidResponse
+    }
+}
+
+@export("verify_submit")
+pub fn submit(handle: u64, op: [u8], data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let action = std.bytes.to_str(op) ?? return 0
+    let text = std.bytes.to_str(data) ?? return 0
+    let req = request(mut s, action, text) ?? return 0
+    req.id()
+}
+
+priv fn aggregate(mut s: State, data: [u8]) fails { duckdb.web.Error } {
+    let r = duckdb.web.reader(data)?
+    if r.schema().num_fields() != 1 || !(r.schema().fields[0].data_type is .Int64) {
+        fail .InvalidScalar
+    }
+    while true {
+        let more = r.next_layout(data) ?? fail .InvalidArrow
+        let .Some(batch) = more else { break }
+        let values = batch.primitive_view(data, 0) ?? fail .InvalidArrow
+        let total = arrow.sum_i64_view(values) ?? fail .InvalidArrow
+        s.result += total ?? 0
+        s.rows += batch.num_rows()
+    }
+}
+
+@export("duckdb_receive")
+pub fn receive(handle: u64, id: u32, status: u32, resource: u32, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let event = s.client.complete(id, status, resource, data) ?? return false
+    if event.request.id() != id { return false }
+    match event.outcome {
+        .Connected(c) => {
+            s.conn = .Some(c)
+            s.status = "connected"
+        }
+        .Prepared(p) => {
+            s.stmt = .Some(p)
+            s.status = "prepared"
+        }
+        .Opened(cursor) => {
+            let r = duckdb.web.reader(data) ?? return false
+            if r.schema().num_fields() != 1 { return false }
+            s.stream = .Some(cursor)
+            s.result = 0
+            s.rows = 0
+            s.status = "opened"
+            if s.auto_read { let _ = s.client.next(cursor) ?? return false }
+        }
+        .Result => {
+            if s.exact {
+                s.exact = false
+                let integer = try duckdb.web.scalar_bigint(data)
+                match integer {
+                    .Ok(value) => { s.status = value.to_str() }
+                    .Err(error) => { s.status = error.message() }
+                }
+            } else {
+                s.status = "result"
+                s.result = duckdb.web.scalar_i64(data) ?? return false
+            }
+            s.bytes.clear()
+            s.bytes.push_bytes(data)
+        }
+        .Batch => {
+            aggregate(mut s, data) ?? return false
+            s.status = "batch"
+            if s.auto_read {
+                let cursor = s.stream ?? return false
+                let _ = s.client.next(cursor) ?? return false
+            }
+        }
+        .File => {
+            if data.len() < 4 || !data[0..4].eq("PAR1") { return false }
+            s.bytes.clear()
+            s.bytes.push_bytes(data)
+            s.status = "file"
+        }
+        .End => {
+            s.auto_read = false
+            s.status = "end"
+        }
+        .Done => { s.status = "done" }
+        .Cancelled => { s.status = "cancelled" }
+        .CancelRefused => { s.status = "refused" }
+        .Failed(message) => {
+            s.auto_read = false
+            s.exact = false
+            s.status = message.clone()
+        }
+    }
+    true
+}
+
+@export("verify_status")
+pub fn status(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let bytes: [u8] = s.status
+    if out.len() < bytes.len() { return 0 }
+    let _ = std.slice.copy_bytes(mut out[0..bytes.len()], bytes)
+    bytes.len().to_u32()
+}
+
+@export("verify_result")
+pub fn result(handle: u64) -> i64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.result
+}
+
+@export("verify_rows")
+pub fn rows(handle: u64) -> u64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.rows
+}
