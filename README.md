@@ -2,9 +2,9 @@
 
 # duckdb-blood
 
-Embed DuckDB 2.0.1 in a Blood 0.0.22 application and ship one Linux executable. The native client runs in process. Add the SQL and Arrow adapters independently when you need them.
+Embed DuckDB 2.0.1 in a Blood 0.0.22 application and ship one executable. The native client runs in process. Add the SQL and Arrow adapters independently when you need them.
 
-**0.1.0 release candidate** · Linux x86-64 with glibc · [MIT license](LICENSE)
+**0.1.0 release candidate** · Linux x86-64 · Apple Silicon macOS · Windows x64 · [MIT license](LICENSE)
 
 DuckDB's v2 C API is still unstable. The client pins the headers and libraries together and checks the engine version at startup.
 
@@ -31,25 +31,49 @@ test "total sales" {
 }
 ```
 
-## Build the example
+## Run the example
 
-Use a [Blood 0.0.22](https://github.com/anomalyco/blood/tree/v0.0.22) installation for Linux x86-64 (Haswell or Zen class and newer), Clang 16+, a static glibc and libstdc++ toolchain, Bash, Git, curl, tar, gzip, coreutils, util-linux `flock`, binutils and Python 3.9+. The [release checks](RELEASING.md) have additional test dependencies.
+The [sales example](examples/sales/main.blood) opens an in-memory database, inserts two rows and prints `Revenue: 750 cents`. To try a prebuilt example, extract the matching [native build artifact](RELEASING.md#native-binary-bundles), open a terminal in the extracted directory and run `./sales` or `.\sales.exe`. No Blood compiler, DuckDB installation or network access is needed to run it.
+
+## Build from source
+
+Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), Git, curl and Python 3.9+ on the target machine. Use a native shell and the corresponding toolchain.
+
+| Target | Build requirements |
+| --- | --- |
+| Linux x86-64 with AVX2 | Clang 16+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock` and binutils |
+| macOS 15+ on Apple Silicon | Xcode Command Line Tools and an ARM64 terminal |
+| Windows 10/11 x64 with AVX2 | LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK. Blood's [Windows support](https://github.com/anomalyco/blood/blob/v0.0.22/docs/windows-bootstrap.md) is experimental. |
+
+### Linux and macOS
 
 ```sh
 blood pkg fetch
 mkdir -p build
 ./scripts/with-duckdb.sh blood build sales.main --release -o build/sales
 ./build/sales
-./scripts/test.sh
+./scripts/with-duckdb.sh blood test --release
 ```
 
-The [sales example](examples/sales/main.blood) prints `Revenue: 750 cents`. The wrapper downloads the [official DuckDB archives](https://github.com/duckdb/duckdb/releases/tag/v2.0.1) once and verifies pinned SHA-256 digests before extracting them. It reuses the verified library cache under `${XDG_CACHE_HOME:-$HOME/.cache}/duckdb-blood`. The wrapper sets compiler and library paths only for the wrapped command. A system DuckDB installation is unnecessary.
+### Windows
+
+Run these commands in an x64 Developer PowerShell with `clang.exe` and `lld-link.exe` on `PATH`.
+
+```powershell
+blood pkg fetch
+New-Item -ItemType Directory -Force build | Out-Null
+python scripts/with-duckdb.py blood build sales.main --release -o build/sales.exe
+.\build\sales.exe
+python scripts/with-duckdb.py blood test --release
+```
+
+The wrappers download the [official DuckDB archives](https://github.com/duckdb/duckdb/releases/tag/v2.0.1) and check pinned SHA-256 digests. The cache lives under `duckdb-blood` in `~/.cache` on Linux, `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows. Unix builds respect `XDG_CACHE_HOME`. The Windows wrapper also builds a small Clang adapter to match DuckDB's static runtime. The wrappers set paths only for the wrapped command.
 
 ## Use it in your project
 
 1. Put [pkg/duckdb](pkg/duckdb) in your Blood workspace and list it in `workspace.blood`. The [example manifest](examples/sales/package.blood) uses `Dep { name: "duckdb", allow_ffi: true }`.
 2. For an external Git dependency, use a commit containing the release sources. The [consumer manifest template](tests/consumer/package.blood.in) shows the subpaths and capability grants for all three packages. Replace `@URL@` and `@REV@` with the repository URL and full commit ID, remove unwanted adapters and their dependencies, then run `blood pkg lock` and `blood pkg fetch`.
-3. Keep the [build wrapper](scripts/with-duckdb.sh), [static compiler helper](scripts/static-clang) and [shared compiler helper](scripts/shared-clang) together. Invoke the wrapper by path from your application directory, such as `/path/to/duckdb-blood/scripts/with-duckdb.sh blood build app.main --release -o app`.
+3. Keep the matching [scripts directory](scripts) together. Invoke the wrapper by path from your application directory, such as `/path/to/duckdb-blood/scripts/with-duckdb.sh blood build app.main --release -o app`. On Windows use `python C:\path\to\duckdb-blood\scripts\with-duckdb.py blood build app.main --release -o app.exe`.
 
 The native package has no dependencies on Blood SQL or Arrow. The [external application](tests/consumer/main.blood) uses all three packages with a Parquet round trip. See the [native guide](research/developer-experience.md) for configuration, exact type mappings, lifetimes, transactions and bulk inserts.
 
@@ -57,7 +81,7 @@ The native package has no dependencies on Blood SQL or Arrow. The [external appl
 
 **Static is the default.** Call `duckdb.enable_json()?` or `duckdb.enable_parquet()?` before opening the first database to use those extensions. Core functions, including `sum`, are always registered. By default the client disables automatic extension installation. DuckDB can still access files, even for an in-memory database. Keep SQL trusted, use bound parameters and consider `external_access: false`.
 
-**Shared linking is optional.** It shortens the edit loop and lets several applications share the same library. For the shortest edit loop, run the app through the wrapper.
+**Shared linking is available on Linux.** It shortens the edit loop and lets several applications share the same library. For the shortest edit loop, run the app through the wrapper.
 
 ```sh
 blood check examples/sales

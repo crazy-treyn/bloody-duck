@@ -1,4 +1,22 @@
-# Verify a local release
+# Verify a release
+
+## Native binary bundles
+
+Use the [manual GitHub Actions build](.github/workflows/native.yml) to prepare the sales example on Apple Silicon macOS, Windows x64 or both. In Actions select **Native DuckDB examples**, then **Run workflow**. Choose a trusted revision and the platform. There is no automatic trigger. A run uses standard hosted runners and keeps successful artifacts for 14 days. It does not publish a GitHub Release.
+
+For a local build, use a native [development environment](README.md#build-from-source) with Blood 0.0.22 installed from the official archive. Keep the compiler's license and notice files in the installation. Run `python3 scripts/build-native.py` from Linux or macOS, or `python scripts/build-native.py` from an x64 Developer PowerShell on Windows. This builds for the current machine.
+
+The [builder](scripts/build-native.py) compiles the application, inspects the executable, runs it in a fresh directory and checks its exact output. It runs the release suite with the verdict cache disabled and requires every selected test to pass. Each bundle under `build/native/` contains the executable, run instructions, license notices and SHA-256 checksums. The package contains a working example of the embedded client. Link the Blood packages from source for other applications.
+
+| Bundle suffix | Runtime check |
+| --- | --- |
+| `macos-arm64.tar.gz` | ARM64 Mach-O with an ad hoc signature and only system libraries. Requires Apple Silicon and macOS 15+. No Developer ID or notarization. |
+| `windows-x64.zip` | AMD64 PE with system DLL imports only. The C runtime is linked statically. Requires Windows 10/11 x64 with AVX2. No publisher signature. |
+| `linux-x64.tar.gz` | ELF with no interpreter or shared libraries. Built locally on x86-64 Linux with glibc. |
+
+For a downloaded artifact, compare its SHA-256 to the hash printed by the build job before unpacking. In the extracted directory run `./sales` on Unix or `.\sales.exe` in PowerShell. Expect `Revenue: 750 cents` and exit status zero. A Windows Server runner exercises the native Windows ABI. Check on a Windows 10 or 11 desktop before making desktop compatibility claims.
+
+## Linux source release
 
 Use the toolchain listed in the [README](README.md), including Git and binutils. The full verification also needs Clang's address, undefined behavior and thread sanitizer runtimes, an executable temporary filesystem and enough space for several builds. Install Bubblewrap and enable unprivileged user namespaces to run the empty-filesystem check.
 

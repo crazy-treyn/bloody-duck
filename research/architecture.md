@@ -1,6 +1,6 @@
 # Embedded DuckDB for Blood
 
-The driver owns a DuckDB 2.0.1 engine in the application process. The primary target is one executable built with Blood 0.0.22 on Linux x86-64 and glibc. [Building an application](../README.md) uses the precompiled release archives. No database server or engine compilation is required.
+The driver owns a DuckDB 2.0.1 engine in the application process. The default build links DuckDB into a Blood 0.0.22 executable on Linux x86-64 with glibc, Apple Silicon macOS or Windows x64. [Building an application](../README.md) uses the precompiled release archives. No database server or engine compilation is required.
 
 ## Boundaries
 
@@ -20,7 +20,7 @@ The C helpers own pointers, C structs, thread synchronization, length-delimited 
 
 ## Resource ownership
 
-Each database is a separate instance. A mutex protects the shared DuckDB environment and its reference count. This lets DuckDB detect repeated opens of the same canonical database path while any descendant handle is alive. Connections retain the engine instance. Statements, controls, cursors, column batches and Arrow readers also retain the connection owner and environment. The last close releases the underlying state. Blood linear handles express consuming close operations, and [compiler rejection tests](../scripts/test-ownership.sh) check double-close, escaped mutable access and private ABI calls.
+Each database is a separate instance. A POSIX mutex or exclusive Windows SRW lock protects the shared DuckDB environment and its reference count. This lets DuckDB detect repeated opens of the same canonical database path while any descendant handle is alive. Connections retain the engine instance. Statements, controls, cursors, column batches and Arrow readers also retain the connection owner and environment. The last close releases the underlying state. Blood linear handles express consuming close operations, and [compiler rejection tests](../scripts/test-ownership.sh) check double-close, escaped mutable access and private ABI calls.
 
 An active result occupies the connection's execution slot. The driver permits separate workers to use separate connections to the same instance. A control handle can interrupt the current query. Errors are copied into owned Blood diagnostics before native resources are destroyed. Use the [native guide](developer-experience.md) for ownership and configuration details.
 
@@ -48,11 +48,17 @@ The reader uses v2 Arrow execution and fetch. It releases every top-level schema
 
 The writer takes an existing owned record batch. All supported input types use the native collection path with independent offsets for values and validity. Variable-width values use DuckDB’s inline representation or an allocation in the vector’s arena. The writer checks UTF-8, decimal bounds and temporal conversions before executing a single insert. Wrap multiple appends in a transaction for atomicity. The [Arrow guide](../pkg/arrow/README.md) covers the precise type matrix and engine conversions.
 
-Direct registration of Blood-owned buffers and custom functions would require callback entry from DuckDB worker threads, release coordination and cancellation guarantees. Those remain outside this release, along with a connection pool, asynchronous scheduling, nested Arrow layouts and platform-specific builds beyond Linux x86-64.
+Direct registration of Blood-owned buffers and custom functions would require callback entry from DuckDB worker threads, release coordination and cancellation guarantees. Those remain outside this release, along with a connection pool, asynchronous scheduling and nested Arrow layouts.
+
+## Native linkage
+
+The [package manifest](../pkg/duckdb/package.blood) shares C sources and DuckDB archives across the three targets. Linux can also link a shared engine for development. On macOS the engine is static and the standard Apple C and C++ runtimes remain dynamic.
+
+On Windows the DuckDB archives use the static MSVC runtime (`/MT`). Blood 0.0.22 normally builds for the DLL runtime (`/MD`). The [wrapper](../scripts/with-duckdb.py) compiles a [Clang adapter](../scripts/windows-clang.c) for the installed toolchain and uses the Clang driver for the final link. It translates the runtime flags on both compilation and link commands, including the default library exclusions. The Windows manifest defines `DUCKDB_STATIC_BUILD` for the vendored headers. The native bundle check rejects dependencies on DuckDB and Visual C++ runtime DLLs. Recheck these flags and the import list when upgrading Blood or DuckDB.
 
 ## Verification and measurement
 
-The [release gate](../RELEASING.md) rebuilds the source bundle and runs the same tests against both linkage modes. It also checks the compiler boundary, direct native operations, sanitizer builds, installation and a real external consumer. The [build wrapper](../scripts/with-duckdb.sh) verifies downloaded digests. Subsequent runs trust the local compiler user's private cache and compare file metadata to a receipt. Unexpected changes cause a new verification and extraction. This is a speed optimization, with the same trust assumptions as a local object cache.
+The [Linux release gate](../RELEASING.md#linux-source-release) rebuilds the source bundle and runs the same tests against both linkage modes. It also checks the compiler boundary, direct native operations, sanitizer builds, installation and a real external consumer. The [native bundle checks](../RELEASING.md#native-binary-bundles) run on each target. All wrappers verify archive digests before extraction. Linux trusts the local compiler user's private cache and checks metadata against a receipt before reuse. Unexpected changes cause a new verification and extraction. macOS and Windows verify each cached library digest and refuse unexpected files. The locally compiled Windows adapter has its own cache entry keyed by its source and Clang identity.
 
 The [Rust neo harness](https://github.com/duckdb/duckdb-rs/tree/077b7d05521d5f36689c6d68d0da7807755a5122/crates/duckdb-neo/benches) informed fixture design and prepared execution workloads. Go's [mixed-type round trips](https://github.com/duckdb/duckdb-go/blob/ce6885be28983cbf4c65878d1fa3dd7e13175c11/types_test.go), [nested appends](https://github.com/duckdb/duckdb-go/blob/ce6885be28983cbf4c65878d1fa3dd7e13175c11/appender_test.go) and [row and chunk callbacks](https://github.com/duckdb/duckdb-go/blob/ce6885be28983cbf4c65878d1fa3dd7e13175c11/table_udf_test.go) illustrate different workloads. Cross-language comparisons require the same engine, inputs and ownership contract.
 
