@@ -1,0 +1,262 @@
+namespace duckdb
+
+/// A reusable statement retains its session until closed. Bind every distinct
+/// parameter on each execution. Missing values never read session variables.
+pub linear struct Statement {
+    priv handle: u64
+    priv owner: u64
+    priv env: u64
+    priv factory: u64
+    priv arity: u64
+}
+
+pub fn Connection.prepare(conn: Connection, sql: str) -> Statement needs { Engine } fails { Error } {
+    let parsed = parse_one(conn, sql)?
+    defer { let _ = Engine.free_statement(mut parsed) }
+    // A statement can outlive its initial scope and execute within another guard.
+    if transaction_statement(parsed)? { fail invalid("Cannot prepare transaction control SQL") }
+    let err: u64 = 0
+    let factory: u64 = 0
+    let handle: u64 = 0
+    let arity: u64 = 0
+    checked(Engine.param_count(parsed, mut arity, mut err), mut err)?
+    checked(Engine.factory(conn.handle, mut factory, mut err), mut err)?
+    checked(Engine.prepare(conn.handle, parsed, false, mut handle, mut err), mut err)?
+    Engine.retain(conn.env)
+    Engine.owner_retain(conn.owner)
+    Statement { handle, owner: conn.owner, env: conn.env, factory, arity }
+}
+
+pub fn Statement.close(move stmt: Statement) needs { Engine } {
+    let Statement { handle, owner, env, .. } = move stmt
+    let _ = Engine.free_prepared(mut handle)
+    Engine.owner_release(owner)
+    Engine.release(env)
+}
+
+/// Count distinct binding keys. Repeated occurrences of $1 or $name count
+/// once. Each ? introduces a new positional parameter.
+pub fn Statement.parameter_count(stmt: Statement) -> u64 { stmt.arity }
+
+// Without this check DuckDB can fill missing named arguments from SET VARIABLE.
+// DuckDB still verifies the actual binding keys, including non-contiguous $N.
+priv fn check_arity(stmt: Statement, supplied: u64) needs { Engine } fails { Error } {
+    ensure_session(stmt.owner)?
+    let expected = stmt.arity
+    if supplied != expected {
+        fail invalid("Expected $expected bound parameter(s), got $supplied")
+    }
+}
+
+/// Some plans require a fresh bind on every execution even when prepared.
+pub fn Statement.reuses_plan(stmt: Statement) -> bool needs { Engine } fails { Error } {
+    let cached = false
+    let err: u64 = 0
+    checked(Engine.plan_cached(stmt.handle, mut cached, mut err), mut err)?
+    cached
+}
+
+priv fn parameter(factory: u64, value: Value) -> u64 needs { Engine } fails { Error } {
+    parameter_at(factory, value, 0)?
+}
+
+priv fn parameter_at(factory: u64, value: Value, depth: u64) -> u64 needs { Engine } fails { Error } {
+    if depth > 64 { fail invalid("Parameter nesting exceeds 64 levels") }
+    let out: u64 = 0
+    let err: u64 = 0
+    let code = match value {
+        .List(_) | .Array(_) | .Tuple(_) | .Struct(_) | .Map(_) => return nested_parameter(factory, value, depth)?,
+        .Union(_) => fail invalid("Bind the active member and explicitly construct the UNION in SQL"),
+        .Null => Engine.bind_null(factory, mut out, mut err),
+        .Bool(x) => Engine.bind_bool(factory, x, mut out, mut err),
+        .Int(x) => Engine.bind_int(factory, x, mut out, mut err),
+        .UInt(x) => Engine.bind_uint(factory, x, mut out, mut err),
+        .Real(x) => Engine.bind_real(factory, x, mut out, mut err),
+        .Text(x) => Engine.bind_bytes(factory, false, x, mut out, mut err),
+        .Bytes(x) => Engine.bind_bytes(factory, true, x.view_of(), mut out, mut err),
+        .Bit(bits) => {
+            if bits.is_empty() { fail invalid("Expected one or more bits") }
+            for i in 0..bits.len() {
+                if bits.byte(i) != 48 && bits.byte(i) != 49 { fail invalid("Expected a sequence of zeros and ones") }
+            }
+            Engine.bind_bit(factory, bits, mut out, mut err)
+        }
+        .BigNum { negative, magnitude } => Engine.bind_bignum(factory, magnitude.view_of(), negative, mut out, mut err),
+        .HugeInt(x) => Engine.bind_hugeint(factory, x.lower, x.upper, mut out, mut err),
+        .UHugeInt { upper, lower } => Engine.bind_uhugeint(factory, lower, upper, mut out, mut err),
+        .Uuid { upper, lower } => Engine.bind_uuid(factory, upper, lower, mut out, mut err),
+        .Decimal { unscaled, precision, scale } => {
+            let n = Engine.bind_decimal(factory, unscaled.lower, unscaled.upper, precision, scale, mut out, mut err)
+            if n == -2 { fail invalid("Decimal value, precision or scale out of range") }
+            n
+        }
+        .Date(x) => {
+            if x == std.i32.MIN { fail invalid("DATE outside DuckDB range") }
+            Engine.bind_date(factory, x, mut out, mut err)
+        }
+        .Time(x) => {
+            if x < 0 || x > 86400000000 { fail invalid("Time outside 00:00 to 24:00") }
+            Engine.bind_time(factory, x, mut out, mut err)
+        }
+        .TimeNs(x) => {
+            if x < 0 || x > 86400000000000 { fail invalid("Time outside 00:00 to 24:00") }
+            Engine.bind_time_ns(factory, x, mut out, mut err)
+        }
+        .TimeTz { micros, offset_seconds } => {
+            let n = Engine.bind_time_tz(factory, micros, offset_seconds, mut out, mut err)
+            if n == -2 { fail invalid("Time or UTC offset out of range") }
+            n
+        }
+        .Timestamp(x) => Engine.bind_timestamp(factory, x, mut out, mut err),
+        .TimestampS(x) => {
+            if (x < -9223372036854 || x > 9223372036854) && x != std.i64.MAX && x != -std.i64.MAX {
+                fail invalid("Timestamp outside DuckDB's microsecond range")
+            }
+            Engine.bind_timestamp_sec(factory, x, mut out, mut err)
+        }
+        .TimestampMs(x) => {
+            if (x < -9223372036854775 || x > 9223372036854775) && x != std.i64.MAX && x != -std.i64.MAX {
+                fail invalid("Timestamp outside DuckDB's microsecond range")
+            }
+            Engine.bind_timestamp_ms(factory, x, mut out, mut err)
+        }
+        .TimestampNs(x) => Engine.bind_timestamp_ns(factory, x, mut out, mut err),
+        .TimestampTz(x) => Engine.bind_timestamp_tz(factory, x, mut out, mut err),
+        .TimestampTzNs(x) => Engine.bind_timestamp_tz_ns(factory, x, mut out, mut err),
+        .Interval { months, days, micros } => Engine.bind_interval(factory, months, days, micros, mut out, mut err),
+    }
+    checked(code, mut err)?
+    out
+}
+
+priv fn free_parameters(handles: [u64]) needs { Engine } {
+    for h in handles {
+        let cell = h
+        let _ = Engine.free_cell(mut cell)
+    }
+}
+
+// DuckDB copies parameter values when executing. This scope owns all handles,
+// including the prefix already bound if a later conversion fails.
+priv fn execute_prepared(mut stmt: Statement, params: [Value]) -> u64 needs { Engine } fails { Error } {
+    let handles = Vec.with_capacity<u64>(params.len)
+    prepared_with_buffer(mut stmt, params, mut handles)?
+}
+
+priv fn prepared_with_buffer(mut stmt: Statement, params: [Value], mut handles: Vec<u64>) -> u64
+    needs { Engine } fails { Error } {
+    check_arity(stmt, params.len)?
+    handles.clear()
+    defer free_parameters(handles.view_of())
+    for value in params {
+        handles.push(parameter(stmt.factory, value)?)
+    }
+    let result: u64 = 0
+    let err: u64 = 0
+    checked(Engine.run_prepared(stmt.handle, 0, handles.view_of(), mut result, mut err), mut err)?
+    result
+}
+
+pub fn Statement.exec(mut stmt: Statement, params: [Value]) -> u64 needs { Engine } fails { Error } {
+    drain_prepared(execute_prepared(mut stmt, params)?)?
+}
+
+/// Execute once per parameter set and return the total changed-row count.
+/// Stops at the first failure. Wrap the call in Connection.tx for atomicity.
+pub fn Statement.exec_many(mut stmt: Statement, rows: [Vec<Value>]) -> u64 needs { Engine } fails { Error } {
+    let handles = Vec.new<u64>()
+    let total: u64 = 0
+    for row in rows {
+        let result = prepared_with_buffer(mut stmt, row.view_of(), mut handles)?
+        let n = drain_prepared(result)?
+        if n > std.u64.MAX - total { fail invalid("Changed row count overflow") }
+        total += n
+    }
+    total
+}
+
+priv fn drain_prepared(handle: u64) -> u64 needs { Engine } fails { Error } {
+    let result = handle
+    defer { let _ = Engine.free_result(mut result) }
+    let changed: u64 = 0
+    let err: u64 = 0
+    checked(Engine.drain(result, mut changed, mut err), mut err)?
+    changed
+}
+
+pub fn Statement.scalar_i64(mut stmt: Statement, params: [Value]) -> i64 needs { Engine } fails { Error } {
+    let result = execute_prepared(mut stmt, params)?
+    defer { let _ = Engine.free_result(mut result) }
+    scalar_result(result)?
+}
+
+pub fn Connection.exec_params(conn: Connection, sql: str, params: [Value]) -> u64 needs { Engine } fails { Error } {
+    let stmt = conn.prepare(sql)?
+    defer Statement.close(move stmt)
+    stmt.exec(params)?
+}
+
+pub fn Connection.scalar_i64_params(conn: Connection, sql: str, params: [Value]) -> i64 needs { Engine } fails { Error } {
+    let stmt = conn.prepare(sql)?
+    defer Statement.close(move stmt)
+    stmt.scalar_i64(params)?
+}
+
+/// Supply the parameter name without the leading dollar sign. DuckDB matches
+/// names case-insensitively. For gapped indices like $1 and $3, bind "1" and
+/// "3" by name.
+pub struct NamedValue {
+    pub name: str
+    pub value: Value
+}
+
+priv fn identifier_key(name: str) -> str {
+    let key = std.bytes.Bytes.with_capacity(name.len())
+    for i in 0..name.len() { key.push_byte(std.text.ascii_lower(name.byte(i))) }
+    key.to_str() ?? ""
+}
+
+priv fn execute_named(mut stmt: Statement, params: [NamedValue]) -> u64 needs { Engine } fails { Error } {
+    check_arity(stmt, params.len)?
+    let handles = Vec.with_capacity<u64>(params.len)
+    defer free_parameters(handles.view_of())
+    let names = std.bytes.Bytes.new()
+    let seen = std.Set.new<str>()
+    for param in params {
+        if param.name.is_empty() || param.name.contains("\0") || param.name.starts_with("$") {
+            fail invalid("Expected a nonempty parameter name without a prefix or NUL")
+        }
+        if !seen.insert(identifier_key(param.name)) { fail invalid("Duplicate parameter name") }
+        names.push_str(param.name)
+        names.push_byte(0)
+        handles.push(parameter(stmt.factory, param.value)?)
+    }
+    let result: u64 = 0
+    let err: u64 = 0
+    checked(Engine.run_named(stmt.handle, names.view_of(), handles.view_of(), mut result, mut err), mut err)?
+    result
+}
+
+pub fn Statement.scan_named(mut stmt: Statement, params: [NamedValue]) -> Cursor needs { Engine } fails { Error } {
+    reserve_session(stmt.owner)?
+    defer Engine.unreserve(stmt.owner)
+    let result = execute_named(mut stmt, params)?
+    cursor(stmt.env, stmt.owner, result)?
+}
+
+pub fn Statement.query_named(mut stmt: Statement, params: [NamedValue]) -> Rows needs { Engine } fails { Error } {
+    let result = execute_named(mut stmt, params)?
+    let c = cursor(stmt.env, stmt.owner, result)?
+    defer Cursor.close(move c)
+    c.collect()?
+}
+
+pub fn Statement.exec_named(mut stmt: Statement, params: [NamedValue]) -> u64 needs { Engine } fails { Error } {
+    drain_prepared(execute_named(mut stmt, params)?)?
+}
+
+pub fn Statement.scalar_i64_named(mut stmt: Statement, params: [NamedValue]) -> i64 needs { Engine } fails { Error } {
+    let result = execute_named(mut stmt, params)?
+    defer { let _ = Engine.free_result(mut result) }
+    scalar_result(result)?
+}

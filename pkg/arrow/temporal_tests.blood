@@ -1,0 +1,126 @@
+namespace duckdb.arrow
+
+priv fn expect_temporal_error(mut reader: Reader) needs { duckdb.Engine } fails { arrow.Error } {
+    let _ = reader.next_batch() catch {
+        duckdb.Error { code, message } => {
+            assert code == -2
+            assert message.contains("Arrow column 0 row")
+            return
+        }
+        _ => ?
+    }
+    assert false
+}
+
+test "Arrow reader rejects infinities and 24-hour times without treating nulls as values" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        for expr in [
+            "DATE '-infinity'", "DATE 'infinity'", "TIMESTAMP_S '-infinity'", "TIMESTAMP_MS 'infinity'",
+            "TIMESTAMP '-infinity'", "TIMESTAMP_NS 'infinity'", "TIMESTAMPTZ '-infinity'",
+            "TIMESTAMPTZ_NS 'infinity'", "TIME '24:00:00'", "TIME_NS '24:00:00'"
+        ] {
+            let reader = query(mut conn, "SELECT CASE WHEN i=1 THEN $expr ELSE NULL END FROM range(2) t(i)", 2)?
+            defer Reader.close(move reader)
+            expect_temporal_error(mut reader)?
+        }
+        let b = fixture(mut conn, "SELECT NULL::DATE, NULL::TIMESTAMP_NS, NULL::TIME, TIME '23:59:59.999999'")?
+        assert b.column(0).is_null(0) && b.column(1).is_null(0) && b.column(2).is_null(0)
+        if b.column(3) is .Primitive(p) { assert p.i64_at(0) == 86399999999 } else { assert false }
+    }
+}
+
+test "Arrow append rejects sentinel dates timestamps and times at or outside one day" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE dates(v DATE)")?
+        let _ = conn.exec("CREATE TABLE instants(v TIMESTAMP_NS)")?
+        let _ = conn.exec("CREATE TABLE times(v TIME_NS)")?
+        for days in [std.i32.MIN, -std.i32.MAX, std.i32.MAX] {
+            let date = single_value(.Date32, days.to_i64())?
+            let long_date = single_value(.Date64, days.to_i64() * 86400000)?
+            assert (try append(conn, "dates", date)) is .Err(_)
+            assert (try append(conn, "dates", long_date)) is .Err(_)
+        }
+        for ticks in [-std.i64.MAX, std.i64.MAX] {
+            let instant = single_value(.Timestamp { unit: .Nanosecond, timezone: .None }, ticks)?
+            let zoned = single_value(.Timestamp { unit: .Nanosecond, timezone: .Some("UTC") }, ticks)?
+            assert (try append(conn, "instants", instant)) is .Err(_)
+            assert (try append(conn, "instants", zoned)) is .Err(_)
+        }
+        for ticks in [-1i64, 86400000000000i64] {
+            let time = single_value(.Time64 { unit: .Nanosecond }, ticks)?
+            assert (try append(conn, "times", time)) is .Err(_)
+        }
+        for sign in [-1i64, 1i64] {
+            let big_sec = single_value(.Timestamp { unit: .Second, timezone: .None }, sign * 9223372036855)?
+            let big_ms = single_value(.Timestamp { unit: .Millisecond, timezone: .None }, sign * 9223372036854776)?
+            assert (try append(conn, "instants", big_sec)) is .Err(_)
+            assert (try append(conn, "instants", big_ms)) is .Err(_)
+        }
+        let end = single_value(.Time32 { unit: .Second }, 86400)?
+        assert (try append(conn, "times", end)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM dates")? == 0
+        assert conn.scalar_i64("SELECT count(*) FROM times")? == 0
+        assert conn.scalar_i64("SELECT count(*) FROM instants")? == 0
+    }
+}
+
+test "Arrow preserves the finite minimum microsecond and nanosecond instants" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        for unit in [arrow.TimeUnit.Microsecond, arrow.TimeUnit.Nanosecond] {
+            let typ = if unit is .Microsecond { "TIMESTAMP" } else { "TIMESTAMP_NS" }
+            let _ = conn.exec("CREATE OR REPLACE TABLE moments(v $typ)")?
+            let batch = single_value(.Timestamp { unit, timezone: .None }, std.i64.MIN)?
+            assert append(conn, "moments", batch)? == 1
+            let read = fixture(mut conn, "SELECT v FROM moments")?
+            if read.column(0) is .Primitive(p) { assert p.i64_at(0) == std.i64.MIN } else { assert false }
+        }
+    }
+}
+
+test "Arrow temporal checks respect sliced null bitmaps and precede the first insert" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE instants(v TIMESTAMP_NS)")?
+        let dt = arrow.DataType.Timestamp { unit: .Nanosecond, timezone: .None }
+        let bytes = std.bytes.Bytes.new()
+        let mask = std.bytes.Bytes.new()
+        mask.resize(17, 255)
+        mask.set(0, 253)
+        // Element 0 is excluded by the slice. Element 1 is null. Element 129
+        // is an infinity sentinel and must reject the entire insert.
+        for i in 0..130 {
+            let ticks = if i < 2 || i == 129 { std.i64.MAX } else { std.i64.MAX - 1 }
+            bytes.push_u64_le(ticks.to_u64())
+        }
+        let nulls = arrow.NullBuffer.from_buffer(arrow.Buffer.from_bytes(move mask), 0, 130)?
+        let p = arrow.PrimitiveArray.from_parts(dt.clone(), arrow.Buffer.from_bytes(move bytes), move nulls, 0, 130)?
+        let s = arrow.Schema.new([arrow.Field.new("v", move dt, true)])
+        let b = arrow.RecordBatch.new(move s, [.Primitive(move p)])?
+        let invalid = arrow.RecordBatch.into_slice(move b, 1, 129)?
+        assert (try append(conn, "instants", invalid)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM instants")? == 0
+        let valid = arrow.RecordBatch.into_slice(move invalid, 0, 128)?
+        assert append(conn, "instants", valid)? == 128
+        let read = fixture(mut conn, "SELECT v FROM instants ORDER BY v NULLS FIRST")?
+        assert read.num_rows() == 128 && read.column(0).is_null(0)
+        if read.column(0) is .Primitive(out) {
+            assert out.null_count() == 1
+            assert out.i64_at(127) == std.i64.MAX - 1
+        } else { assert false }
+    }
+}

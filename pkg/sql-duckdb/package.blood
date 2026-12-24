@@ -1,0 +1,11 @@
+Package {
+    name: "duckdb.sql"
+    version: "0.1.0"
+    caps: [.Clock]
+    test_caps: [.Fs, .Env]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "duckdb", allow_ffi: true }
+    ]
+}

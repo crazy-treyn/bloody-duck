@@ -1,0 +1,204 @@
+namespace duckdb
+
+test "owned nested results round trip structs, arrays, lists, maps and nulls" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let rows = conn.query("""
+            SELECT {'quoted field': [1,NULL,3], 'name': 'Birch 🌲', 'pair': [4,5]::BIGINT[2]},
+                   MAP(['a', 'b'], [NULL, 'second']), [NULL, NULL], []::INTEGER[],
+                   map()::MAP(VARCHAR, INTEGER), NULL::STRUCT(a INTEGER)
+        """, [])?
+        assert rows.rows[0][5] is .Null
+        let again = conn.query("SELECT ?, ?, ?, ?, ?, ?", rows.rows[0].view_of())?
+        let row = again.rows[0].view_of()
+        let .Struct(fields) = row[0] else { assert false; return }
+        assert fields.len() == 3 && fields[0].name == "quoted field"
+        if fields[0].value is .List(items) {
+            assert items.len() == 3 && items[0] is .Int(1) && items[1] is .Null && items[2] is .Int(3)
+        } else { assert false }
+        if fields[1].value is .Text(name) { assert name == "Birch 🌲" } else { assert false }
+        if fields[2].value is .Array(pair) {
+            assert pair.len() == 2 && pair[1] is .Int(5)
+        } else { assert false }
+        let .Map(entries) = row[1] else { assert false; return }
+        assert entries.len() == 2 && entries[0].value is .Null
+        if entries[0].key is .Text(k) { assert k == "a" } else { assert false }
+        if entries[1].value is .Text(label) { assert label == "second" } else { assert false }
+        if row[2] is .List(items) { assert items.len() == 2 && items[0] is .Null } else { assert false }
+        if row[3] is .List(items) { assert items.is_empty() } else { assert false }
+        if row[4] is .Map(items) { assert items.is_empty() } else { assert false }
+        assert row[5] is .Null
+    }
+}
+
+test "nested primitives retain binary data and exact scalar semantics" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let nested: Value = .Tuple([
+            .Bytes([65, 0, 255]), .Text("ab\0cd"), .UInt(std.u64.MAX), .Bool(true), .Real(3.125),
+            .Decimal { unscaled: HugeInt.from_i64(-1234), precision: 18, scale: 2 }, .Date(42),
+            .TimeTz { micros: 123456, offset_seconds: -3600 },
+            .Interval { months: 2, days: 1, micros: -3 },
+            .Uuid { upper: std.u64.MAX, lower: 12 }, .TimestampNs(-1)
+        ])
+        let result = conn.scalar("SELECT ?", [move nested])?
+        let .Tuple(cells) = result else { assert false; return }
+        assert cells.len() == 11
+        if cells[0] is .Bytes(b) { assert b.len() == 3 && b[1] == 0 && b[2] == 255 } else { assert false }
+        if cells[1] is .Text(s) { assert s == "ab\0cd" } else { assert false }
+        if cells[2] is .UInt(u) { assert u == std.u64.MAX } else { assert false }
+        assert cells[3] is .Bool(true)
+        if cells[4] is .Real(x) { assert x == 3.125 } else { assert false }
+        if cells[5] is .Decimal { unscaled, precision, scale } {
+            assert unscaled == HugeInt.from_i64(-1234) && precision == 18 && scale == 2
+        } else { assert false }
+        assert cells[6] is .Date(42)
+        if cells[7] is .TimeTz { micros, offset_seconds } {
+            assert micros == 123456 && offset_seconds == -3600
+        } else { assert false }
+        if cells[8] is .Interval { months, days, micros } {
+            assert months == 2 && days == 1 && micros == -3
+        } else { assert false }
+        if cells[9] is .Uuid { upper, lower } { assert upper == std.u64.MAX && lower == 12 } else { assert false }
+        if cells[10] is .TimestampNs(ticks) { assert ticks == -1 } else { assert false }
+    }
+}
+
+test "enum labels and active union members retain their names" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TYPE color AS ENUM ('red', 'blue')")?
+        let row = conn.query("SELECT 'blue'::color, union_value(word := 'test')::UNION(i INTEGER, word VARCHAR), ['red'::color]", [])?
+        if row.rows[0][0] is .Text(s) { assert s == "blue" } else { assert false }
+        if row.rows[0][1] is .Union(member) {
+            assert member.view().name == "word"
+            if member.view().value is .Text(s) { assert s == "test" } else { assert false }
+        } else { assert false }
+        if row.rows[0][2] is .List(items) {
+            if items[0] is .Text(s) { assert s == "red" } else { assert false }
+        } else { assert false }
+    }
+}
+
+test "invalid composite parameters release their prefixes and leave statements reusable" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let stmt = conn.prepare("SELECT ?")?
+        defer Statement.close(move stmt)
+        let bad: Vec<Value> = [
+            .Struct([NamedValue { name: "", value: .Int(3) }]),
+            .Struct([NamedValue { name: "a", value: .Int(1) }, NamedValue { name: "a", value: .Int(2) }]),
+            .Map([MapEntry { key: .Int(1), value: .Int(1) }, MapEntry { key: .Int(1), value: .Int(2) }]),
+            .Map([MapEntry { key: .Null, value: .Int(2) }]),
+            .List([.Int(2), .Time(-1)]), .Array([]),
+        ]
+        assert (try stmt.scalar([bad[0].clone()])) is .Err(_)
+        assert (try stmt.scalar([bad[1].clone()])) is .Err(_)
+        assert (try stmt.scalar([bad[2].clone()])) is .Err(_)
+        assert (try stmt.scalar([bad[3].clone()])) is .Err(_)
+        assert (try stmt.scalar([bad[4].clone()])) is .Err(_)
+        assert (try stmt.scalar([bad[5].clone()])) is .Err(_)
+        let deep = Value.Int(1)
+        for _ in 0..64 { deep = .List([move deep]) }
+        assert stmt.scalar([deep.clone()])? is .List(_)
+        deep = .List([move deep])
+        assert (try stmt.scalar([move deep])) is .Err(_)
+        assert stmt.scalar([.Int(42)])? is .Int(42)
+    }
+}
+
+test "dynamic scalar enforces shape and keeps NULL distinct from missing rows" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        assert conn.scalar("SELECT NULL", [])? is .Null
+        assert (try conn.scalar("SELECT 1 WHERE false", [])) is .Err(_)
+        assert (try conn.scalar("SELECT 1, 2", [])) is .Err(_)
+        assert (try conn.scalar("SELECT * FROM range(1000000)", [])) is .Err(_)
+        let stmt = conn.prepare(r"SELECT $name")?
+        defer Statement.close(move stmt)
+        assert stmt.scalar_named([NamedValue { name: "name", value: .Int(42) }])? is .Int(42)
+    }
+}
+
+test "nested nulls and empty groups infer each slot from all siblings" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let stmt = conn.prepare(r"SELECT $1::VARCHAR, typeof($1)")?
+        defer Statement.close(move stmt)
+        for expr in [
+            "[[NULL], ['hi']]", "[['hi'], [NULL]]", "[[], ['hi']]", "[[NULL]::VARCHAR[1], ['hi']::VARCHAR[1]]",
+            "[{'foo': NULL}, {'foo': 'hi'}]", "[{'a': 'hi', 'b': NULL}, {'a': NULL, 'b': 42::BIGINT}]",
+            "[ROW(NULL, 42::BIGINT), ROW('hi', NULL)]", "[NULL::VARCHAR[], ['hi']]",
+            "[MAP(['a'], [NULL]), MAP(['b'], ['hi'])]", "[MAP()::MAP(VARCHAR,VARCHAR), MAP(['b'], ['hi'])]",
+            "[MAP([[]::VARCHAR[]], [[NULL]::VARCHAR[]]), MAP([['b']], [['hi']])]",
+            "[[], [[NULL]], [['hi']]]", "[[NULL], [0.12345::DECIMAL(38,5)]]",
+            "[{'nested': NULL}, {'nested': [{'name': 'hi'}]}]", "[[], []]::INTEGER[][]", "[[NULL], [NULL]]::INTEGER[][]",
+            "[NULL, ['hi', NULL]::VARCHAR[2]]", "[NULL, ROW('hi', 42::BIGINT)]",
+            "[NULL, MAP(['key'], ['hi'])]", "[NULL, {'quoted name': 1::BIGINT}]",
+        ] {
+            let original = conn.query("SELECT x, x::VARCHAR, typeof(x) FROM (SELECT $expr AS x)", [])?
+            let again = stmt.query([original.rows[0][0].clone()])?
+            for i in 0..2 {
+                let .Text(expected) = original.rows[0][i + 1] else { assert false; return }
+                let .Text(actual) = again.rows[0][i] else { assert false; return }
+                assert actual == expected
+            }
+        }
+        let .Text(ty) = conn.scalar("SELECT typeof(?)", [.List([.List([]), .List([.Null])])])? else { assert false; return }
+        assert ty == "INTEGER[][]"
+    }
+}
+
+test "mixed nested types fail locally without implicit rounding" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let stmt = conn.prepare("SELECT ?")?
+        defer Statement.close(move stmt)
+        let big: Value = .Int(9007199254740993)
+        let d: Value = .Decimal { unscaled: HugeInt.from_i64(12345), precision: 38, scale: 5 }
+        let bad: Vec<Value> = [
+            .List([big.clone(), .Null, .Real(1.5)]),
+            .Array([.Real(1.5), big.clone()]),
+            .List([.Int(-1), .UInt(std.u64.MAX)]),
+            .List([.HugeInt(HugeInt { upper: std.i64.MAX, lower: std.u64.MAX }), .UHugeInt { upper: std.u64.MAX, lower: std.u64.MAX }]),
+            .List([d.clone(), .Decimal { unscaled: HugeInt.from_i64(100), precision: 38, scale: 0 }]),
+            .List([d.clone(), .Decimal { unscaled: HugeInt.from_i64(100), precision: 37, scale: 5 }]),
+            .Map([MapEntry { key: big.clone(), value: .Null }, MapEntry { key: .Real(1.25), value: .Int(42) }]),
+            .Map([MapEntry { key: .Int(1), value: .Real(1.25) }, MapEntry { key: .Int(2), value: big.clone() }]),
+            .List([.Array([big.clone()]), .Array([.Real(1.5)])]),
+            .List([.Array([.Int(1)]), .Array([.Int(2), .Int(3)])]),
+            .List([.List([]), .List([.Int(1)]), .List([.Real(2.5)])]),
+            .List([.Struct([NamedValue { name: "n", value: big.clone() }]), .Struct([NamedValue { name: "n", value: .Real(1.5) }])]),
+            .List([.Struct([NamedValue { name: "n", value: .Null }]), .Struct([NamedValue { name: "m", value: .Null }])]),
+            .List([.Tuple([.TimestampNs(123456789)]), .Tuple([.Timestamp(1234)])]),
+        ]
+        for value in bad {
+            let result = try stmt.scalar([value.clone()])
+            if result is .Err(e) { assert e.code == -2 && e.message.contains("exact type") } else { assert false }
+        }
+        let .List(exact) = stmt.scalar([.List([move d, .Null])])? else { assert false; return }
+        let .Decimal { unscaled, precision, scale } = exact[0] else { assert false; return }
+        assert unscaled == HugeInt.from_i64(12345) && precision == 38 && scale == 5
+    }
+}

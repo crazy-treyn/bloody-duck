@@ -1,0 +1,37 @@
+namespace sales
+
+test "total sales" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+
+        let _ = conn.exec("CREATE TABLE sales(cents BIGINT)")?
+        let _ = conn.exec_params("INSERT INTO sales VALUES (?), (?)", [.Int(250), .Int(500)])?
+        assert conn.scalar_i64("SELECT sum(cents)::BIGINT FROM sales")? == 750
+    }
+}
+
+test "prepared atomic batch and cursor from another package" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE sales(cents BIGINT)")?
+        let changed = conn.tx { tx: duckdb.Connection =>
+            let stmt = tx.prepare("INSERT INTO sales VALUES (?)")?
+            defer duckdb.Statement.close(move stmt)
+            let rows: Vec<Vec<duckdb.Value>> = [[.Int(250)], [.Int(500)]]
+            stmt.exec_many(rows.view_of())?
+        }?
+        assert changed == 2
+        let c = conn.scan("SELECT cents FROM sales")?
+        defer duckdb.Cursor.close(move c)
+        let col = c.index_of("cents")?
+        let total: i64 = 0
+        while c.next()? { total += c.sum_i64(col)? }
+        assert total == 750
+    }
+}

@@ -1,0 +1,89 @@
+namespace duckdb.arrow
+
+priv fn append_error(message: str) -> duckdb.Error {
+    duckdb.Error { code: -2, message: message.clone() }
+}
+
+priv fn validate_name(name: str) fails { duckdb.Error } {
+    if name.is_empty() || name.contains("\0") { fail append_error("Empty or NUL-containing Arrow destination identifier") }
+}
+
+// Determine the SQL type of each source vector before staging any rows.
+// Destination columns may differ, in which case DuckDB applies INSERT casts.
+priv fn source_type(field: arrow.Field) -> duckdb.ColumnType fails { duckdb.Error } {
+    for entry in field.metadata {
+        if entry.key == "ARROW:extension:name" {
+            fail append_error("Unsupported Arrow extension in column ${field.name}")
+        }
+    }
+    match field.data_type {
+        .Null => .Int32
+        .Boolean => .Boolean
+        .Int8 => .Int8
+        .Int16 => .Int16
+        .Int32 => .Int32
+        .Int64 => .Int64
+        .UInt8 => .UInt8
+        .UInt16 => .UInt16
+        .UInt32 => .UInt32
+        .UInt64 => .UInt64
+        .Float32 => .Float32
+        .Float64 => .Float64
+        .Utf8 | .LargeUtf8 => .Text
+        .Binary | .LargeBinary => .Bytes
+        .Date32 | .Date64 => .Date
+        .Time32 { .. } => .Time
+        .Time64 { unit } => if unit is .Nanosecond { .TimeNs } else { .Time }
+        .Timestamp { unit, timezone } => {
+            if timezone is .Some(zone) && !zone.is_empty() {
+                if unit is .Nanosecond { .TimestampTzNs } else { .TimestampTz }
+            } else {
+                match unit {
+                    .Second => .TimestampS
+                    .Millisecond => .TimestampMs
+                    .Microsecond => .Timestamp
+                    .Nanosecond => .TimestampNs
+                }
+            }
+        }
+        .Decimal128 { precision, scale } => {
+            if precision == 0 || precision > 38 || scale < 0 || scale.to_u8() > precision {
+                fail append_error("Unsupported decimal precision or scale in column ${field.name}")
+            }
+            .Decimal { precision, scale: scale.to_u8() }
+        }
+        _ => fail append_error("Unsupported Arrow input type in column ${field.name}")
+    }
+}
+
+/// Insert an owned RecordBatch by column name in one atomic statement.
+/// The collection stages the entire input and releases it before returning.
+pub fn append(conn: duckdb.Connection, table: str, batch: arrow.RecordBatch) -> u64
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    let width = batch.num_columns()
+    if width == 0 || width > 65535 { fail append_error("Arrow input requires 1 to 65535 columns") }
+    validate_name(table)?
+    let types = Vec.with_capacity<duckdb.ColumnType>(width)
+    let names = Vec.with_capacity<str>(width)
+    for i in 0..width {
+        let field = batch.schema().fields[i]
+        validate_name(field.name)?
+        names.push(field.name.clone())
+        types.push(source_type(field)?)
+        if batch.column(i) is .Primitive(p) { check_temporal(p, i)? }
+    }
+    if batch.num_rows() == 0 { return 0 }
+    let columns = conn.column_batch(types.view_of())?
+    defer duckdb.ColumnBatch.close(move columns)
+    let scratch = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < batch.num_rows() {
+        let remaining = batch.num_rows() - at
+        let n = if remaining < columns.capacity() { remaining } else { columns.capacity() }
+        for col in 0..width {
+            write_column(mut columns, col, batch.column(col), types[col], at, n, mut scratch)?
+        }
+        at += n
+    }
+    conn.insert_columns(table, names.view_of(), mut columns)?
+}

@@ -1,0 +1,13 @@
+Package {
+    name: "duckdb"
+    version: "0.1.0"
+    src: "src"
+    test_caps: [.Fs, .Env, .Clock]
+    ffi: Ffi {
+        symbols: ["duckdb_v2_*", "bloodduck_*"]
+        linux: Link {
+            c_sources: ["src/bridge.c", "src/params.c", "src/arrow.c", "src/columns.c", "src/nested.c", "src/bulk.c", "src/json.c", "src/parquet.c"]
+            libs: ["duckdb_static", "core_functions_extension", "parquet_extension", "json_extension", "stdc++", "m"]
+        }
+    }
+}

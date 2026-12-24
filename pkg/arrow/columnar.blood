@@ -1,0 +1,69 @@
+namespace duckdb.arrow
+
+// check_temporal has checked every valid row in the slice. Read only those
+// rows here. Arbitrary null payloads can overflow even a correct scale factor.
+priv fn convert_temporal(p: arrow.PrimitiveArray, kind: duckdb.ColumnType, start: u64, count: u64,
+                         mut scratch: std.bytes.Bytes) -> bool {
+    let factor: i64 = match p.data_type() {
+        .Date64 => {
+            scratch.clear()
+            for row in start..(start + count) {
+                let days = if p.is_valid(row) { p.i64_at(row) / 86400000 } else { 0 }
+                scratch.push_u32_le(days.to_u32())
+            }
+            return true
+        }
+        .Time32 { unit } => timestamp_factor(unit)
+        .Timestamp { unit, .. } => if kind is .TimestampTz { timestamp_factor(unit) } else { 1 }
+        _ => 1
+    }
+    if factor == 1 { return false }
+    scratch.clear()
+    for row in start..(start + count) {
+        let value = if !p.is_valid(row) {
+            0i64
+        } else if p.byte_width() == 4 {
+            p.i32_at(row).to_i64()
+        } else {
+            p.i64_at(row)
+        }
+        scratch.push_u64_le((value * factor).to_u64())
+    }
+    true
+}
+
+// Primitive raw values are already sliced. Other buffers retain independent
+// offsets into the original storage. Nothing here outlives the column write.
+priv fn write_column(mut columns: duckdb.ColumnBatch, i: u64, array: arrow.Array,
+                     kind: duckdb.ColumnType, start: u64, count: u64, mut scratch: std.bytes.Bytes)
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    match array {
+        .Null(_) => {
+            // DuckDB v2 needs a concrete type even for a column of NULLs.
+            scratch.clear()
+            scratch.resize(count * 4, 0)
+            columns.write_buffers(i, .Int32, count, scratch.view_of(), 0, scratch.view_of(), 0)?
+        }
+        .Boolean(b) => {
+            let nulls = b.nulls_view()
+            columns.write_buffers(i, kind, count, b.values_bytes(), b.offset() + start,
+                                  nulls.raw_bytes(), nulls.bit_offset() + start)?
+        }
+        .Primitive(p) => {
+            let nulls = p.nulls_view()
+            if convert_temporal(p, kind, start, count, mut scratch) {
+                columns.write_buffers(i, kind, count, scratch.view_of(), 0,
+                                      nulls.raw_bytes(), nulls.bit_offset() + start)?
+            } else {
+                columns.write_buffers(i, kind, count, p.raw_values(), start,
+                                      nulls.raw_bytes(), nulls.bit_offset() + start)?
+            }
+        }
+        .Binary(b) => {
+            let nulls = b.nulls_view()
+            columns.write_binary(i, kind, count, b.offsets_bytes(), b.is_large(), b.offset() + start,
+                                 b.data_bytes(), nulls.raw_bytes(), nulls.bit_offset() + start)?
+        }
+        _ => fail append_error("Unexpected Arrow column layout")
+    }
+}

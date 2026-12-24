@@ -1,0 +1,59 @@
+# Benchmarks
+
+## Compile and edit times
+
+Run [compile.py](compile.py) on Linux x86-64 with the project's build dependencies, Python 3 and binutils. The default runs three trials for each profile. A shorter invocation focuses on the static development loop.
+
+```sh
+./bench/compile.py
+./bench/compile.py --mode static --profile dev --samples 1
+```
+
+The script copies the workspace into a temporary directory, fetches the locked packages, prepares the requested DuckDB libraries and removes the copy on exit. It leaves the working tree untouched. Each trial uses a fresh Blood database, object cache and output path.
+
+- **Clean** measures the first build with the compiler, standard library, packages and DuckDB archives already installed. Filesystem caches remain warm.
+- **Unchanged** immediately repeats the command with the same output path and unchanged source.
+- **Edit** changes one output literal in `sales.main` and repeats the command. Every build must pass an ELF dependency check and print the expected text, including the edited literal. Execution and verification are outside the timer.
+
+The total includes the [build wrapper](../scripts/with-duckdb.sh), compilation and linking. A temporary shim in `COMPILER_PATH` times the underlying `ld.lld` or `ld` process, including when Blood invokes the linker directly. The link median is part of the total. Other work such as setting up linker inputs and publishing the executable contributes to the total. The script requires one measured link per build and fails on unsupported linker configurations.
+
+The `check` rows time `blood check examples/sales` separately, without the wrapper or a link. Compare medians on the same idle machine. Set `TMPDIR` to an executable directory on the filesystem where you normally build to include its I/O cost.
+
+## Streaming BIGINT benchmark
+
+From the repository root run `./bench/run.sh` on Linux x86-64 glibc. Install the project's normal static build dependencies and Python 3. The script uses the verified DuckDB 2.0.1 archives, compiles release binaries in a temporary directory and deletes them on exit. To reduce scheduling noise on Linux, run `taskset -c N ./bench/run.sh` with an allowed, idle logical CPU number in place of N.
+
+Both clients open an in-memory database, set one engine thread and repeatedly run the same statement.
+
+```sql
+SELECT i FROM range(1000000) t(i)
+```
+
+Every pass checks 1,000,000 rows and the checksum 499,999,500,000, including warmups. Timing starts before parsing the SQL and ends after releasing the result. It includes statement execution, schema discovery, fetching all chunks and summing the values on the client. Database startup, thread configuration and printing are outside the timer.
+
+- [Direct C](native.c) calls the DuckDB v2 API. It checks the schema and vector size, handles selections and validity, and accumulates into a 128-bit subtotal per chunk.
+- [Blood](main.blood) uses the public cursor API. Blood drives the fetch loop and calls `Cursor.sum_i64` once per chunk. This method invokes the driver's [C vector kernel](../pkg/duckdb/src/columns.c). Neither path allocates an owned result row for every value.
+
+The runner launches C, Blood, Blood, C sequentially. Each process discards five warmups and records 25 scans with a monotonic clock. It reports the median, nearest-rank p95 and median throughput from the resulting 50 samples per implementation. A ratio of 1.05 means Blood's median elapsed time was 5% longer for this run.
+
+This is a narrow end-to-end comparison of a generated, non-null numeric column. It does not isolate FFI overhead or predict performance for file I/O, Arrow conversion, prepared statements, inserts or owned rows. Repeat on an idle machine before drawing conclusions about small differences.
+
+## Peak memory during a long scan
+
+Run [streaming.py](streaming.py) with `./bench/streaming.py` on Linux after `blood pkg fetch`. The runner builds one static executable and launches a fresh process for each sample. It alternates the engine default and `SET max_streaming_buffer_size = '256KB'` in default, tuned, tuned, default order twice. Each process opens its own in-memory database with one thread, a 32MB buffer manager limit and external access disabled. It scans 100,000,000 BIGINTs and verifies the row count and sum of 4,999,999,950,000,000.
+
+Scan time includes execution, fetching, summing and closing the cursor. Peak resident memory comes from Linux `wait4` for the entire process, including startup, mapped code, DuckDB and allocator overhead. There are no warmups. A fresh process prevents a previous scan's peak from contaminating the next reading. Linux can include memory inherited before the executable starts, so the runner rejects peaks at or below the Python launcher's own high-water mark. Run it directly from a shell. Expect peak memory to exceed the buffer manager limit. A queue target does not set a hard bound on resident memory. Try both settings on your own workload before tuning a connection.
+
+## Application workloads
+
+Run [workloads.sh](workloads.sh) with `./bench/workloads.sh` from the repository root after `blood pkg fetch`. The script builds the [Blood benchmark](workloads.blood) with static linking and release optimization. The ten paths share one in-memory connection with a single DuckDB thread. Each path has three checked warmups and 24 measured samples. The order rotates within each workload with multiple paths. Setup and reporting happen outside the timers.
+
+| Workload | Work per timed sample | Verification |
+| --- | --- | --- |
+| Lookups | 64 single-row queries on the same sequence of keys in an 8,192-row table with a primary key. Compare preparing on every call with reusing one statement. | Each price is checked against a formula inside the loop. |
+| Writes | 256 two-column rows in one `Connection.tx`, including commit. Compare 256 single-row calls with four 64-row calls through `Statement.exec_many`. Both reuse a prepared statement and prebuilt parameter sets. A third path inserts two prebuilt slices and includes construction, binding and release of a fresh `ColumnBatch` in the timer. | After timing, check the change count, table count and exact contents using `EXCEPT ALL`, then empty the table. |
+| Mixed Arrow writes | 8,192 prebuilt rows of BIGINT, nullable UTF-8, nullable BLOB with embedded NULs, DECIMAL(20,3) and DATE. Include the entire transaction and commit. | Verify the count and compare all output to the original table using `EXCEPT ALL`. |
+| Arrow writes | One prebuilt 1,000,000-row slice starting at offset 7 with BIGINT, INTEGER, nullable DOUBLE and nullable BOOLEAN. Include staging and autocommit. | Verify the row count and every value, null and distinct key, then clear the table outside the timer. |
+| Reads | 100,000 rows with two BIGINT columns, one nullable. Run the same query using cursor vector sums, owned Arrow batches of up to 16,384 rows or fully materialized rows. Include reading, summing and releasing the result. | Check the row count and both sums against 4,999,950,000 and 12,000,080,000. |
+
+The p50 and nearest-rank p95 are elapsed milliseconds per complete sample. Throughput divides rows per sample by median elapsed time. A lookup returns one row. The three read paths provide different ownership guarantees, so their times include different copying and allocation costs. Compare repeats on the same idle host. In-memory inserts exclude persistent storage costs.

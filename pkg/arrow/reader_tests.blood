@@ -1,0 +1,306 @@
+namespace duckdb.arrow
+
+test "Arrow batches preserve nulls, text, booleans and 64-bit values" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = query(mut conn, "SELECT i AS n, CASE WHEN i=1 THEN NULL ELSE 'café' END AS label, i=2 AS flag FROM range(3) t(i)", 128)?
+        defer Reader.close(move reader)
+        assert reader.schema().fields[1].name == "label"
+        let .Some(batch) = reader.next_batch()? else {
+            assert false
+            return
+        }
+        assert batch.num_rows() == 3
+        assert reader.next_batch()? is .None
+        assert reader.next_batch()? is .None
+        assert batch.column(1).is_null(1)
+        if batch.column(1) is .Binary(b) {
+            assert b.get_str(2)? == .Some("café")
+        } else { assert false }
+        if batch.column(2) is .Boolean(b) {
+            assert b.get(2) == .Some(true)
+        } else { assert false }
+        if batch.column(0) is .Primitive(p) {
+            assert p.i64_at(2) == 2
+        } else { assert false }
+    }
+}
+
+test "Arrow exports one million rows in bounded batches" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = query(mut conn, "SELECT i FROM range(1000000) t(i)", 32000)?
+        defer Reader.close(move reader)
+        let total: i64 = 0
+        let rows: u64 = 0
+        while reader.next_batch()? is .Some(batch) {
+            assert batch.num_rows() <= 32000
+            rows += batch.num_rows()
+            if batch.column(0) is .Primitive(p) {
+                for i in 0..p.len() { total += p.i64_at(i) }
+            } else { assert false }
+        }
+        assert rows == 1000000
+        assert total == 499999500000
+    }
+}
+
+priv fn read_one(mut conn: duckdb.Connection, sql: str) -> Option<arrow.RecordBatch>
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    let reader = query(mut conn, sql, 8)?
+    defer Reader.close(move reader)
+    reader.next_batch() catch { _ => fail unsupported("invalid batch") }
+}
+
+test "Arrow closes on early exit, unsupported schemas and empty results" {
+    assert data_type("n")? is .Null
+    for fmt in ["d:0,0,32", "d:10,0,32", "d:19,2,64", "d:39,0,128", "d:8,9,128",
+                "d:8,-1,128", "d:1,0,256", "d:38,0", "ts", "tsx:", "vu", "vz", "+l"] {
+        assert (try data_type(fmt)) is .Err(_)
+    }
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        assert read_one(mut conn, "SELECT 1 WHERE false")? is .None
+        assert (try read_one(mut conn, "SELECT [1,2] AS nested")) is .Err(_)
+        assert (try read_one(mut conn, "SELECT 1; SELECT 2")) is .Err(_)
+        let .Some(batch) = read_one(mut conn, "SELECT * FROM range(10000)")? else {
+            assert false
+            return
+        }
+        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+        assert batch.num_rows() == 8
+        if batch.column(0) is .Primitive(p) {
+            assert p.i64_at(7) == 7
+        } else { assert false }
+    }
+}
+
+test "Arrow prepared queries preserve DECIMAL precision, dates and timestamp units" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let stmt = conn.prepare("SELECT ?::DECIMAL(12, 2) AS price, DATE '2025-05-03' AS d, TIMESTAMP '2025-05-03 13:14:15' AS ts")?
+        defer duckdb.Statement.close(move stmt)
+        for price in [12i64, 42i64] {
+            let reader = query_prepared(mut stmt, [.Int(price)], 0)?
+            defer Reader.close(move reader)
+            let .Some(batch) = reader.next_batch()? else {
+                assert false
+                return
+            }
+            assert batch.schema().fields[0].data_type == arrow.DataType.Decimal128 { precision: 12, scale: 2 }
+            assert batch.schema().fields[1].data_type is .Date32
+            assert batch.schema().fields[2].data_type is .Timestamp { .. }
+            if batch.column(0) is .Primitive(p) {
+                let (lo, hi) = p.decimal128_at(0)
+                assert hi == 0
+                assert lo == price.to_u64() * 100
+            } else { assert false }
+        }
+    }
+}
+
+priv fn detached_reader() -> Reader needs { duckdb.Engine } fails { duckdb.Error } {
+    let db = duckdb.open_memory()?
+    defer duckdb.Database.close(move db)
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+    let stmt = conn.prepare("SELECT i, CAST(? AS VARCHAR) AS label FROM range(32) t(i)")?
+    defer duckdb.Statement.close(move stmt)
+    query_prepared(mut stmt, [.Text("hello")], 16)?
+}
+
+test "Arrow result outlives statement and connection and interoperates with Blood IPC" {
+    provide { duckdb.Engine } {
+        let reader = detached_reader()?
+        defer Reader.close(move reader)
+        let writer = arrow.StreamWriter.new(reader.schema().to_owned())?
+        while reader.next_batch()? is .Some(batch) {
+            writer.write_batch(batch)?
+        }
+        let bytes = arrow.StreamWriter.finish(move writer)
+        let (schema, batches) = arrow.read_stream(bytes.view_of())?
+        assert schema.fields[1].name == "label"
+        assert batches.len() == 2
+        assert arrow.sum_i64(batches[0].column(0))? == .Some(120)
+        assert arrow.sum_i64(batches[1].column(0))? == .Some(376)
+    }
+}
+
+test "sum in Arrow" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let stmt = conn.prepare("SELECT i FROM range(?) t(i)")?
+        defer duckdb.Statement.close(move stmt)
+        let reader = duckdb.arrow.query_prepared(mut stmt, [.Int(1000)], 128)?
+        defer duckdb.arrow.Reader.close(move reader)
+
+        let total: i64 = 0
+        while reader.next_batch()? is .Some(batch) {
+            total += (arrow.sum_i64(batch.column(0))? ?? 0)
+        }
+        assert total == 499500
+    }
+}
+
+test "Arrow rejects ambiguous 128-bit integers and accepts explicit decimal casts" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        assert (try read_one(mut conn, "SELECT sum(i) FROM range(5) t(i)")) is .Err(_)
+        assert (try read_one(mut conn, "SELECT '340282366920938463463374607431768211455'::UHUGEINT")) is .Err(_)
+        let .Some(b) = read_one(mut conn, "SELECT sum(i)::DECIMAL(38,0) FROM range(5) t(i)")? else {
+            assert false
+            return
+        }
+        if b.column(0) is .Primitive(p) {
+            let (lo, hi) = p.decimal128_at(0)
+            assert lo == 10 && hi == 0
+        } else { assert false }
+    }
+}
+
+test "Arrow 1.5 narrow decimals widen with their sign scale and validity preserved" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("SET arrow_output_version='1.5'")?
+        let .Some(b) = read_one(mut conn, """
+            SELECT (i * 12345.67)::DECIMAL(7,2) AS small,
+                   (i * 123456789123.456)::DECIMAL(15,3) AS big
+            FROM (VALUES (-1), (NULL), (1)) t(i)
+        """)? else { assert false; return }
+        assert b.schema().fields[0].data_type == arrow.DataType.Decimal128 { precision: 7, scale: 2 }
+        assert b.schema().fields[1].data_type == arrow.DataType.Decimal128 { precision: 15, scale: 3 }
+        for i in 0..2 {
+            let n = if i == 0 { 1234567i64 } else { 123456789123456i64 }
+            assert b.column(i).is_null(1)
+            if b.column(i) is .Primitive(p) {
+                let (neg, neg_hi) = p.decimal128_at(0)
+                let (pos, pos_hi) = p.decimal128_at(2)
+                assert neg == (-n).to_u64() && neg_hi == -1
+                assert pos == n.to_u64() && pos_hi == 0
+            } else { assert false }
+        }
+    }
+}
+
+test "Arrow time-with-offset follows DuckDB settings and lossless mode refuses extension layouts" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let sql = "SELECT TIMETZ '12:34:56.123456+03:00'"
+        let .Some(b) = read_one(mut conn, sql)? else { assert false; return }
+        assert b.schema().fields[0].data_type == arrow.DataType.Time64 { unit: .Microsecond }
+        if b.column(0) is .Primitive(p) {
+            // DuckDB default Arrow export keeps the local time, dropping +03.
+            assert p.i64_at(0) == 45296123456
+        } else { assert false }
+        let _ = conn.exec("SET arrow_lossless_conversion=true")?
+        assert (try read_one(mut conn, sql)) is .Err(_)
+        assert (try read_one(mut conn, "SELECT 1::HUGEINT")) is .Err(_)
+        assert read_one(mut conn, "SELECT TIMETZ '12:34:56+03'::VARCHAR")? is .Some(_)
+    }
+}
+
+test "Arrow 64-bit offsets and nullable bitmaps cross vector boundaries" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("SET arrow_large_buffer_size=true")?
+        let reader = query(mut conn, """
+            SELECT CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END AS flag,
+                   CASE WHEN i%3=0 THEN NULL ELSE 'a' || chr(0) || 'Δ' END AS text_value,
+                   CASE WHEN i%2=0 THEN from_hex('') ELSE from_hex('00ff') END AS bytes_value,
+                   NULL::BIGINT AS always_null
+            FROM range(4105) t(i)
+        """, 2051)?
+        defer Reader.close(move reader)
+        assert reader.schema().fields[1].data_type is .LargeUtf8
+        assert reader.schema().fields[2].data_type is .LargeBinary
+        let rows: u64 = 0
+        while reader.next_batch()? is .Some(batch) {
+            assert batch.num_rows() <= 2051
+            for i in 0..batch.num_rows() {
+                let idx = rows + i
+                assert batch.column(3).is_null(i)
+                if batch.column(0) is .Boolean(b) {
+                    if idx % 7 == 0 { assert b.get(i) is .None }
+                    else { assert b.get(i) == .Some(idx % 2 == 0) }
+                } else { assert false }
+                if batch.column(1) is .Binary(t) {
+                    if idx % 3 == 0 { assert t.get_str(i)? is .None }
+                    else { assert t.get_str(i)? == .Some("a\0Δ") }
+                } else { assert false }
+                if batch.column(2) is .Binary(b) {
+                    let bytes = b.bytes_at(i)
+                    if idx % 2 == 0 { assert bytes.len == 0 }
+                    else { assert bytes.len == 2 && bytes[0] == 0 && bytes[1] == 255 }
+                } else { assert false }
+            }
+            rows += batch.num_rows()
+        }
+        assert rows == 4105
+    }
+}
+
+test "Arrow cannot skip a failed batch and the connection is reusable on close" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_with(":memory:", duckdb.Config { threads: 1 })?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = query(mut conn, "SELECT CASE WHEN i=0 THEN error('broken row') ELSE i END FROM range(10000) t(i)", 512)?
+        let first: Option<Option<arrow.RecordBatch>> = try reader.next_batch()
+        let second: Option<Option<arrow.RecordBatch>> = try reader.next_batch()
+        Reader.close(move reader)
+        assert first is .None && second is .None
+        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+    }
+}
+
+test "deferred Arrow schemas retain the first batch and handle empty output" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_with(":memory:", duckdb.Config { threads: 1 })?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let sql = "PIVOT (SELECT i, 'k' AS col, i AS n FROM range(6001) t(i)) ON col USING max(n)"
+        assert read_one(mut conn, "SELECT * FROM ($sql) WHERE false")? is .None
+        let stmt = conn.prepare(sql)?
+        defer duckdb.Statement.close(move stmt)
+        let reader = query_prepared(mut stmt, [], 37)?
+        defer Reader.close(move reader)
+        assert reader.schema().fields[1].name == "k"
+        let total: i64 = 0
+        let rows: u64 = 0
+        while reader.next_batch()? is .Some(batch) {
+            assert batch.num_rows() <= 37
+            rows += batch.num_rows()
+            total += (arrow.sum_i64(batch.column(1))? ?? 0)
+        }
+        assert rows == 6001 && total == 18003000
+    }
+}

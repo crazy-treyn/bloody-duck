@@ -1,0 +1,275 @@
+namespace duckdb.sql
+
+@derive(sql.Row)
+priv struct Sale {
+    pub name: str
+    pub cents: i64
+    pub note: Option<str>
+}
+
+test "typed SQL binds text and decodes nullable columns by name" {
+    provide { duckdb.Engine, Memory } {
+        assert sql.Db.dialect() == sql.Dialect.Duckdb
+        sql.exec_script("CREATE TABLE sales(name VARCHAR, cents BIGINT, note VARCHAR); CREATE TEMP TABLE more(n BIGINT)")?
+        let name = "O'Brien"
+        let price: i64 = 250
+        assert sql"INSERT INTO sales VALUES ($name, $price, NULL)".exec()? == 1
+        let sale = sql"SELECT note, name, cents FROM sales WHERE name = $name".query_one<Sale>()?
+        assert sale.name == name
+        assert sale.cents == price
+        assert sale.note is .None
+        assert sql"SELECT count(*) FROM more".scalar<i64>()? == 0
+        assert sql"SELECT * FROM sales".query_as<Sale>()?.len() == 1
+    }
+}
+
+test "managed transactions pin a session and reject savepoints before engine execution" {
+    provide { duckdb.Engine, Memory } {
+        sql.exec_script("CREATE TABLE numbers(n BIGINT)")?
+        let id = sql.Db.begin(.Immediate)?
+        let _ = sql.Db.run(.In(id), .Exec, "INSERT INTO numbers VALUES (?)", [sql.int(7)], 0)?
+        assert (try sql.Db.run_savepoint(id, .Save, 1)) is .Err(sql.Error.Usage)
+        assert (try sql.Db.run(.In(id), .Exec, "/* managed */ COMMIT", [], 0)) is .Err(sql.Error.Usage)
+        assert (try sql.Db.run(.Auto, .Query, "SELECT 1", [], 0)) is .Err(sql.Error.Busy)
+        sql.Db.commit(id)?
+        assert sql"SELECT n FROM numbers".scalar<i64>()? == 7
+        let other = sql.Db.begin(.Deferred)?
+        assert other != id
+        let _ = sql.Db.run(.In(other), .Exec, "DELETE FROM numbers", [], 0)?
+        sql.Db.rollback(other)?
+        assert sql"SELECT count(*) FROM numbers".scalar<i64>()? == 1
+    }
+}
+
+test "transaction handles cannot be replayed against another layer" {
+    provide { duckdb.Engine } {
+        let stale = provide { Memory } {
+            let id = sql.Db.begin(.Deferred)?
+            sql.Db.rollback(id)?
+            id
+        }
+        provide { Memory } {
+            let current = sql.Db.begin(.Deferred)?
+            assert current != 0 && current != stale
+            assert (try sql.Db.run(.In(stale), .Exec, "SELECT 1", [], 0)) is .Err(sql.Error.Transaction)
+            assert (try sql.Db.run_batch(.In(stale), [])) is .Err(sql.Error.Transaction)
+            assert (try sql.Db.commit(stale)) is .Err(sql.Error.Transaction)
+            assert (try sql.Db.rollback(stale)) is .Err(sql.Error.Transaction)
+            assert (try sql.Db.run_batch(.Auto, [])) is .Err(sql.Error.Busy)
+            assert sql.Db.run_batch(.In(current), [])?.is_empty()
+            sql.Db.rollback(current)?
+            assert (try sql.Db.run_batch(.In(current), [])) is .Err(sql.Error.Transaction)
+        }
+    }
+}
+
+test "all SQL entry points reject transaction control before any writes" {
+    provide { duckdb.Engine, Memory } {
+        sql.exec_script("CREATE TABLE actions(name VARCHAR)")?
+        for command in ["/* setup */ BEGIN", "START TRANSACTION", "END", "ABORT", "EXPLAIN ANALYZE BEGIN", "IMPORT DATABASE 'unopened'", "PRAGMA import_database('unopened')"] {
+            assert (try sql.exec(command, [])) is .Err(sql.Error.Usage)
+            assert (try sql.Db.run(.Auto, .Query, command, [], 0)) is .Err(sql.Error.Usage)
+            assert (try sql.exec_script("INSERT INTO actions VALUES ('script'); $command;")) is .Err(sql.Error.Usage)
+            assert (try sql.Db.run_batch(.Auto, [
+                sql.BatchOp { kind: .Exec, sql: "INSERT INTO actions VALUES ('batch')", params: [] },
+                sql.BatchOp { kind: .Exec, sql: command.clone(), params: [] }
+            ])) is .Err(sql.Error.Usage)
+        }
+        assert sql"SELECT count(*) FROM actions".scalar<i64>()? == 0
+        sql.exec_script("/* BEGIN */ INSERT INTO actions VALUES ('; COMMIT'); -- ROLLBACK")?
+        let id = sql.Db.begin(.Deferred)?
+        let _ = sql.Db.run(.In(id), .Exec, "DELETE FROM actions", [], 0)?
+        assert (try sql.Db.run(.In(id), .Query, "EXPLAIN (ANALYZE TRUE) COMMIT", [], 0)) is .Err(sql.Error.Usage)
+        assert (try sql.exec_script("ROLLBACK")) is .Err(sql.Error.Busy)
+        sql.Db.rollback(id)?
+        assert sql"SELECT name FROM actions".scalar<str>()? == "; COMMIT"
+    }
+}
+
+test "typed SQL batches preserve order and returning rows after migrations" {
+    provide { duckdb.Engine, Memory } {
+        let migrations = [sql.Migration {
+            version: 1, name: "sales",
+            up: "CREATE TABLE sales(name VARCHAR, cents BIGINT, note VARCHAR); CREATE INDEX by_name ON sales(name)"
+        }]
+        assert sql.migrate(migrations)? == 1
+        assert sql.migrate(migrations)? == 0
+        let batch = sql.Batch.with_capacity(3)
+        let name = "A"
+        let first = batch.exec(sql"INSERT INTO sales VALUES ($name, 10, NULL)")
+        let second = batch.returning_one<Sale>(sql"UPDATE sales SET cents = cents + 1 RETURNING *")
+        let third = batch.query_one<Sale>(sql"SELECT * FROM sales WHERE name = $name")
+        let out = sql.Batch.run(move batch)?
+        assert out.exec(first)? == 1
+        assert out.one(second)?.cents == 11
+        assert out.one(third)?.name == name
+        assert sql.scalar<i64>("SELECT ?1 + ?1", [sql.int(3)])? == 6
+    }
+}
+
+test "SQL transaction wrapper rolls back constraint failures" {
+    provide { duckdb.Engine, Memory } {
+        sql.exec_script("CREATE TABLE numbers(n BIGINT PRIMARY KEY)")?
+        let result = try sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            let _ = tx.exec(sql"INSERT INTO numbers VALUES (7)")?
+            tx.exec(sql"INSERT INTO numbers VALUES (7)")?
+        })
+        assert result is .Err(_)
+        assert sql"SELECT count(*) FROM numbers".scalar<i64>()? == 0
+    }
+}
+
+test "commit conflict retires the handle and preserves its diagnostic" {
+    provide { duckdb.Engine } {
+        // A second connection can win a primary-key race after a successful
+        // INSERT. DuckDB then fails COMMIT and rolls the first writer back.
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let other = db.connect()?
+        defer duckdb.Connection.close(move other)
+        let state = std.sync.Mutex.new(State { conn: db.connect()?, active: 0, failed: false })
+        defer close(move state)
+        let _ = other.exec("CREATE TABLE items(n INTEGER PRIMARY KEY)")?
+        let id = begin_locked(state, .Deferred)?
+        let _ = run_locked(state, .In(id), .Exec, "INSERT INTO items VALUES (1), (2)", [])?
+        let _ = other.exec("INSERT INTO items VALUES (1)")?
+        assert (try finish_locked(state, id, true)) is .Err(sql.Error.Transaction)
+        assert (try finish_locked(state, id, false)) is .Err(sql.Error.Transaction)
+        assert (try run_locked(state, .In(id), .Exec, "DELETE FROM items", [])) is .Err(sql.Error.Transaction)
+        let .Some(e) = state.with { mut st: State => st.last.clone() } else { assert false; return }
+        assert e.code == 6002 && e.message.contains("Failed to commit")
+        let _ = run_locked(state, .Auto, .Exec, "INSERT INTO items VALUES (2)", [])?
+        assert other.scalar_i64("SELECT count(*) FROM items")? == 2
+    }
+}
+
+test "native diagnostics survive transaction cleanup" {
+    provide { duckdb.Engine, Memory } {
+        assert Diagnostics.last_error() is .None
+        let outcome = try sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            tx.exec(sql"INSERT INTO missing_relation VALUES (1)")?
+        })
+        assert outcome is .Err(sql.Error.Usage)
+        assert sql"SELECT 1".scalar<i64>()? == 1
+        let .Some(e) = Diagnostics.last_error() else { assert false; return }
+        assert e.message.contains("missing_relation")
+        assert e.code == 6001
+        assert (try sql.exec("SELECT other_column", [])) is .Err(sql.Error.Usage)
+        assert (try sql.exec("SELECT 127::TINYINT + 1::TINYINT", [])) is .Err(sql.Error.Decode)
+        assert (try sql.exec("SELECT FROM", [])) is .Err(sql.Error.Syntax { .. })
+    }
+}
+
+test "portable parameter variants and decode boundaries" {
+    provide { duckdb.Engine, Memory } {
+        assert sql.scalar<bool>("SELECT ?::BOOLEAN", [sql.bool(true)])?
+        assert sql.scalar<f64>("SELECT ?::DOUBLE", [sql.real(2.5)])? == 2.5
+        let payload: Vec<u8> = [0, 1, 255]
+        assert sql.scalar<Vec<u8>>("SELECT ?::BLOB", [sql.bytes(payload.view_of())])? == payload
+        assert sql.scalar_opt<i64>("SELECT ?::BIGINT", [sql.null()])? is .None
+        assert (try sql"SELECT 18446744073709551615::UBIGINT".scalar<i64>()) is .Err(sql.Error.Decode)
+    }
+}
+
+test "file backed layers persist committed changes across scopes" {
+    provide { duckdb.Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("duckdb-sql")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "data.duckdb")
+        provide { Open(path) } {
+            sql.exec_script("CREATE TABLE persisted AS SELECT 73 AS n")?
+        }
+        provide { Open(path) } {
+            assert sql"SELECT n FROM persisted".scalar<i64>()? == 73
+        }
+    }
+}
+
+priv fn nested() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.tx(|mut tx: sql.Tx| -> i64 { tx.scalar<i64>(sql"SELECT 1")? })?
+}
+
+test "nested SQL transactions fail locally and leave the outer transaction usable" {
+    provide { duckdb.Engine, Memory } {
+        let id = sql.Db.begin(.Deferred)?
+        provide { sql.InTx(id) } {
+            assert (try nested()) is .Err(sql.Error.Usage)
+            assert sql"SELECT 42".scalar<i64>()? == 42
+        }
+        sql.Db.commit(id)?
+    }
+}
+
+test "read only transactions reject writes and can roll back" {
+    provide { duckdb.Engine, Memory } {
+        sql.exec_script("CREATE TABLE inventory(n INTEGER)")?
+        let id = sql.Db.begin(.ReadOnly)?
+        assert (try sql.Db.run(.In(id), .Exec, "INSERT INTO inventory VALUES (1)", [], 0)) is .Err(_)
+        assert (try sql.Db.commit(id)) is .Err(sql.Error.Transaction)
+        sql.Db.rollback(id)?
+        assert sql"SELECT count(*) FROM inventory".scalar<i64>()? == 0
+    }
+}
+
+test "SQL sums accept exact 128 bit results only when representable" {
+    provide { duckdb.Engine, Memory } {
+        assert sql"SELECT sum(i) FROM range(100) t(i)".scalar<i64>()? == 4950
+        assert sql"SELECT -42::HUGEINT".scalar<i64>()? == -42
+        assert sql"SELECT 42::UHUGEINT".scalar<i64>()? == 42
+        assert (try sql"SELECT 9223372036854775808::HUGEINT".scalar<i64>()) is .Err(sql.Error.Decode)
+        assert (try sql"SELECT 18446744073709551616::UHUGEINT".scalar<i64>()) is .Err(sql.Error.Decode)
+        assert (try sql"SELECT 0.01::DECIMAL(18,2)".scalar<i64>()) is .Err(sql.Error.Decode)
+    }
+}
+
+test "sql adapter accepts direct DDL and matching temporary-table writes" {
+    provide { duckdb.Engine, Memory } {
+        let _ = sql.exec("CREATE TEMP TABLE sales_ddl(v BIGINT)", [])?
+        assert sql.exec("INSERT INTO sales_ddl VALUES (1), (2)", [])? == 2
+        let _ = sql.exec("ALTER TABLE sales_ddl ADD COLUMN t TIMESTAMP DEFAULT current_timestamp", [])?
+        assert sql"SELECT count(*) FROM sales_ddl WHERE t is not null".scalar<i64>()? == 2
+    }
+}
+
+test "parameterized and empty SQL command arguments" {
+    provide { duckdb.Engine, Memory } {
+        sql.exec_script("CREATE TABLE a(v BIGINT); SET VARIABLE xx = 99")?
+        assert (try sql.Db.run(.Auto, .Query, r"SELECT $xx::BIGINT", [], 0)) is .Err(_)
+        assert (try sql.Db.run(.Auto, .Exec, r"INSERT INTO a VALUES ($xx::BIGINT)", [], 0)) is .Err(_)
+        assert sql"SELECT count(*) FROM a".scalar<i64>()? == 0
+    }
+}
+
+test "transaction cleanup after swallowed profile error" {
+    provide { duckdb.Engine, Memory } {
+        sql.exec_script("CREATE TABLE a(v BIGINT)")?
+        let result = try sql.tx(|mut tx: sql.Tx| -> i64 {
+            let _ = tx.exec(sql"INSERT INTO a VALUES (7)")?
+            let _ = try tx.exec(sql"SELECT error('invalid')")
+            2i64
+        })
+        assert result is .Err(_)
+        assert sql"SELECT count(*) FROM a".scalar<i64>()? == 0
+    }
+}
+
+test "portable decode errors and native materialization failures retain distinct diagnostics" {
+    provide { duckdb.Engine, duckdb.sql.Memory } {
+        assert (try sql.Db.run(.Auto, .Query, "SELECT [1,2]", [], 0)) is .Err(sql.Error.Decode)
+        assert Diagnostics.last_error() is .None
+        for query in ["SELECT 123::VARIANT", "SELECT 'POINT (1 2)'::GEOMETRY"] {
+            assert (try sql.Db.run(.Auto, .Query, query, [], 0)) is .Err(sql.Error.Usage)
+            let .Some(e) = Diagnostics.last_error() else { assert false; return }
+            assert e.code == -2 && e.message.contains("Unsupported column type")
+        }
+        assert sql"SELECT 4::BIGINT".scalar<i64>()? == 4
+    }
+}
+
+test "DuckDB distinguishes PRAGMA settings from expanding pragma statements" {
+    provide { duckdb.Engine, duckdb.sql.Memory } {
+        let _ = sql.exec("PRAGMA threads = 1", [])?
+        assert sql"SELECT current_setting('threads')::BIGINT".scalar<i64>()? == 1
+        assert (try sql.exec("PRAGMA version", [])) is .Err(sql.Error.Usage)
+    }
+}

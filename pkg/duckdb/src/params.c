@@ -1,0 +1,221 @@
+#define DUCKDB_V2_API_ALLOW_UNSTABLE 1
+#include "duckdb/duckdb_v2.h"
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+// DuckDB retains the prepared plan's context, but the factory used for
+// its parameters is borrowed from the connection. Keep both alive.
+typedef struct {
+    duckdb_v2_connection_handle handle;
+    atomic_size_t refs;
+    atomic_bool reserved;
+    atomic_bool poisoned;
+} connection_owner;
+
+int32_t bloodduck_owner_create(duckdb_v2_connection_handle conn, connection_owner **out) {
+    connection_owner *owner = malloc(sizeof(*owner));
+    if (!owner) {
+        duckdb_v2_connection_destroy(&conn);
+        return -1;
+    }
+    owner->handle = conn;
+    atomic_init(&owner->refs, 1);
+    atomic_init(&owner->reserved, false);
+    atomic_init(&owner->poisoned, false);
+    *out = owner;
+    return 0;
+}
+
+void bloodduck_owner_retain(connection_owner *owner) {
+    atomic_fetch_add_explicit(&owner->refs, 1, memory_order_relaxed);
+}
+
+void bloodduck_owner_release(connection_owner *owner) {
+    if (atomic_fetch_sub_explicit(&owner->refs, 1, memory_order_acq_rel) == 1) {
+        duckdb_v2_connection_destroy(&owner->handle);
+        free(owner);
+    }
+}
+
+int32_t bloodduck_bind_bytes(duckdb_v2_factory_handle factory, bool blob, const uint8_t *bytes,
+                            size_t len, duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    duckdb_v2_str view = {len ? (const char *)bytes : "", len};
+    return blob ? duckdb_v2_value_create_blob(factory, &view, out, err)
+                : duckdb_v2_value_create_varchar(factory, &view, out, err);
+}
+
+// v2 forbids constructing SQLNULL. Use the same default as SELECT NULL
+// and allow the query to cast the parameter to a specific target type.
+int32_t bloodduck_bind_null(duckdb_v2_factory_handle factory, duckdb_v2_value_handle *out,
+                           duckdb_v2_error_info_handle *err) {
+    duckdb_v2_logical_type_handle type = NULL;
+    int32_t code = duckdb_v2_factory_create_type_from_id(
+        factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER, NULL, NULL, 0, &type, err);
+    if (code) return code;
+    code = duckdb_v2_value_create_null(factory, type, out, err);
+    duckdb_v2_logical_type_destroy(&type);
+    return code;
+}
+
+// Names arrive as a contiguous sequence of nonempty NUL-terminated strings.
+// Views remain borrowed only until DuckDB has copied its parameter map.
+static bool identifier_views(const uint8_t *names, size_t length, duckdb_v2_identifier_t *views, size_t count) {
+    size_t offset = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (offset >= length) return false;
+        const uint8_t *start = names + offset;
+        const uint8_t *end = memchr(start, 0, length - offset);
+        if (!end || end == start) return false;
+        views[i] = (duckdb_v2_identifier_t){(const char *)start, (idx_t)(end - start)};
+        offset += views[i].len + 1;
+    }
+    return offset == length;
+}
+
+int32_t bloodduck_run_named(duckdb_v2_prepared_statement_handle statement,
+                            const uint8_t *names, size_t length,
+                            const duckdb_v2_value_handle *values, size_t count,
+                            duckdb_v2_result_handle *out, duckdb_v2_error_info_handle *err) {
+    duckdb_v2_identifier_t *views = count ? calloc(count, sizeof(*views)) : NULL;
+    if (count && !views) return -1;
+    int32_t code = -2;
+    if (identifier_views(names, length, views, count))
+        code = duckdb_v2_prepared_statement_execute(statement, views, values, count, out, err);
+    free(views);
+    return code;
+}
+
+int32_t bloodduck_bind_struct(duckdb_v2_factory_handle factory, const uint8_t *names, size_t length,
+                              const duckdb_v2_value_handle *values, size_t count,
+                              duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    duckdb_v2_identifier_t *views = count ? calloc(count, sizeof(*views)) : NULL;
+    if (count && !views) return -1;
+    int32_t code = -2;
+    if (identifier_views(names, length, views, count))
+        code = duckdb_v2_value_create_struct(factory, views, values, count, out, err);
+    free(views);
+    return code;
+}
+
+// Serialize the start of escaping streams with the entire managed transaction.
+// DuckDB itself rejects BEGIN while an earlier stream is still active.
+bool bloodduck_reserve(connection_owner *owner) {
+    bool expected = false;
+    return atomic_compare_exchange_strong(&owner->reserved, &expected, true);
+}
+
+void bloodduck_unreserve(connection_owner *owner) {
+    atomic_store(&owner->reserved, false);
+}
+
+bool bloodduck_poisoned(connection_owner *owner) {
+    return atomic_load(&owner->poisoned);
+}
+
+void bloodduck_poison(connection_owner *owner) {
+    atomic_store(&owner->poisoned, true);
+}
+
+// The v2 constructors take a pointer to a C struct. Keep those layouts local
+// to this translation unit, exposing only scalars to the Blood FFI.
+int32_t bloodduck_bind_hugeint(duckdb_v2_factory_handle f, uint64_t lower, int64_t upper,
+                              duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    duckdb_v2_hugeint_t value = {lower, upper};
+    return duckdb_v2_value_create_hugeint(f, &value, out, err);
+}
+
+int32_t bloodduck_bind_uhugeint(duckdb_v2_factory_handle f, uint64_t lower, uint64_t upper,
+                               duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    duckdb_v2_uhugeint_t value = {lower, upper};
+    return duckdb_v2_value_create_uhugeint(f, &value, out, err);
+}
+
+int32_t bloodduck_bind_uuid(duckdb_v2_factory_handle f, uint64_t upper, uint64_t lower,
+                           duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    // DuckDB flips the sign bit of the most significant word for UUID ordering.
+    duckdb_v2_hugeint_t value = {lower, (int64_t)(upper ^ (UINT64_C(1) << 63))};
+    return duckdb_v2_value_create_uuid(f, &value, out, err);
+}
+
+int32_t bloodduck_bind_decimal(duckdb_v2_factory_handle f, uint64_t lower, int64_t upper,
+                              uint8_t precision, uint8_t scale, duckdb_v2_value_handle *out,
+                              duckdb_v2_error_info_handle *err) {
+    // 2.0.1 checks the storage tier. Enforce the declared number of digits too.
+    if (!precision || precision > 38 || scale > precision) return -2;
+    unsigned __int128 bits = ((unsigned __int128)(uint64_t)upper << 64) | lower;
+    unsigned __int128 magnitude = upper < 0 ? 0 - bits : bits;
+    unsigned __int128 bound = 1;
+    for (uint8_t i = 0; i < precision; ++i) bound *= 10;
+    if (magnitude >= bound) return -2;
+    duckdb_v2_hugeint_t value = {lower, upper};
+    return duckdb_v2_value_create_decimal(f, &value, precision, scale, out, err);
+}
+
+int32_t bloodduck_bind_interval(duckdb_v2_factory_handle f, int32_t months, int32_t days, int64_t micros,
+                               duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    duckdb_v2_interval_t value = {months, days, micros};
+    return duckdb_v2_value_create_interval(f, &value, out, err);
+}
+
+int32_t bloodduck_bind_time_tz(duckdb_v2_factory_handle f, int64_t micros, int32_t offset_seconds,
+                              duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    if (micros < 0 || micros > INT64_C(86400000000) || offset_seconds < -57599 || offset_seconds > 57599) return -2;
+    uint64_t bits = ((uint64_t)micros << 24) | (uint64_t)(57599 - offset_seconds);
+    return duckdb_v2_value_create_time_tz(f, bits, out, err);
+}
+
+// Let the engine cast BIT and ENUM without exposing padding bits or indexes.
+static int32_t scalar_cast(duckdb_v2_factory_handle factory, duckdb_v2_value_handle value,
+                           DUCKDB_V2_LOGICAL_TYPE_ID target, duckdb_v2_value_handle *out,
+                           duckdb_v2_error_info_handle *err) {
+    duckdb_v2_logical_type_handle type = NULL;
+    int32_t code = duckdb_v2_factory_create_type_from_id(factory, target, NULL, NULL, 0, &type, err);
+    if (code) return code;
+    code = duckdb_v2_value_cast(factory, value, type, out, err);
+    duckdb_v2_logical_type_destroy(&type);
+    return code;
+}
+
+int32_t bloodduck_cast_text(connection_owner *owner, duckdb_v2_value_handle value,
+                           duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    duckdb_v2_factory_handle factory;
+    int32_t code = duckdb_v2_connection_get_factory(owner->handle, &factory, err);
+    if (code) return code;
+    return scalar_cast(factory, value, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR, out, err);
+}
+
+int32_t bloodduck_bind_bit(duckdb_v2_factory_handle factory, const uint8_t *text, size_t len,
+                          duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    duckdb_v2_value_handle value = NULL;
+    int32_t code = bloodduck_bind_bytes(factory, false, text, len, &value, err);
+    if (code) return code;
+    code = scalar_cast(factory, value, DUCKDB_V2_LOGICAL_TYPE_ID_BIT, out, err);
+    duckdb_v2_value_destroy(&value);
+    return code;
+}
+
+// The v2 API validates canonical sign/magnitude and owns the storage format.
+int32_t bloodduck_bind_bignum(duckdb_v2_factory_handle factory, const uint8_t *magnitude, size_t len,
+                             bool negative, duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    idx_t size = 0;
+    int32_t code = duckdb_v2_bignum_encode(magnitude, len, negative, NULL, 0, &size, err);
+    if (code) return code;
+    uint8_t *buffer = malloc(size);
+    if (!buffer) return -1;
+    code = duckdb_v2_bignum_encode(magnitude, len, negative, buffer, size, &size, err);
+    if (!code) {
+        duckdb_v2_str bytes = {(const char *)buffer, size};
+        code = duckdb_v2_value_create_bignum(factory, &bytes, out, err);
+    }
+    free(buffer);
+    return code;
+}
+
+int32_t bloodduck_decode_bignum(duckdb_v2_value_handle cell, uint8_t *dest, size_t cap, idx_t *n,
+                               bool *negative, duckdb_v2_error_info_handle *err) {
+    duckdb_v2_str bytes;
+    int32_t code = duckdb_v2_value_get_blob(cell, &bytes, err);
+    if (code) return code;
+    return duckdb_v2_bignum_decode((const uint8_t *)bytes.ptr, bytes.len, cap ? dest : NULL, cap, n, negative, err);
+}

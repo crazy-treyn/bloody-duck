@@ -1,0 +1,51 @@
+namespace duckdb
+
+pub struct Field {
+    pub name: str
+    pub sql_type: str
+}
+
+pub struct Description {
+    pub columns: Vec<Field>
+    pub parameters: Vec<Field>
+}
+
+priv fn field_text(schema: u64, col: u64, type_text: bool) -> str needs { Engine } fails { Error } {
+    let err: u64 = 0
+    let n: u64 = 0
+    let buf = std.bytes.Bytes.new()
+    checked(Engine.schema_text(schema, col, type_text, mut buf.slice_mut(0, 0), mut n, mut err), mut err)?
+    if n == std.u64.MAX { fail invalid("Metadata field is too long") }
+    let cap = n + 1
+    buf.resize(cap, 0)
+    checked(Engine.schema_text(schema, col, type_text, mut buf.slice_mut(0, cap), mut n, mut err), mut err)?
+    buf.resize(n, 0)
+    buf.to_str() catch { std.Malformed { .. } => fail invalid("Invalid UTF-8 in schema") }
+}
+
+priv fn describe_schema(schema: u64) -> Vec<Field> needs { Engine } fails { Error } {
+    let n: u64 = 0
+    let err: u64 = 0
+    checked(Engine.schema_count(schema, mut n, mut err), mut err)?
+    let fields = Vec.with_capacity<Field>(n)
+    for col in 0..n {
+        fields.push(Field { name: field_text(schema, col, false)?, sql_type: field_text(schema, col, true)? })
+    }
+    fields
+}
+
+/// Bind a single statement without executing it. Report owned output fields
+/// and input parameters in DuckDB binding order. Binding may consult external
+/// files for metadata. Some statements have no schema until execution.
+pub fn Connection.describe(conn: Connection, sql: str) -> Description needs { Engine } fails { Error } {
+    let stmt = parse_single(conn, sql, false)?
+    defer { let _ = Engine.free_statement(mut stmt) }
+    if transaction_statement(stmt)? { fail invalid("Cannot describe transaction control or expanding statements") }
+    let output: u64 = 0
+    let params: u64 = 0
+    let err: u64 = 0
+    checked(Engine.describe(conn.handle, stmt, mut output, mut params, mut err), mut err)?
+    defer { let _ = Engine.free_schema(mut output) }
+    defer { let _ = Engine.free_schema(mut params) }
+    Description { columns: describe_schema(output)?, parameters: describe_schema(params)? }
+}

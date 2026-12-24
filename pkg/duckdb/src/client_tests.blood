@@ -1,0 +1,237 @@
+namespace duckdb
+
+test "exec reports changed rows and scalar preserves signed BIGINT values" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE numbers(n BIGINT)")?
+        assert conn.exec("INSERT INTO numbers VALUES (-5000000000), (42);")? == 2
+        assert conn.scalar_i64("SELECT min(n) FROM numbers")? == -5000000000
+        assert conn.scalar_i64("SELECT sum(n)::BIGINT FROM numbers")? == -4999999958
+        assert conn.exec("DELETE FROM numbers WHERE n < 0")? == 1
+        assert conn.scalar_i64("SELECT n FROM numbers")? == 42
+    }
+}
+
+test "failure diagnostics survive reuse of the connection" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let result = try conn.exec("SELECT * FROM missing_duckdb_table")
+        assert conn.scalar_i64("SELECT count(*) FROM range(1000000)")? == 1000000
+        if result is .Err(e) {
+            assert e.code != 0
+            assert e.message.contains("missing_duckdb_table")
+        } else {
+            assert false
+        }
+    }
+}
+
+test "multiple statements fail before the first write" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE sales(n BIGINT)")?
+        assert (try conn.exec("INSERT INTO sales VALUES (1); SELECT 2")) is .Err(_)
+        assert (try conn.scalar_i64("INSERT INTO sales VALUES (2); SELECT 1::BIGINT")) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM sales")? == 0
+    }
+}
+
+test "scalar rejects wrong cardinality, nulls and wrong types without stranding results" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        for query in [
+            "SELECT NULL::BIGINT",
+            "SELECT 1::BIGINT WHERE false",
+            "SELECT 1::BIGINT, 2::BIGINT",
+            "SELECT * FROM range(1000000)",
+            "SELECT '42'::VARCHAR",
+            "SELECT 42::INTEGER",
+        ] {
+            assert (try conn.scalar_i64(query)) is .Err(_)
+            assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+        }
+    }
+}
+
+priv fn standalone_connection() -> Connection needs { Engine } fails { Error } {
+    let db = open_memory()?
+    defer Database.close(move db)
+    db.connect()?
+}
+
+test "a connection keeps its database alive after the database handle closes" {
+    provide { Engine } {
+        let conn = standalone_connection()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE still_open AS SELECT 7::BIGINT AS n")?
+        assert conn.scalar_i64("SELECT n FROM still_open")? == 7
+    }
+}
+
+test "connections share committed rows and isolate uncommitted writes" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let writer = db.connect()?
+        defer Connection.close(move writer)
+        let reader = db.connect()?
+        defer Connection.close(move reader)
+        let _ = writer.exec("CREATE TABLE sales(n BIGINT)")?
+        let _ = writer.exec("BEGIN")?
+        assert writer.exec("INSERT INTO sales VALUES (1)")? == 1
+        assert writer.scalar_i64("SELECT count(*) FROM sales")? == 1
+        assert reader.scalar_i64("SELECT count(*) FROM sales")? == 0
+        let _ = writer.exec("ROLLBACK")?
+        assert writer.scalar_i64("SELECT count(*) FROM sales")? == 0
+        assert writer.exec("INSERT INTO sales VALUES (2)")? == 1
+        assert reader.scalar_i64("SELECT n FROM sales")? == 2
+    }
+}
+
+priv fn seed_file(path: str) needs { Engine } fails { Error } {
+    let db = open(path)?
+    defer Database.close(move db)
+    let conn = db.connect()?
+    defer Connection.close(move conn)
+    let _ = conn.exec("CREATE TABLE persisted AS SELECT 73::BIGINT AS n")?
+}
+
+test "closing and reopening a database preserves committed rows" {
+    provide { Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("duckdb-blood")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "shop's data.duckdb")
+        seed_file(path)?
+        let db = open(path)?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        assert conn.scalar_i64("SELECT n FROM persisted")? == 73
+    }
+}
+
+test "invalid input and execution errors release native state" {
+    provide { Engine } {
+        assert (try seed_file("bad\0path")) is .Err(_)
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        assert (try conn.exec("  ; -- empty")) is .Err(_)
+        assert (try conn.exec("SELECT 42\0; SELECT 1")) is .Err(_)
+        assert (try conn.exec("SELECT FROM")) is .Err(_)
+        assert (try conn.exec("SELECT error('failed during execution')")) is .Err(_)
+        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+    }
+}
+
+test "configured read-only database can query but cannot modify the file" {
+    provide { Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("duckdb-options")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "data.duckdb")
+        seed_file(path)?
+        let db = open_with(path, Config { read_only: true, threads: 1, memory_limit: "256MB" })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        assert conn.scalar_i64("SELECT current_setting('threads')::BIGINT")? == 1
+        assert (try conn.exec("DELETE FROM persisted")) is .Err(_)
+        assert conn.scalar_i64("SELECT n FROM persisted")? == 73
+    }
+}
+
+test "interrupt an active stream and reuse its connection" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let control = conn.control()
+        defer Control.close(move control)
+        {
+            let c = conn.scan("SELECT * FROM range(1000000000)")?
+            defer Cursor.close(move c)
+            assert c.next()?
+            let _ = control.progress()?
+            control.interrupt()?
+            assert (try c.next()) is .Err(_)
+        }
+        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+    }
+}
+
+priv fn open_and_close(path: str) needs { Engine } fails { Error } {
+    let db = open(path)?
+    Database.close(move db)
+}
+
+priv fn file_connection(path: str) -> Connection needs { Engine } fails { Error } {
+    let db = open(path)?
+    defer Database.close(move db)
+    assert (try open_and_close(path)) is .Err(_)
+    db.connect()?
+}
+
+test "a database file cannot be reopened while another session owns it" {
+    provide { Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("duckdb-locks")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "db.duckdb")
+        {
+            let conn = file_connection(path)?
+            defer Connection.close(move conn)
+            let _ = conn.exec("CREATE TABLE t AS SELECT 7::BIGINT AS n")?
+            assert (try open_and_close(path)) is .Err(_)
+            assert conn.scalar_i64("SELECT n FROM t")? == 7
+        }
+        open_and_close(path)?
+    }
+}
+
+test "statement inspection is side-effect free even on parser failures" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("BEGIN")?
+        assert (try conn.is_transaction_control("SELECT FROM")) is .Err(_)
+        assert (try conn.script_has_transaction_control("SELECT 42; SELECT FROM")) is .Err(_)
+        assert !conn.script_has_transaction_control("SELECT 'BEGIN;'; SELECT 2 /* END */")?
+        assert conn.script_has_transaction_control("SELECT 'BEGIN;'; /* test */ END")?
+        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+        let _ = conn.exec("ROLLBACK")?
+    }
+}
+
+test "extension auto-installation is opt-in and external file access can be disabled" {
+    provide { Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("duckdb-external")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "local.duckdb")
+        let csv = std.path.join(std.r#test.TempDir.path(tmp), "data.csv")
+        std.sys.write_text(csv, "id\n42\n")?
+        seed_file(path)?
+        let db = open_with(path, Config { external_access: false, read_only: true })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        assert conn.scalar("SELECT current_setting('autoinstall_known_extensions')", [])? is .Bool(false)
+        assert conn.scalar("SELECT current_setting('enable_external_access')", [])? is .Bool(false)
+        assert (try conn.scalar_i64_params("SELECT count(*) FROM read_csv(?)", [.Text(csv.clone())])) is .Err(_)
+        assert conn.scalar_i64("SELECT n FROM persisted")? == 73
+    }
+}

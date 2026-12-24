@@ -1,0 +1,176 @@
+namespace duckdb
+
+/// Staged columns. Numeric buffers are little-endian and booleans are bit-packed.
+/// Temporal counts use Value's units. Decimals use signed 128-bit inputs.
+@derive(Copy, Eq)
+pub enum ColumnType {
+    Boolean, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float32, Float64,
+    Text, Bytes, Date, Time, TimeNs, TimestampS, TimestampMs, Timestamp, TimestampNs,
+    TimestampTz, TimestampTzNs, Decimal { precision: u8, scale: u8 },
+}
+
+priv fn column_id(t: ColumnType) -> i32 {
+    match t {
+        .Boolean => 10
+        .Int8 => 11
+        .Int16 => 12
+        .Int32 => 13
+        .Int64 => 14
+        .Date => 15
+        .Time => 16
+        .TimestampS => 17
+        .TimestampMs => 18
+        .Timestamp => 19
+        .TimestampNs => 20
+        // Pack the v2 type ID and its two parameters into one private ABI word.
+        .Decimal { precision, scale } => 21 | (precision.to_i32() << 8) | (scale.to_i32() << 16)
+        .Float32 => 22
+        .Float64 => 23
+        .Text => 25
+        .Bytes => 26
+        .UInt8 => 28
+        .UInt16 => 29
+        .UInt32 => 30
+        .UInt64 => 31
+        .TimestampTz => 32
+        .TimestampTzNs => 33
+        .TimeNs => 35
+    }
+}
+
+/// Stages a sequence of chunks for one INSERT. The collection owns all copied
+/// values. No input slices survive a write call.
+pub linear struct ColumnBatch {
+    priv env: u64
+    priv owner: u64
+    priv handle: u64
+    priv width: u64
+    priv capacity: u64
+}
+
+pub fn Connection.column_batch(conn: Connection, types: [ColumnType]) -> ColumnBatch
+    needs { Engine } fails { Error } {
+    ensure_session(conn.owner)?
+    if types.len == 0 || types.len > 65535 { fail invalid("Expected 1 to 65535 columns") }
+    let ids = Vec.with_capacity<i32>(types.len)
+    for t in types {
+        if t is .Decimal { precision, scale } {
+            if precision == 0 || precision > 38 || scale > precision {
+                fail invalid("Expected decimal precision in 1..38 and scale within precision")
+            }
+        }
+        ids.push(column_id(t))
+    }
+    let factory: u64 = 0
+    let handle: u64 = 0
+    let capacity: u64 = 0
+    let err: u64 = 0
+    checked(Engine.factory(conn.handle, mut factory, mut err), mut err)?
+    checked(Engine.bulk_create(factory, ids.view_of(), mut handle, mut capacity, mut err), mut err)?
+    Engine.retain(conn.env)
+    Engine.owner_retain(conn.owner)
+    ColumnBatch { env: conn.env, owner: conn.owner, handle, width: types.len, capacity }
+}
+
+pub fn ColumnBatch.close(move batch: ColumnBatch) needs { Engine } {
+    let ColumnBatch { env, owner, handle, .. } = move batch
+    Engine.bulk_close(handle)
+    Engine.owner_release(owner)
+    Engine.release(env)
+}
+
+/// Rows per chunk. Write all columns from zero up in order with equal row
+/// counts. The next chunk can be shorter or longer up to this capacity.
+pub fn ColumnBatch.capacity(batch: ColumnBatch) -> u64 { batch.capacity }
+
+priv fn write_status(code: i32, col: u64, mut err: u64) needs { Engine } fails { Error } {
+    if code == -2 && err == 0 {
+        fail invalid("Invalid write to column $col. Check values, type, order, length, offsets and batch state.")
+    }
+    checked(code, mut err)?
+}
+
+pub fn ColumnBatch.write_i64(mut batch: ColumnBatch, col: u64, values: [i64])
+    needs { Engine } fails { Error } {
+    let err: u64 = 0
+    write_status(Engine.bulk_i64(batch.handle, col, values, mut err), col, mut err)?
+}
+
+pub fn ColumnBatch.write_f64(mut batch: ColumnBatch, col: u64, values: [f64])
+    needs { Engine } fails { Error } {
+    let err: u64 = 0
+    write_status(Engine.bulk_f64(batch.handle, col, values, mut err), col, mut err)?
+}
+
+/// Copy an entire non-null VARCHAR column. For prepacked data or nullable
+/// input use write_binary to pass offsets and a validity bitmap directly.
+pub fn ColumnBatch.write_text(mut batch: ColumnBatch, col: u64, values: [str])
+    needs { Engine } fails { Error } {
+    if values.len == 0 || values.len > batch.capacity { fail invalid("Invalid text column length") }
+    let offsets = std.bytes.Bytes.with_capacity((values.len + 1) * 8)
+    let data = std.bytes.Bytes.new()
+    offsets.push_u64_le(0)
+    for value in values {
+        if value.len() > std.u32.MAX.to_u64() { fail invalid("Text value exceeds DuckDB's size limit") }
+        data.push_str(value)
+        offsets.push_u64_le(data.len())
+    }
+    batch.write_binary(col, .Text, values.len, offsets.view_of(), true, 0, data.view_of(), [], 0)?
+}
+
+/// Offset is in elements, including bits for Boolean. Validity is a separate
+/// least-significant-bit-first bitmap. An empty slice marks all values valid.
+pub fn ColumnBatch.write_buffers(
+    mut batch: ColumnBatch, col: u64, kind: ColumnType, count: u64,
+    values: [u8], offset: u64, validity: [u8], bit_offset: u64,
+) needs { Engine } fails { Error } {
+    let err: u64 = 0
+    let status = Engine.bulk_write(batch.handle, col, column_id(kind), count, values, offset, validity, bit_offset, mut err)
+    write_status(status, col, mut err)?
+}
+
+/// Copy a Text or Bytes column from an offset buffer and payload. Supply count
+/// plus one signed little-endian offsets starting at the given element offset.
+/// Large offsets are 64-bit, ordinary offsets 32-bit. Null payloads are ignored.
+pub fn ColumnBatch.write_binary(
+    mut batch: ColumnBatch, col: u64, kind: ColumnType, count: u64,
+    offsets: [u8], large: bool, offset: u64, data: [u8], validity: [u8], bit_offset: u64,
+) needs { Engine } fails { Error } {
+    let err: u64 = 0
+    let status = Engine.bulk_binary(batch.handle, col, column_id(kind), count, offsets, large, offset,
+                                    data, validity, bit_offset, mut err)
+    write_status(status, col, mut err)?
+}
+
+priv fn quoted_column(name: str) -> str fails { Error } {
+    if name.is_empty() || name.contains("\0") { fail invalid("Expected a nonempty identifier without NUL") }
+    let quoted = "\""
+    quoted.push(name.replace("\"", "\"\""))
+    quoted.push("\"")
+    quoted
+}
+
+/// Run a single parameter-free INSERT against the collection. Each name is
+/// one literal identifier. Binding seals the batch. Always close it afterwards.
+pub fn Connection.insert_columns(conn: Connection, table: str, names: [str], mut batch: ColumnBatch)
+    -> u64 needs { Engine } fails { Error } {
+    if batch.owner != conn.owner { fail invalid("Column batch belongs to a different connection") }
+    if names.len != batch.width { fail invalid("Column names must match the batch width") }
+    let sql = "INSERT INTO "
+    sql.push(quoted_column(table)?)
+    sql.push(" (")
+    for i in 0..names.len {
+        if i > 0 { sql.push(",") }
+        sql.push(quoted_column(names[i])?)
+    }
+    sql.push(") SELECT * FROM __blood_input")
+    let stmt = parse_one(conn, sql)?
+    defer { let _ = Engine.free_statement(mut stmt) }
+    let err: u64 = 0
+    let result: u64 = 0
+    let status = Engine.bulk_bind(batch.handle, stmt, mut err)
+    if status == -2 && err == 0 { fail invalid("Column batch incomplete or already inserted") }
+    checked(status, mut err)?
+    checked(Engine.execute(conn.handle, stmt, 0, 0, 0, mut result, mut err), mut err)?
+    drain_prepared(result)?
+}

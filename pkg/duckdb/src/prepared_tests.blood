@@ -1,0 +1,221 @@
+namespace duckdb
+
+test "prepared queries bind fresh typed parameters and recover from bad arity" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let stmt = conn.prepare(r"SELECT $1::BIGINT + $1::BIGINT")?
+        defer Statement.close(move stmt)
+        assert stmt.parameter_count() == 1
+        let _ = stmt.reuses_plan()?
+        assert stmt.scalar_i64([.Int(21)])? == 42
+        assert (try stmt.scalar_i64([])) is .Err(_)
+        assert (try stmt.scalar_i64([.Int(1), .Int(2)])) is .Err(_)
+        assert stmt.scalar_i64([.Int(-3)])? == -6
+    }
+}
+
+priv fn first_batch_size(mut stmt: Statement, params: [Value]) -> u64 needs { Engine } fails { Error } {
+    let stream = stmt.arrow_stream(params, 128)?
+    defer ArrowStream.close(move stream)
+    stream.advance()?
+}
+
+test "missing bindings cannot silently read session variables" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("SET VARIABLE x = 41")?
+        let stmt = conn.prepare(r"SELECT ($x + $y + $X)::BIGINT")?
+        defer Statement.close(move stmt)
+        assert stmt.parameter_count() == 2
+        let missing = try stmt.scalar_i64_named([NamedValue { name: "y", value: .Int(1) }])
+        if missing is .Err(e) {
+            assert e.code == -2
+            assert e.message.contains("Expected 2")
+            assert e.message.contains("got 1")
+        } else {
+            assert false
+        }
+        let wrong: Vec<NamedValue> = [
+            NamedValue { name: "y", value: .Int(1) },
+            NamedValue { name: "unknown", value: .Int(2) },
+        ]
+        assert (try stmt.scalar_i64_named(wrong.view_of())) is .Err(_)
+        let correct: Vec<NamedValue> = [
+            NamedValue { name: "Y", value: .Int(2) },
+            NamedValue { name: "x", value: .Int(20) },
+        ]
+        assert stmt.scalar_i64_named(correct.view_of())? == 42
+        let single = conn.prepare(r"SELECT $x::BIGINT")?
+        defer Statement.close(move single)
+        assert (try single.scalar_i64([])) is .Err(_)
+        assert (try single.query_named([])) is .Err(_)
+        assert (try first_batch_size(mut single, [])) is .Err(_)
+        assert (try conn.scalar_i64_params(r"SELECT $x::BIGINT", [])) is .Err(_)
+        assert (try conn.query(r"SELECT $x::BIGINT", [])) is .Err(_)
+        assert (try conn.exec_params(r"SELECT $x::BIGINT", [])) is .Err(_)
+        assert conn.scalar_i64(r"SELECT $x::BIGINT")? == 41
+        assert single.scalar_i64_named([NamedValue { name: "x", value: .Int(42) }])? == 42
+    }
+}
+
+test "binding counts follow parser keys including gaps, literals and repeated references" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let plain = conn.prepare(r"SELECT length('? $x') /* $1 */")?
+        defer Statement.close(move plain)
+        assert plain.parameter_count() == 0
+        assert plain.scalar_i64([])? == 4
+        assert (try plain.scalar_i64([.Null])) is .Err(_)
+        let gaps = conn.prepare(r"SELECT ($3 + $1 + $3)::BIGINT")?
+        defer Statement.close(move gaps)
+        assert gaps.parameter_count() == 2
+        assert (try gaps.scalar_i64([.Int(2), .Int(20)])) is .Err(_)
+        let sparse: Vec<NamedValue> = [
+            NamedValue { name: "3", value: .Int(20) },
+            NamedValue { name: "1", value: .Int(2) },
+        ]
+        assert gaps.scalar_i64_named(sparse.view_of())? == 42
+        let positional = conn.prepare("SELECT ?::BIGINT + ?::BIGINT")?
+        defer Statement.close(move positional)
+        assert positional.parameter_count() == 2
+        assert (try first_batch_size(mut positional, [.Int(1)])) is .Err(_)
+        assert first_batch_size(mut positional, [.Int(41), .Int(1)])? == 1
+    }
+}
+
+test "typed bindings preserve nulls text binary and unsigned integers" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE data(i BIGINT, u UBIGINT, r DOUBLE, t VARCHAR, b BLOB, flag BOOLEAN, n BIGINT)")?
+        let sql = "INSERT INTO data VALUES (?, ?, ?, ?, ?, ?, ?)"
+        let params: Vec<Value> = [.Int(-9), .UInt(std.u64.MAX), .Real(1.25), .Text("a'\0b"), .Bytes([0, 255]), .Bool(true), .Null]
+        assert conn.exec_params(sql, params.view_of())? == 1
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM data
+            WHERE i = -9 AND u = 18446744073709551615 AND r = 1.25
+              AND length(t) = 4 AND hex(b) = '00FF' AND flag AND n IS NULL
+        """)? == 1
+        assert conn.scalar_i64_params("SELECT length(?) + octet_length(?)", [.Text(""), .Bytes([])])? == 0
+        assert conn.scalar_i64_params("SELECT count(*) FROM data WHERE t = ?", [.Text("' OR 1=1 --")])? == 0
+    }
+}
+
+priv fn standalone_statement() -> Statement needs { Engine } fails { Error } {
+    let db = open_memory()?
+    defer Database.close(move db)
+    let conn = db.connect()?
+    defer Connection.close(move conn)
+    conn.prepare("SELECT length(?)")?
+}
+
+test "statement retains its parameter factory after the originating handles close" {
+    provide { Engine } {
+        let stmt = standalone_statement()?
+        defer Statement.close(move stmt)
+        assert stmt.scalar_i64([.Text("duck")])? == 4
+        assert stmt.scalar_i64([.Text("goose")])? == 5
+    }
+}
+
+test "named parameters bind by name and reject duplicate keys" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let stmt = conn.prepare(r"SELECT $base::BIGINT - $off::BIGINT AS n")?
+        defer Statement.close(move stmt)
+        let params: Vec<NamedValue> = [
+            NamedValue { name: "off", value: .Int(2) },
+            NamedValue { name: "BASE", value: .Int(44) },
+        ]
+        assert stmt.scalar_i64_named(params.view_of())? == 42
+        let rows = stmt.query_named(params.view_of())?
+        assert rows.rows.len() == 1
+        assert rows.names[0] == "n"
+        let duplicates: Vec<NamedValue> = [
+            NamedValue { name: "base", value: .Int(42) },
+            NamedValue { name: "BASE", value: .Int(43) },
+        ]
+        assert (try stmt.scalar_i64_named(duplicates.view_of())) is .Err(_)
+        for key in ["", r"$off", "off\0suffix"] {
+            let invalid_params: Vec<NamedValue> = [
+                NamedValue { name: "base", value: .Int(44) },
+                NamedValue { name: key.clone(), value: .Int(2) },
+            ]
+            assert (try stmt.scalar_i64_named(invalid_params.view_of())) is .Err(_)
+        }
+        assert stmt.scalar_i64_named(params.view_of())? == 42
+    }
+}
+
+priv fn batch_insert(mut conn: Connection, rows: [Vec<Value>]) -> u64 needs { Engine } fails { Error } {
+    conn.tx { tx: Connection =>
+        let stmt = tx.prepare("INSERT INTO batch VALUES (?, ?)")?
+        defer Statement.close(move stmt)
+        stmt.exec_many(rows)?
+    }?
+}
+
+test "batched writes reuse bindings and roll back on a mid-batch error inside tx" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE batch(id BIGINT PRIMARY KEY, label VARCHAR)")?
+        let good: Vec<Vec<Value>> = [[.Int(1), .Text("a")], [.Int(2), .Text("b")]]
+        let bad: Vec<Vec<Value>> = [[.Int(3), .Text("c")], [.Int(1), .Text("duplicate")]]
+        let short: Vec<Vec<Value>> = [[.Int(3), .Text("c")], [.Int(4)]]
+        assert batch_insert(mut conn, [])? == 0
+        assert batch_insert(mut conn, good.view_of())? == 2
+        assert (try batch_insert(mut conn, bad.view_of())) is .Err(_)
+        assert (try batch_insert(mut conn, short.view_of())) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM batch")? == 2
+        assert conn.scalar_i64("SELECT id FROM batch WHERE label = 'b'")? == 2
+    }
+}
+
+test "prepared statements cannot outlive and override a transaction guard" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        assert (try conn.exec_params("/* control */ BEGIN", [])) is .Err(_)
+        let _ = conn.exec("BEGIN")?
+        let _ = conn.exec("ROLLBACK")?
+    }
+}
+
+priv fn detached_scan() -> Cursor needs { Engine } fails { Error } {
+    let db = open_memory()?
+    defer Database.close(move db)
+    let conn = db.connect()?
+    defer Connection.close(move conn)
+    let stmt = conn.prepare("SELECT i FROM range(?::BIGINT) t(i)")?
+    defer Statement.close(move stmt)
+    stmt.scan([.Int(100000)])?
+}
+
+test "prepared scan retains all storage until the last chunk is consumed" {
+    provide { Engine } {
+        let c = detached_scan()?
+        defer Cursor.close(move c)
+        let total: i64 = 0
+        while c.next()? { total += c.sum_i64(0)? }
+        assert total == 4999950000
+    }
+}

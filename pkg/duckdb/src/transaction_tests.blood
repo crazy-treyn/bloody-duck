@@ -1,0 +1,264 @@
+namespace duckdb
+
+priv fn fail_transaction(mut conn: Connection) -> u64 needs { Engine } fails { Error } {
+    conn.tx { tx: Connection =>
+        let _ = tx.exec("INSERT INTO items VALUES (1)")?
+        tx.exec("INSERT INTO missing_table VALUES (1)")?
+    }?
+}
+
+test "transactions roll back failures and commit successful callbacks" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE items(i BIGINT)")?
+        assert (try fail_transaction(mut conn)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM items")? == 0
+        let inserted = conn.tx { tx: Connection =>
+            tx.exec_params("INSERT INTO items VALUES (?)", [.Int(7)])?
+        }?
+        assert inserted == 1
+        assert conn.scalar_i64("SELECT i FROM items")? == 7
+    }
+}
+
+priv fn swallow_failure(mut conn: Connection) -> u64 needs { Engine } fails { Error } {
+    conn.tx { tx: Connection =>
+        let _ = tx.exec("INSERT INTO items VALUES (2)")?
+        let _ = try tx.exec("SELECT error('abort')")
+        7u64
+    }?
+}
+
+test "swallowed SQL errors cannot turn a failed transaction into a successful commit" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE items(i BIGINT)")?
+        assert (try swallow_failure(mut conn)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM items")? == 0
+    }
+}
+
+@derive(Copy)
+priv struct Cancelled {}
+
+priv fn cancel_import(mut conn: Connection) -> u64 needs { Engine } fails { Error, Cancelled } {
+    conn.tx { tx: Connection =>
+        let n = tx.exec("INSERT INTO items VALUES (9)")?
+        if n > 0 { fail Cancelled {} }
+        n
+    }?
+}
+
+test "application errors roll back and preserve the caller's failure type" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE items(i BIGINT)")?
+        let result = cancel_import(mut conn) catch { Cancelled { .. } => 43u64, _ => ? }
+        assert result == 43
+        assert conn.scalar_i64("SELECT count(*) FROM items")? == 0
+    }
+}
+
+priv fn inner_transaction(mut conn: Connection) -> u64 needs { Engine } fails { Error } {
+    conn.tx { tx: Connection =>
+        tx.exec("INSERT INTO items VALUES (11)")?
+    }?
+}
+
+test "nested guard is rejected before sending SQL to the active transaction" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE items(i BIGINT)")?
+        let n = conn.tx { tx: Connection =>
+            assert (try tx.exec("BEGIN TRANSACTION")) is .Err(_)
+            tx.exec("INSERT INTO items VALUES (10)")?
+        }?
+        assert n == 1
+        assert conn.scalar_i64("SELECT i FROM items")? == 10
+    }
+}
+
+priv fn illegal_script(mut conn: Connection) -> u64 needs { Engine } fails { Error } {
+    conn.tx { tx: Connection =>
+        assert (try tx.exec("/* comment */ END TRANSACTION")) is .Err(_)
+        tx.exec_script("INSERT INTO items VALUES (1); COMMIT;")?
+        1u64
+    }?
+}
+
+test "manual transaction control in a script cannot commit a guarded transaction" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE items(i BIGINT)")?
+        assert (try illegal_script(mut conn)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM items")? == 0
+        assert inner_transaction(mut conn)? == 1
+    }
+}
+
+priv fn capture_cursor(mut conn: Connection, mut streams: Vec<Cursor>) -> u64 needs { Engine } fails { Error } {
+    conn.tx { tx: Connection =>
+        let _ = tx.exec("INSERT INTO items VALUES (55)")?
+        let c = tx.scan("SELECT * FROM range(100000)")?
+        streams.push_linear(move c)
+        1u64
+    }?
+}
+
+test "escaping a cursor never leaves the transaction open" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE items(i BIGINT)")?
+        let streams = Vec.new_linear<Cursor>()
+        let r = try capture_cursor(mut conn, mut streams)
+        streams.drain_with { move c => Cursor.close(move c) }
+        assert r is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM items")? == 0
+    }
+}
+
+priv fn scoped_read(tx: Connection) -> i64 needs { Engine } fails { Error } {
+    let total: i64 = 0
+    tx.each_chunk("SELECT i FROM range(10000) t(i)") { c: Cursor =>
+        total += c.sum_i64(0)?
+        true
+    }?
+    total
+}
+
+test "guards keep scoped queries usable and reject transaction wrappers" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let count = conn.tx { tx: Connection =>
+            assert (try tx.exec("EXPLAIN ANALYZE COMMIT")) is .Err(_)
+            let stmt = tx.prepare("SELECT 42::BIGINT")?
+            defer Statement.close(move stmt)
+            assert stmt.query([])?.rows.len() == 1
+            assert tx.query("SELECT 1", [])?.rows.len() == 1
+            scoped_read(tx)?
+        }?
+        assert count == 49995000
+    }
+}
+
+priv fn conflict(mut conn: Connection, mut other: Connection) -> u64 needs { Engine } fails { Error } {
+    conn.tx { tx: Connection =>
+        let _ = tx.exec("INSERT INTO items VALUES (1), (2)")?
+        other.exec("INSERT INTO items VALUES (1)")?
+    }?
+}
+
+test "a failed commit preserves the conflict diagnostic and releases the connection" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let other = db.connect()?
+        defer Connection.close(move other)
+        let _ = conn.exec("CREATE TABLE items(i BIGINT PRIMARY KEY)")?
+        let error = try conflict(mut conn, mut other)
+        if error is .Err(e) {
+            assert e.code == 6002 && e.message.contains("Failed to commit")
+        } else { assert false }
+        assert conn.scalar_i64("SELECT i FROM items")? == 1
+        assert inner_transaction(mut conn)? == 1
+        assert other.scalar_i64("SELECT count(*) FROM items")? == 2
+    }
+}
+
+test "catching a prohibited script leaves earlier statements unexecuted" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE items(i BIGINT)")?
+        let _ = conn.tx { tx: Connection =>
+            assert (try tx.exec_script("INSERT INTO items VALUES (11); END;")) is .Err(_)
+            assert (try tx.rollback_if_active()) is .Err(_)
+            tx.exec("INSERT INTO items VALUES (42)")?
+        }?
+        assert conn.scalar_i64("SELECT i FROM items")? == 42
+    }
+}
+
+priv fn import_script(mut conn: Connection, sql: str) -> u64 needs { Engine } fails { Error } {
+    conn.tx { tx: Connection =>
+        let _ = tx.exec("INSERT INTO items VALUES (19)")?
+        let _ = tx.exec(sql)?
+        tx.exec("SELECT error('rollback')")?
+    }?
+}
+
+test "IMPORT DATABASE cannot implicitly commit a transaction via its schema script" {
+    provide { Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("duckdb-import")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let folder = std.r#test.TempDir.path(tmp)
+        std.sys.write_text(std.path.join(folder, "schema.sql"), "COMMIT;")?
+        std.sys.write_text(std.path.join(folder, "load.sql"), "")?
+        let path = folder.replace("'", "''")
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE items(i BIGINT)")?
+        for cmd in ["IMPORT DATABASE '$path'", "PRAGMA import_database('$path')"] {
+            assert conn.is_transaction_control(cmd)?
+            assert (try import_script(mut conn, cmd)) is .Err(_)
+            assert conn.scalar_i64("SELECT count(*) FROM items")? == 0
+        }
+    }
+}
+
+test "early stop and error in scoped prepared scans release the execution slot" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let stmt = conn.prepare("SELECT i FROM range(?::BIGINT) t(i)")?
+        defer Statement.close(move stmt)
+        let first = conn.tx { tx: Connection =>
+            let n: u64 = 0
+            stmt.each_chunk([.Int(100000)]) { c: Cursor =>
+                n += c.row_count()
+                false
+            }?
+            assert tx.scalar_i64("SELECT 1::BIGINT")? == 1
+            n
+        }?
+        assert first > 0 && first < 100000
+        let cancelled = try {
+            stmt.each_chunk([.Int(100)]) { c: Cursor =>
+                if c.row_count() > 0 { fail Cancelled {} }
+                true
+            }?
+            false
+        } catch { Cancelled { .. } => true, _ => ? }
+        assert cancelled
+        assert conn.scalar_i64("SELECT 2::BIGINT")? == 2
+    }
+}

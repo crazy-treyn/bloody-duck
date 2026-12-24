@@ -1,0 +1,258 @@
+namespace duckdb
+
+/// Positive codes come from DuckDB. Negative codes indicate local driver failures.
+@derive(Show)
+pub struct Error {
+    pub code: i32
+    pub message: str
+}
+
+pub linear struct Database {
+    priv env: u64
+    priv handle: u64
+}
+
+pub linear struct Connection {
+    priv in_tx: bool = false
+    priv owner: u64
+    priv env: u64
+    priv handle: u64
+}
+
+priv fn invalid(message: str) -> Error {
+    Error { code: -2, message: message.clone() }
+}
+
+priv fn checked(code: i32, mut err: u64) needs { Engine } fails { Error } {
+    if code == 0 { return }
+    if code == -5 && err == 0 { fail invalid("Expected DuckDB v2.0.1. Check the linked library.") }
+    if err == 0 { fail Error { code, message: "DuckDB call failed ($code)" } }
+    defer { let _ = Engine.free_error(mut err) }
+    let buf = std.bytes.Bytes.new()
+    let n = Engine.message(err, mut buf.slice_mut(0, 0))
+    buf.resize(n, 0)
+    let _ = Engine.message(err, mut buf.slice_mut(0, n))
+    fail Error { code, message: buf.to_str() ?? "Invalid DuckDB diagnostic" }
+}
+
+pub fn open_memory() -> Database needs { Engine } fails { Error } {
+    open(":memory:")?
+}
+
+pub struct Config {
+    pub threads: u64 = 0
+    pub memory_limit: str = ""
+    pub read_only: bool = false
+    pub external_access: bool = true
+    pub autoinstall_extensions: bool = false
+}
+
+pub fn open(path: str) -> Database needs { Engine } fails { Error } {
+    open_with(path, Config {})?
+}
+
+pub fn open_with(path: str, config: Config) -> Database needs { Engine } fails { Error } {
+    let env: u64 = 0
+    let db: u64 = 0
+    let err: u64 = 0
+    checked(Engine.create(mut env, mut err), mut err)?
+    errdefer Engine.release(env)
+    provide { std.mem.Arena } {
+        let memory = std.ffi.CStr.from_str(config.memory_limit) catch { std.Malformed { .. } => fail invalid("NUL in memory limit") }
+        checked(Engine.instance(env, config.threads, memory, config.external_access, config.autoinstall_extensions, mut db, mut err), mut err)?
+    }
+    errdefer { let _ = Engine.free_instance(mut db) }
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail invalid("NUL in database path") }
+        checked(Engine.attach(db, name, config.read_only, mut err), mut err)?
+    }
+    Database { env, handle: db }
+}
+
+pub fn Database.connect(db: Database) -> Connection needs { Engine } fails { Error } {
+    let handle: u64 = 0
+    let err: u64 = 0
+    checked(Engine.connect(db.handle, mut handle, mut err), mut err)?
+    let owner: u64 = 0
+    checked(Engine.owner_create(handle, mut owner), mut err)?
+    Engine.retain(db.env)
+    Connection { env: db.env, handle, owner }
+}
+
+pub fn Database.close(move db: Database) needs { Engine } {
+    let Database { env, handle } = move db
+    let _ = Engine.free_instance(mut handle)
+    Engine.release(env)
+}
+
+pub fn Connection.close(move conn: Connection) needs { Engine } {
+    let Connection { env, owner, .. } = move conn
+    Engine.owner_release(owner)
+    Engine.release(env)
+}
+
+// Inspect the entire iterator before executing anything, including the first statement.
+priv fn parse_one(conn: Connection, sql: str) -> u64 needs { Engine } fails { Error } {
+    parse_single(conn, sql, true)?
+}
+
+priv fn parse_single(conn: Connection, sql: str, execute_sql: bool) -> u64 needs { Engine } fails { Error } {
+    ensure_session(conn.owner)?
+    let err: u64 = 0
+    let it: u64 = 0
+    let stmt: u64 = 0
+    let extra: u64 = 0
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail invalid("NUL in SQL") }
+        checked(Engine.parse(conn.handle, text, execute_sql, mut it, mut err), mut err)?
+    }
+    defer { let _ = Engine.free_iterator(mut it) }
+    checked(Engine.next(it, mut stmt, mut err), mut err)?
+    if stmt == 0 { fail invalid("Expected one SQL statement") }
+    errdefer { let _ = Engine.free_statement(mut stmt) }
+    checked(Engine.next(it, mut extra, mut err), mut err)?
+    if extra != 0 {
+        let _ = Engine.free_statement(mut extra)
+        fail invalid("Multiple SQL statements are not allowed")
+    }
+    if execute_sql && conn.in_tx && transaction_statement(stmt)? {
+        fail invalid("Cannot issue transaction control inside tx")
+    }
+    stmt
+}
+
+priv fn execute(conn: Connection, sql: str) -> u64 needs { Engine } fails { Error } {
+    execute_direct(conn, sql, true)?
+}
+
+// Calls with an explicit parameter slice must bind all keys even when the
+// supplied slice is empty. Direct SQL can refer to DuckDB session variables.
+priv fn execute_direct(conn: Connection, sql: str, allow_variables: bool) -> u64 needs { Engine } fails { Error } {
+    let stmt = parse_one(conn, sql)?
+    defer { let _ = Engine.free_statement(mut stmt) }
+    if !allow_variables {
+        let arity: u64 = 0
+        let diagnostic: u64 = 0
+        checked(Engine.param_count(stmt, mut arity, mut diagnostic), mut diagnostic)?
+        if arity != 0 { fail invalid("Expected $arity bound parameter(s), got 0") }
+    }
+    let err: u64 = 0
+    let result: u64 = 0
+    checked(Engine.execute(conn.handle, stmt, 0, 0, 0, mut result, mut err), mut err)?
+    result
+}
+
+/// Execute exactly one statement to completion and return its changed-row count.
+pub fn Connection.exec(conn: Connection, sql: str) -> u64 needs { Engine } fails { Error } {
+    let result = execute(conn, sql)?
+    defer { let _ = Engine.free_result(mut result) }
+    let changed: u64 = 0
+    let err: u64 = 0
+    checked(Engine.drain(result, mut changed, mut err), mut err)?
+    changed
+}
+
+/// Require a single row with one non-null BIGINT. Never cast another type silently.
+pub fn Connection.scalar_i64(conn: Connection, sql: str) -> i64 needs { Engine } fails { Error } {
+    let result = execute(conn, sql)?
+    defer { let _ = Engine.free_result(mut result) }
+    scalar_result(result)?
+}
+
+priv fn scalar_result(result: u64) -> i64 needs { Engine } fails { Error } {
+    let err: u64 = 0
+    let chunk: u64 = 0
+    checked(Engine.fetch(result, mut chunk, mut err), mut err)?
+    if chunk == 0 { fail invalid("Expected one row, got none") }
+    defer { let _ = Engine.free_chunk(mut chunk) }
+    let n: u64 = 0
+    checked(Engine.size(chunk, mut n, mut err), mut err)?
+    if n != 1 { fail invalid("Expected exactly one row") }
+    checked(Engine.width(chunk, mut n, mut err), mut err)?
+    if n != 1 { fail invalid("Expected exactly one column") }
+    let v: u64 = 0
+    let cell: u64 = 0
+    let ty: u64 = 0
+    let id: i32 = 0
+    let answer: i64 = 0
+    checked(Engine.vector(chunk, 0, mut v, mut err), mut err)?
+    checked(Engine.cell(v, 0, mut cell, mut err), mut err)?
+    defer { let _ = Engine.free_cell(mut cell) }
+    checked(Engine.logical(cell, mut ty, mut err), mut err)?
+    defer { let _ = Engine.free_type(mut ty) }
+    checked(Engine.type_id(ty, mut id, mut err), mut err)?
+    if id != 14 { fail invalid("Expected BIGINT") }
+    checked(Engine.bigint(cell, mut answer, mut err), mut err)?
+    let extra: u64 = 0
+    checked(Engine.fetch(result, mut extra, mut err), mut err)?
+    if extra != 0 {
+        let _ = Engine.free_chunk(mut extra)
+        fail invalid("Expected exactly one row")
+    }
+    answer
+}
+
+/// Execute a script sequentially. Callers control atomicity via an explicit transaction.
+pub fn Connection.exec_script(conn: Connection, sql: str) needs { Engine } fails { Error } {
+    ensure_session(conn.owner)?
+    if conn.in_tx && conn.script_has_transaction_control(sql)? {
+        fail invalid("Cannot issue transaction control inside tx")
+    }
+    let it: u64 = 0
+    let err: u64 = 0
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail invalid("NUL in SQL") }
+        checked(Engine.parse(conn.handle, text, true, mut it, mut err), mut err)?
+    }
+    defer { let _ = Engine.free_iterator(mut it) }
+    loop {
+        let stmt: u64 = 0
+        checked(Engine.next(it, mut stmt, mut err), mut err)?
+        if stmt == 0 { break }
+        defer { let _ = Engine.free_statement(mut stmt) }
+        if conn.in_tx && transaction_statement(stmt)? {
+            fail invalid("Cannot issue transaction control inside tx")
+        }
+        let result: u64 = 0
+        checked(Engine.execute(conn.handle, stmt, 0, 0, 0, mut result, mut err), mut err)?
+        defer { let _ = Engine.free_result(mut result) }
+        let changed: u64 = 0
+        checked(Engine.drain(result, mut changed, mut err), mut err)?
+    }
+}
+
+priv fn transaction_statement(stmt: u64) -> bool needs { Engine } fails { Error } {
+    let err: u64 = 0
+    let kind: i32 = 0
+    checked(Engine.statement_kind(stmt, mut kind, mut err), mut err)?
+    // EXPLAIN ANALYZE can execute COMMIT. IMPORT DATABASE is a PRAGMA that
+    // can expand into arbitrary statements from schema.sql. The v2 parser
+    // exposes only the outer kind, so reject these wrappers in guarded calls.
+    kind == 9 || kind == 14 || kind == 17
+}
+
+/// Detect transaction commands and EXPLAIN or PRAGMA wrappers using DuckDB’s parser.
+pub fn Connection.is_transaction_control(conn: Connection, sql: str) -> bool needs { Engine } fails { Error } {
+    let stmt = parse_single(conn, sql, false)?
+    defer { let _ = Engine.free_statement(mut stmt) }
+    transaction_statement(stmt)?
+}
+
+/// Inspect a script without executing it or invalidating an active transaction.
+pub fn Connection.script_has_transaction_control(conn: Connection, sql: str) -> bool needs { Engine } fails { Error } {
+    ensure_session(conn.owner)?
+    let it: u64 = 0
+    let err: u64 = 0
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail invalid("NUL in SQL") }
+        checked(Engine.parse(conn.handle, text, false, mut it, mut err), mut err)?
+    }
+    defer { let _ = Engine.free_iterator(mut it) }
+    loop {
+        let stmt: u64 = 0
+        checked(Engine.next(it, mut stmt, mut err), mut err)?
+        if stmt == 0 { return false }
+        defer { let _ = Engine.free_statement(mut stmt) }
+        if transaction_statement(stmt)? { return true }
+    }
+}

@@ -1,0 +1,447 @@
+namespace duckdb.arrow
+
+priv fn fixture(mut conn: duckdb.Connection, sql: str) -> arrow.RecordBatch
+    needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    sized_fixture(mut conn, sql, 512)?
+}
+
+priv fn sized_fixture(mut conn: duckdb.Connection, sql: str, size: u64) -> arrow.RecordBatch
+    needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    let r = query(mut conn, sql, size)?
+    defer Reader.close(move r)
+    let .Some(batch) = r.next_batch()? else { fail append_error("Missing test batch") }
+    batch
+}
+
+test "Arrow inserts round-trip nulls, numeric extremes, UTF-8, booleans and binary by name" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("""
+            CREATE TABLE target (payload BLOB, label VARCHAR, n BIGINT, yes BOOLEAN, price DOUBLE, u UBIGINT)
+        """)?
+        let batch = fixture(mut conn, """
+            SELECT i AS n,
+                CASE WHEN i%2=0 THEN 'café ''quoted''' ELSE NULL END AS label,
+                i%3=0 AS yes,
+                i::DOUBLE + 0.5 AS price,
+                from_hex('ff0001') AS payload,
+                CASE WHEN i=0 THEN NULL ELSE '18446744073709551615'::UBIGINT END AS u
+            FROM range(259) t(i)
+        """)?
+        assert append(conn, "target", batch)? == 259
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM target
+            WHERE price=n+0.5 AND yes=(n%3=0) AND payload=from_hex('ff0001')
+              AND (label IS NOT DISTINCT FROM CASE WHEN n%2=0 THEN 'café ''quoted''' ELSE NULL END)
+              AND (u IS NOT DISTINCT FROM CASE WHEN n=0 THEN NULL ELSE '18446744073709551615'::UBIGINT END)
+        """)? == 259
+    }
+}
+
+test "Arrow append quotes the table and column separately and rejects unsupported inputs" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE \"a\"\"b\" (\"weird\"\"name\" BIGINT)")?
+        let batch = fixture(mut conn, "SELECT 42::BIGINT AS \"weird\"\"name\"")?
+        assert append(conn, "a\"b", batch)? == 1
+        assert (try append(conn, "a\"b; DROP TABLE x; --", batch)) is .Err(_)
+        assert (try append(conn, "bad\0name", batch)) is .Err(_)
+        let dates = fixture(mut conn, "SELECT DATE '2025-04-01' AS \"weird\"\"name\"")?
+        assert (try append(conn, "a\"b", dates)) is .Err(_)
+        assert conn.scalar_i64("SELECT * FROM \"a\"\"b\"")? == 42
+    }
+}
+
+priv fn atomic_import(mut conn: duckdb.Connection, batch: arrow.RecordBatch) -> u64
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    conn.tx { tx: duckdb.Connection =>
+        append(tx, "limited", batch)?
+    }?
+}
+
+test "a constrained Arrow insert rolls back and accepts empty and sliced batches" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE limited (n BIGINT CHECK(n < 128))")?
+        let batch = fixture(mut conn, "SELECT i AS n FROM range(129) t(i)")?
+        assert (try atomic_import(mut conn, batch)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM limited")? == 0
+        let empty = arrow.RecordBatch.new_empty(batch.schema().to_owned())?
+        assert append(conn, "limited", empty)? == 0
+        let sliced = arrow.RecordBatch.into_slice(move batch, 2, 100)?
+        assert atomic_import(mut conn, sliced)? == 100
+        assert conn.scalar_i64("SELECT min(n) FROM limited")? == 2
+    }
+}
+
+test "Arrow append preserves decimal scales and temporal resolutions including pre-epoch instants" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("""
+            CREATE TABLE original AS SELECT
+              DATE '1969-12-31' AS d,
+              TIME '12:34:56.123456' AS t,
+              TIME_NS '12:34:56.123456789' AS t_ns,
+              TIMESTAMP_S '1969-05-10 06:23:45' AS s,
+              TIMESTAMP_MS '1969-05-10 06:23:45.678' AS ms,
+              TIMESTAMP '1969-05-10 06:23:45.678901' AS us,
+              TIMESTAMP_NS '1969-05-10 06:23:45.678901234' AS ns,
+              TIMESTAMPTZ '2026-05-10 06:23:45.678901+05' AS tz,
+              TIMESTAMPTZ_NS '2026-05-10 06:23:45.678901234+00' AS tz_ns,
+              -1234.56::DECIMAL(9,2) AS price,
+              '-12345678901234567890123456789012345.678'::DECIMAL(38,3) AS large_price
+            UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+        """)?
+        let _ = conn.exec("CREATE TABLE output_copy AS FROM original WHERE FALSE")?
+        let batch = fixture(mut conn, "SELECT * FROM original")?
+        assert append(conn, "output_copy", batch)? == 2
+        assert conn.scalar_i64("SELECT count(*) FROM (FROM original EXCEPT ALL FROM output_copy)")? == 0
+    }
+}
+
+priv fn single_value(move dt: arrow.DataType, value: i64) -> arrow.RecordBatch fails { arrow.Error } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(value.to_u64())
+    let col = arrow.PrimitiveArray.from_parts(dt.clone(), arrow.Buffer.from_bytes(move bytes),
+        arrow.NullBuffer.new_valid(1), 0, 1)?
+    let fields: Vec<arrow.Field> = [arrow.Field.new("v", move dt, true)]
+    arrow.RecordBatch.new(arrow.Schema.new(move fields), [.Primitive(move col)])?
+}
+
+test "Arrow append checks temporal conversions and rejects unsupported decimal scales before writing" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE days(v DATE)")?
+        let _ = conn.exec("CREATE TABLE instants(v TIMESTAMPTZ)")?
+        let day = single_value(.Date64, -86400000)?
+        assert append(conn, "days", day)? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM days WHERE v = DATE '1969-12-31'")? == 1
+        let half = single_value(.Date64, 43200000)?
+        assert (try append(conn, "days", half)) is .Err(_)
+        let huge = single_value(.Date64, 86400000 * 4294967296i64)?
+        assert (try append(conn, "days", huge)) is .Err(_)
+        let zoned = single_value(.Timestamp { unit: .Millisecond, timezone: .Some("UTC") }, -1001)?
+        assert append(conn, "instants", zoned)? == 1
+        assert conn.scalar_i64("SELECT epoch_us(v) FROM instants")? == -1001000
+        let far = single_value(.Timestamp { unit: .Second, timezone: .Some("UTC") }, std.i64.MAX)?
+        assert (try append(conn, "instants", far)) is .Err(_)
+        let f = arrow.Field.new("v", .Decimal128 { precision: 12, scale: -1 }, true)
+        let negative_scale = arrow.RecordBatch.new_empty(arrow.Schema.new([move f]))?
+        assert (try append(conn, "days", negative_scale)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM instants")? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM days")? == 1
+    }
+}
+
+test "Arrow Time32 and untyped nulls retain their meaning and extension metadata is explicit" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE clocks(a TIME, b TIME, d DATE, x BLOB)")?
+        let fields: Vec<arrow.Field> = [
+            arrow.Field.new("a", .Time32 { unit: .Second }, true),
+            arrow.Field.new("b", .Time32 { unit: .Millisecond }, true),
+            arrow.Field.new("d", .Null, true),
+            arrow.Field.new("x", .Null, true),
+        ]
+        let cols: Vec<arrow.Array> = []
+        for i in 0..2 {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_u32_le(if i == 0 { 45296u32 } else { 45296123u32 })
+            let p = arrow.PrimitiveArray.from_parts(fields[i].data_type.clone(),
+                arrow.Buffer.from_bytes(move bytes), arrow.NullBuffer.new_valid(1), 0, 1)?
+            cols.push(.Primitive(move p))
+        }
+        cols.push(.Null(arrow.NullArray.new(1)))
+        cols.push(.Null(arrow.NullArray.new(1)))
+        let batch = arrow.RecordBatch.new(arrow.Schema.new(move fields), move cols)?
+        assert append(conn, "clocks", batch)? == 1
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM clocks
+            WHERE a = TIME '12:34:56' AND b = TIME '12:34:56.123' AND d IS NULL AND x IS NULL
+        """)? == 1
+        let extension = arrow.Field {
+            name: "x", data_type: .Binary,
+            metadata: [arrow.MetadataEntry { key: "ARROW:extension:name", value: "custom" }]
+        }
+        let empty = arrow.RecordBatch.new_empty(arrow.Schema.new([move extension]))?
+        assert (try append(conn, "clocks", empty)) is .Err(_)
+    }
+}
+
+test "projecting BIT as text preserves the bit sequence through an Arrow insert" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE flags(v BIT)")?
+        let batch = fixture(mut conn, "SELECT '10101'::BIT::VARCHAR AS v")?
+        assert append(conn, "flags", batch)? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM flags WHERE v = '10101'::BIT")? == 1
+    }
+}
+
+test "columnar insert preserves all numeric widths and unaligned validity across chunks" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_with(":memory:", duckdb.Config { threads: 1 })?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("""
+            CREATE TABLE original AS SELECT
+                i AS id, (i % 100 - 50)::TINYINT AS small, (-i)::SMALLINT AS medium,
+                (i*20)::INTEGER AS large, (i % 256)::UTINYINT AS u8, i::USMALLINT AS u16,
+                i::UINTEGER AS u32, 18446744073709551615::UBIGINT - i::UBIGINT AS u64,
+                (i/13.0)::FLOAT AS f, CASE WHEN i%13=0 THEN NULL ELSE i/7.0 END AS x,
+                CASE WHEN i%11=0 THEN NULL ELSE i%3=0 END AS flag
+            FROM range(9000) t(i)
+        """)?
+        let _ = conn.exec("CREATE TABLE copied AS SELECT * FROM original WHERE false")?
+        let batch = sized_fixture(mut conn,
+            "SELECT flag, x, f, u64, u32, u16, u8, large, medium, small, id FROM original ORDER BY id", 10000)?
+        assert batch.num_rows() == 9000
+        let slice = arrow.RecordBatch.into_slice(move batch, 5, 8987)?
+        assert append(conn, "copied", slice)? == 8987
+        assert conn.scalar_i64("SELECT count(*) FROM copied")? == 8987
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM (
+                SELECT * FROM original WHERE id >= 5 AND id < 8992
+                EXCEPT ALL SELECT * FROM copied
+            )
+        """)? == 0
+    }
+}
+
+test "a late constraint failure rolls back all chunks of a single columnar insert" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE limited (n BIGINT CHECK(n < 4999))")?
+        let b = sized_fixture(mut conn, "SELECT i AS n FROM range(5000) t(i)", 5000)?
+        assert b.num_rows() == 5000
+        assert (try append(conn, "limited", b)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM limited")? == 0
+    }
+}
+
+test "late mixed batch failure preserves existing rows inside and outside a transaction" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_with(":memory:", duckdb.Config { threads: 1 })?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE limited (n BIGINT PRIMARY KEY, label VARCHAR)")?
+        let _ = conn.exec("INSERT INTO limited VALUES (-1, 'existing')")?
+        let batch = sized_fixture(mut conn, """
+            SELECT CASE WHEN i = 5000 THEN -1 ELSE i END AS n, 'long value for row ' || i AS label
+            FROM range(5001) t(i) ORDER BY i
+        """, 5001)?
+        assert batch.num_rows() == 5001
+        for guarded in [true, false] {
+            let result = if guarded { try atomic_import(mut conn, batch) } else { try append(conn, "limited", batch) }
+            if result is .Err(e) { assert e.code == 6003 } else { assert false }
+            assert conn.scalar_i64("SELECT count(*) FROM limited")? == 1
+            assert conn.scalar_i64("SELECT n FROM limited WHERE label = 'existing'")? == -1
+        }
+        let valid = arrow.RecordBatch.into_slice(move batch, 0, 5000)?
+        assert append(conn, "limited", valid)? == 5000
+        assert conn.scalar_i64("SELECT count(*) FROM limited")? == 5001
+    }
+}
+
+priv fn slice_bytes(values: [u8]) -> arrow.Buffer {
+    let b = std.bytes.Bytes.with_capacity(values.len)
+    b.push_bytes(values)
+    arrow.Buffer.from_bytes(move b)
+}
+
+test "mismatched value and validity slice offsets" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_with(":memory:", duckdb.Config { threads: 1 })?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE t(i UTINYINT, flag BOOLEAN, n TINYINT)")?
+        let p = arrow.PrimitiveArray.from_parts(.UInt8, slice_bytes([99, 9, 10, 11, 12, 13, 14, 15]), arrow.NullBuffer.none(7), 1, 7)?
+        let v = arrow.NullBuffer.from_buffer(slice_bytes([0x6c, 0x01]), 2, 7)?
+        let f = arrow.BooleanArray.from_parts(slice_bytes([0x80, 0x2a]), move v, 7, 7)?
+        let n = arrow.PrimitiveArray.from_parts(.Int8, slice_bytes([1, 2, 3, 4, 5, 6, 7]), arrow.NullBuffer.new_null(7), 0, 7)?
+        let fields: Vec<arrow.Field> = [arrow.Field.new("i", .UInt8, false), arrow.Field.new("flag", .Boolean, true), arrow.Field.new("n", .Int8, true)]
+        let b = arrow.RecordBatch.new(arrow.Schema.new(move fields), [.Primitive(move p), .Boolean(move f), .Primitive(move n)])?
+        let s = arrow.RecordBatch.into_slice(move b, 1, 5)?
+        assert append(conn, "t", s)? == 5
+        assert conn.scalar_i64("SELECT count(*) FROM t WHERE n IS NULL AND flag IS NOT DISTINCT FROM CASE WHEN i IN (11,14) THEN NULL ELSE i%2=1 END AND i BETWEEN 10 AND 14")? == 5
+    }
+}
+
+test "a mixed Arrow slice preserves every row across chunks and all decimal storage widths" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_with(":memory:", duckdb.Config { threads: 1 })?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("""
+            CREATE TABLE original AS SELECT i AS id,
+                CASE i % 6 WHEN 0 THEN NULL WHEN 1 THEN '' WHEN 2 THEN 'abcdefghijkl'
+                    WHEN 3 THEN 'abcdefghijklm' ELSE '東京' || chr(0) || repeat('é', 32) || i END AS label,
+                CASE WHEN i % 7 != 0 THEN from_hex(repeat('00FF', (i % 17)::INTEGER)) END AS payload,
+                CASE WHEN i % 11 != 0 THEN i % 3 = 1 END AS flag,
+                CASE WHEN i % 5 != 0 THEN DATE '1969-12-31' + i::INTEGER END AS day,
+                CASE WHEN i % 9 != 0 THEN make_timestamp_ns(i - 3000) END AS instant,
+                (CASE i % 3 WHEN 1 THEN '99.99' WHEN 2 THEN '-99.99' END)::DECIMAL(4,2) AS a,
+                (CASE i % 4 WHEN 1 THEN '9999999.99' WHEN 2 THEN '-9999999.99' END)::DECIMAL(9,2) AS b,
+                (CASE i % 5 WHEN 1 THEN '9999999999999999.99' WHEN 2 THEN '-9999999999999999.99' END)::DECIMAL(18,2) AS c,
+                (CASE i % 6 WHEN 1 THEN '999999999999999999999999999999999999.99'
+                    WHEN 2 THEN '-999999999999999999999999999999999999.99' END)::DECIMAL(38,2) AS d
+            FROM range(5000) t(i)
+        """)?
+        let _ = conn.exec("CREATE TABLE copied AS FROM original WHERE false")?
+        let batch = sized_fixture(mut conn, "FROM original ORDER BY id", 5000)?
+        let slice = arrow.RecordBatch.into_slice(move batch, 7, 4986)?
+        assert append(conn, "copied", slice)? == 4986
+        assert conn.scalar_i64("SELECT count(*) FROM copied")? == 4986
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM (
+                FROM original WHERE id >= 7 AND id < 4993
+                EXCEPT ALL FROM copied
+            )
+        """)? == 0
+    }
+}
+
+test "large UTF8 and binary offsets are independent of null bit offsets after slicing" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE copies (s VARCHAR, b BLOB)")?
+        let fields: Vec<arrow.Field> = [arrow.Field.new("s", .LargeUtf8, true), arrow.Field.new("b", .LargeBinary, true)]
+        let cols = Vec.new<arrow.Array>()
+        for binary in [false, true] {
+            let offsets = std.bytes.Bytes.new()
+            let data = std.bytes.Bytes.new()
+            offsets.push_u64_le(0)
+            for v in ["before", "prefix", "", "abcdefghijkl", "abcdefghijklm", "é\0水", "hidden", "suffix"] {
+                if binary { data.push_bytes([255, 0]) }
+                data.push_str(v)
+                offsets.push_u64_le(data.len())
+            }
+            // The entry with a nonempty "hidden" payload is null at bit 7.
+            let validity = arrow.NullBuffer.from_buffer(slice_bytes([0x7f, 0x01]), 2, 7)?
+            let kind: arrow.BinaryKind = if binary { .LargeBinary } else { .LargeUtf8 }
+            let col = arrow.BinaryArray.from_parts(kind, arrow.Buffer.from_bytes(move offsets),
+                arrow.Buffer.from_bytes(move data), move validity, 1, 7)?
+            cols.push(.Binary(move col))
+        }
+        let batch = arrow.RecordBatch.new(arrow.Schema.new(move fields), move cols)?
+        let slice = arrow.RecordBatch.into_slice(move batch, 1, 5)?
+        assert append(conn, "copies", slice)? == 5
+        assert conn.scalar_i64("""
+            WITH expected(s) AS (VALUES (''), ('abcdefghijkl'), ('abcdefghijklm'), ('é' || chr(0) || '水'), (NULL))
+            SELECT count(*) FROM (
+                SELECT s, from_hex('FF00') || encode(s) FROM expected
+                EXCEPT ALL FROM copies
+            )
+        """)? == 0
+    }
+}
+
+test "temporal widening skips invalid null payloads and preserves finite extremes" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE stamps(s TIMESTAMPTZ, ms TIMESTAMPTZ, d DATE, t TIME)")?
+        let fields: Vec<arrow.Field> = [
+            arrow.Field.new("s", .Timestamp { unit: .Second, timezone: .Some("UTC") }, true),
+            arrow.Field.new("ms", .Timestamp { unit: .Millisecond, timezone: .Some("UTC") }, true),
+            arrow.Field.new("d", .Date64, true),
+            arrow.Field.new("t", .Time32 { unit: .Millisecond }, true)
+        ]
+        let cols = Vec.new<arrow.Array>()
+        let limits = [9223372036854i64, 9223372036854775i64, 86400000i64, 86399999i64]
+        for i in 0..fields.len() {
+            let raw = std.bytes.Bytes.new()
+            // Skip one out-of-range value by offset and another by validity.
+            for n in [std.i64.MAX, std.i64.MAX, limits[i], if i == 3 { 0i64 } else { -limits[i] }] {
+                if i == 3 { raw.push_u32_le(n.to_u32()) } else { raw.push_u64_le(n.to_u64()) }
+            }
+            let validity = arrow.NullBuffer.from_buffer(slice_bytes([0x60]), 4, 3)?
+            let col = arrow.PrimitiveArray.from_parts(fields[i].data_type.clone(), arrow.Buffer.from_bytes(move raw),
+                move validity, 1, 3)?
+            cols.push(.Primitive(move col))
+        }
+        let batch = arrow.RecordBatch.new(arrow.Schema.new(move fields), move cols)?
+        assert append(conn, "stamps", batch)? == 3
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM (
+                SELECT epoch_us(s), epoch_us(ms), d - DATE '1970-01-01', t FROM stamps
+                EXCEPT ALL VALUES
+                    (NULL, NULL, NULL, NULL),
+                    (9223372036854000000, 9223372036854775000, 1, TIME '23:59:59.999'),
+                    (-9223372036854000000, -9223372036854775000, -1, TIME '00:00:00')
+            )
+        """)? == 0
+    }
+}
+
+test "invalid decimal payloads fail before insertion and null payloads are ignored" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        // The destination is wider, so only a source precision check can catch these values.
+        let _ = conn.exec("CREATE TABLE money(v DECIMAL(18,2))")?
+        let dt = arrow.DataType.Decimal128 { precision: 4, scale: 2 }
+        for sign in [-1i64, 1i64] {
+            let raw = std.bytes.Bytes.new()
+            for n in [9999i64, 10000i64] {
+                raw.push_u64_le((n * sign).to_u64())
+                raw.push_u64_le(if sign < 0 { std.u64.MAX } else { 0u64 })
+            }
+            for invalid in [true, false] {
+                let mask = if invalid { 3u8 } else { 1u8 }
+                let valid = arrow.NullBuffer.from_buffer(slice_bytes([mask]), 0, 2)?
+                let p = arrow.PrimitiveArray.from_parts(dt.clone(), slice_bytes(raw.view_of()), move valid, 0, 2)?
+                let schema = arrow.Schema.new([arrow.Field.new("v", dt.clone(), true)])
+                let batch = arrow.RecordBatch.new(move schema, [.Primitive(move p)])?
+                if invalid {
+                    assert (try append(conn, "money", batch)) is .Err(_)
+                } else {
+                    assert append(conn, "money", batch)? == 2
+                }
+            }
+        }
+        let duration = single_value(.Duration { unit: .Second }, 1)?
+        if (try append(conn, "money", duration)) is .Err(e) { assert e.code == -2 } else { assert false }
+        assert conn.scalar_i64("SELECT count(*) FROM money")? == 4
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM (
+                SELECT v FROM money EXCEPT ALL VALUES (-99.99), (99.99), (NULL), (NULL)
+            )
+        """)? == 0
+    }
+}

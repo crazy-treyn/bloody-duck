@@ -1,0 +1,4 @@
+Package {
+    name: "sales"
+    deps: [Dep { name: "duckdb", allow_ffi: true }]
+}

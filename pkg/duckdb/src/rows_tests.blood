@@ -1,0 +1,102 @@
+namespace duckdb
+
+test "stream a million rows with one sum per vector" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let c = conn.scan("SELECT i AS id, CASE WHEN i % 2 = 0 THEN i END AS evens FROM range(1000000) t(i)")?
+        defer Cursor.close(move c)
+        assert c.column_count() == 2
+        assert c.column_name(1)? == "evens"
+        let n: u64 = 0
+        let total: i64 = 0
+        let evens: i64 = 0
+        while c.next()? {
+            total += c.sum_i64(0)?
+            evens += c.sum_i64(1)?
+            n += c.row_count()
+        }
+        assert n == 1000000
+        assert total == 499999500000
+        assert evens == 249999500000
+        assert (try c.value(0, 0)) is .Err(_)
+    }
+}
+
+test "owned row decoding preserves names, embedded zeros, text, nulls and numbers" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let result = conn.query("SELECT ?::VARCHAR AS name, NULL::INTEGER, 12::INTEGER, true, 1.25::DOUBLE, 17::UBIGINT, from_hex('410042'), ''", [.Text("very long Unicode 🌲")])?
+        assert result.names[0] == "name"
+        assert result.rows.len() == 1
+        let row = result.rows[0].view_of()
+        if row[0] is .Text(s) { assert s == "very long Unicode 🌲" } else { assert false }
+        assert row[1] is .Null
+        if row[2] is .Int(i) { assert i == 12 } else { assert false }
+        assert row[3] is .Bool(true)
+        if row[4] is .Real(x) { assert x == 1.25 } else { assert false }
+        if row[5] is .UInt(u) { assert u == 17 } else { assert false }
+        if row[6] is .Bytes(b) { assert b.len() == 3 && b[1] == 0 && b[2] == 66 } else { assert false }
+        if row[7] is .Text(s) { assert s == "" } else { assert false }
+    }
+}
+
+test "early cursor close releases result and checked sum rejects overflow" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        {
+            let c = conn.scan("SELECT 9223372036854775807::BIGINT FROM range(1000000)")?
+            defer Cursor.close(move c)
+            assert c.next()?
+            assert (try c.sum_i64(0)) is .Err(_)
+        }
+        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+        assert conn.is_transaction_control("/* test */ BEGIN")?
+    }
+}
+
+test "static JSON and Parquet round trip without installation" {
+    provide { Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        enable_json()?
+        enable_parquet()?
+        let tmp = std.r#test.TempDir.with_prefix("blood-parquet")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "sales.parquet")
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("COPY (SELECT 42::BIGINT AS x) TO '${path.replace("'", "''")}' (FORMAT PARQUET)")?
+        assert conn.scalar_i64_params("SELECT x FROM read_parquet(?)", [.Text(path.clone())])? == 42
+        assert conn.scalar_i64("SELECT json_array_length('[1,2,3]')::BIGINT")? == 3
+    }
+}
+
+test "resolve columns once and copy without exposing borrowed pointers" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let c = conn.scan("SELECT i AS x, 42::BIGINT AS answer, NULL::BIGINT AS missing FROM range(128) t(i)")?
+        defer Cursor.close(move c)
+        let idx = c.index_of("answer")?
+        assert c.next()?
+        let data = Vec.filled(128, 0i64)
+        assert c.copy_i64(idx, mut data.slice_mut(0, 128))? == 128
+        assert data[127] == 42
+        assert (try c.copy_i64(2, mut data.slice_mut(0, 128))) is .Err(_)
+        assert (try c.copy_i64(0, mut data.slice_mut(0, 1))) is .Err(_)
+        assert data[0] == 42
+        assert c.copy_i64(0, mut data.slice_mut(0, 128))? == 128
+        assert data[127] == 127
+    }
+}

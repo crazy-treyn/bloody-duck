@@ -1,0 +1,27 @@
+namespace sales
+
+priv fn total() -> i64 needs { duckdb.Engine } fails { duckdb.Error } {
+    let db = duckdb.open_memory()?
+    defer duckdb.Database.close(move db)
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+    let _ = conn.exec("CREATE TABLE sales(cents BIGINT)")?
+    let _ = conn.exec("INSERT INTO sales VALUES (250), (500)")?
+    conn.scalar_i64("SELECT sum(cents)::BIGINT FROM sales")?
+}
+
+pub fn main() -> u8 {
+    provide { duckdb.Engine, std.sys.Host } {
+        let result = try total()
+        match result {
+            .Ok(cents) => {
+                std.sys.Stdio.write_out("Revenue: $cents cents\n") catch { std.sys.IoError { .. } => return 1 }
+                0
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("DuckDB: ${e.message}")
+                1
+            }
+        }
+    }
+}

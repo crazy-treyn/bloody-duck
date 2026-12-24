@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Blood 0.0.22 restricts package ld_flags. Select static linkage at the application boundary.
+for arg in "$@"; do
+    case "$arg" in
+        -c|-E|-S|--version) exec clang "$@" ;;
+    esac
+done
+exec clang -static -L"${LIBRARY_PATH%%:*}" "$@"

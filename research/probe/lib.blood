@@ -1,0 +1,65 @@
+namespace duckprobe
+
+// Linux x86-64 feasibility test only. Native pointers are single machine words.
+// Null error outputs discard diagnostics here. A driver must retain those details.
+priv extern service Engine {
+    fn environment(mut env: u64, err: u64) -> i32 = "duckdb_v2_environment_create"
+    fn instance(env: u64, mut db: u64, err: u64) -> i32 = "duckdb_v2_instance_create"
+    fn connect(db: u64, mut conn: u64, err: u64) -> i32 = "duckdb_v2_connection_create"
+    fn parse(conn: u64, sql: std.ffi.CStr, invalidate: bool, mut it: u64, err: u64) -> i32 = "duckdb_v2_parse_sql"
+    fn next(it: u64, mut stmt: u64, err: u64) -> i32 = "duckdb_v2_statement_iterator_next"
+    fn execute(conn: u64, stmt: u64, names: u64, args: u64, count: u64, mut result: u64, err: u64) -> i32 = "duckdb_v2_statement_execute"
+    fn fetch(result: u64, mut chunk: u64, err: u64) -> i32 = "duckdb_v2_result_fetch_chunk"
+    fn size(chunk: u64, mut n: u64, err: u64) -> i32 = "duckdb_v2_data_chunk_get_size"
+    fn free_chunk(mut chunk: u64) -> i32 = "duckdb_v2_data_chunk_destroy"
+    fn free_result(mut result: u64) -> i32 = "duckdb_v2_result_destroy"
+    fn free_statement(mut stmt: u64) -> i32 = "duckdb_v2_sql_statement_destroy"
+    fn free_iterator(mut it: u64) -> i32 = "duckdb_v2_statement_iterator_destroy"
+    fn disconnect(mut conn: u64) -> i32 = "duckdb_v2_connection_destroy"
+    fn free_instance(mut db: u64) -> i32 = "duckdb_v2_instance_destroy"
+    fn free_environment(mut env: u64) -> i32 = "duckdb_v2_environment_destroy"
+}
+
+priv fn scan() -> u64 needs { Engine } {
+    let env: u64 = 0
+    let db: u64 = 0
+    let conn: u64 = 0
+    let it: u64 = 0
+    let stmt: u64 = 0
+    let result: u64 = 0
+    assert Engine.environment(mut env, 0) == 0
+    assert Engine.instance(env, mut db, 0) == 0
+    assert Engine.connect(db, mut conn, 0) == 0
+    assert Engine.parse(conn, c"select i from range(1000000) t(i)", true, mut it, 0) == 0
+    assert Engine.next(it, mut stmt, 0) == 0
+    assert Engine.execute(conn, stmt, 0, 0, 0, mut result, 0) == 0
+    let rows: u64 = 0
+    loop {
+        let chunk: u64 = 0
+        assert Engine.fetch(result, mut chunk, 0) == 0
+        if chunk == 0 { break }
+        let n: u64 = 0
+        assert Engine.size(chunk, mut n, 0) == 0
+        rows += n
+        assert Engine.free_chunk(mut chunk) == 0
+    }
+    assert Engine.free_result(mut result) == 0
+    assert Engine.free_statement(mut stmt) == 0
+    assert Engine.free_iterator(mut it) == 0
+    assert Engine.disconnect(mut conn) == 0
+    assert Engine.free_instance(mut db) == 0
+    assert Engine.free_environment(mut env) == 0
+    rows
+}
+
+test "fetch a million rows through the v2 C API" {
+    provide { Engine } {
+        assert scan() == 1000000
+    }
+}
+
+pub fn main() -> u8 {
+    provide { Engine } {
+        if scan() == 1000000 { 0 } else { 1 }
+    }
+}

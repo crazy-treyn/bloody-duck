@@ -1,0 +1,229 @@
+namespace duckdb
+
+pub struct Rows {
+    pub names: Vec<str>
+    pub rows: Vec<Vec<Value>>
+}
+
+/// Owns the active result and at most one chunk. Close even on early stop.
+pub linear struct Cursor {
+    priv env: u64
+    priv owner: u64
+    priv result: u64
+    priv batch: u64
+    priv width: u64
+    priv n: u64
+}
+
+priv fn cursor(env: u64, owner: u64, result: u64) -> Cursor needs { Engine } fails { Error } {
+    let batch: u64 = 0
+    let width: u64 = 0
+    let err: u64 = 0
+    let handle = result
+    errdefer { let _ = Engine.free_result(mut handle) }
+    checked(Engine.batch_create(result, mut batch, mut width, mut err), mut err)?
+    Engine.retain(env)
+    Engine.owner_retain(owner)
+    Cursor { env, owner, result, batch, width, n: 0 }
+}
+
+pub fn Cursor.close(move c: Cursor) needs { Engine } {
+    let Cursor { env, owner, batch, result, .. } = move c
+    Engine.batch_free(batch)
+    let _ = Engine.free_result(mut result)
+    Engine.owner_release(owner)
+    Engine.release(env)
+}
+
+pub fn Statement.scan(mut stmt: Statement, params: [Value]) -> Cursor needs { Engine } fails { Error } {
+    reserve_session(stmt.owner)?
+    defer Engine.unreserve(stmt.owner)
+    let result = execute_prepared(mut stmt, params)?
+    cursor(stmt.env, stmt.owner, result)?
+}
+
+pub fn Connection.scan(conn: Connection, sql: str) -> Cursor needs { Engine } fails { Error } {
+    reserve_session(conn.owner)?
+    defer Engine.unreserve(conn.owner)
+    let result = execute(conn, sql)?
+    cursor(conn.env, conn.owner, result)?
+}
+
+pub fn Cursor.next(mut c: Cursor) -> bool needs { Engine } fails { Error } {
+    let err: u64 = 0
+    checked(Engine.next_batch(c.batch, c.result, mut c.n, mut err), mut err)?
+    c.n != 0
+}
+
+pub fn Cursor.row_count(c: Cursor) -> u64 { c.n }
+pub fn Cursor.column_count(c: Cursor) -> u64 { c.width }
+
+pub fn Cursor.column_name(c: Cursor, col: u64) -> str needs { Engine } fails { Error } {
+    if col >= c.width { fail invalid("Column out of bounds") }
+    let buf = std.bytes.Bytes.new()
+    let n = Engine.name(c.batch, col, mut buf.slice_mut(0, 0))
+    buf.resize(n, 0)
+    let _ = Engine.name(c.batch, col, mut buf.slice_mut(0, n))
+    buf.to_str() catch { std.Malformed { .. } => fail invalid("Invalid column name") }
+}
+
+/// Return the full SQL type, including modifiers and nested child types.
+/// Available before advancing the cursor and on empty results.
+pub fn Cursor.column_type(c: Cursor, col: u64) -> str needs { Engine } fails { Error } {
+    if col >= c.width { fail invalid("Column out of bounds") }
+    let buf = std.bytes.Bytes.new()
+    let n: u64 = 0
+    let err: u64 = 0
+    checked(Engine.column_type(c.batch, col, mut buf.slice_mut(0, 0), mut n, mut err), mut err)?
+    if n == std.u64.MAX { fail invalid("Column type is too long") }
+    let capacity = n + 1
+    buf.resize(capacity, 0)
+    checked(Engine.column_type(c.batch, col, mut buf.slice_mut(0, capacity), mut n, mut err), mut err)?
+    buf.resize(n, 0)
+    buf.to_str() catch { std.Malformed { .. } => fail invalid("Invalid column type") }
+}
+
+/// Sum non-null BIGINT values in the current chunk. Empty sums are zero.
+pub fn Cursor.sum_i64(c: Cursor, col: u64) -> i64 needs { Engine } fails { Error } {
+    let total: i64 = 0
+    let status = Engine.sum(c.batch, col, mut total)
+    if status == -2 { fail invalid("BIGINT sum overflow") }
+    if status != 0 { fail invalid("Expected a BIGINT column in an active chunk") }
+    total
+}
+
+pub fn Cursor.value(c: Cursor, row: u64, col: u64) -> Value needs { Engine } fails { Error } {
+    if col >= c.width || row >= c.n { fail invalid("Cell out of bounds") }
+    let si: i64 = 0
+    let ui: u64 = 0
+    let fp: f64 = 0.0
+    let kind = Engine.read(c.batch, col, row, mut si, mut ui, mut fp)
+    match kind {
+        0 => .Null
+        1 => .Bool(si != 0)
+        2 => .Int(si)
+        3 => .UInt(ui)
+        4 => .Real(fp)
+        5 | 6 => {
+            let buf = std.bytes.Bytes.zeroed(ui)
+            Engine.copy_bytes(c.batch, col, row, mut buf.slice_mut(0, ui))
+            if kind == 6 { return .Bytes(std.bytes.Bytes.into_vec(move buf)) }
+            .Text(buf.to_str() catch { std.Malformed { .. } => fail invalid("Invalid UTF-8") })
+        }
+        _ => extra_value(c, row, col)?
+    }
+}
+
+pub fn Cursor.collect(mut c: Cursor) -> Rows needs { Engine } fails { Error } {
+    let names: Vec<str> = []
+    let rows: Vec<Vec<Value>> = []
+    for i in 0..c.width { names.push(c.column_name(i)?) }
+    while c.next()? {
+        for i in 0..c.n {
+            let row = Vec.with_capacity<Value>(c.width)
+            for j in 0..c.width { row.push(c.value(i, j)?) }
+            rows.push(move row)
+        }
+    }
+    Rows { names: move names, rows: move rows }
+}
+
+pub fn Statement.query(mut stmt: Statement, params: [Value]) -> Rows needs { Engine } fails { Error } {
+    let result = execute_prepared(mut stmt, params)?
+    let c = cursor(stmt.env, stmt.owner, result)?
+    defer Cursor.close(move c)
+    c.collect()?
+}
+
+pub fn Connection.query(conn: Connection, sql: str, params: [Value]) -> Rows needs { Engine } fails { Error } {
+    if params.len == 0 {
+        let result = execute_direct(conn, sql, false)?
+        let c = cursor(conn.env, conn.owner, result)?
+        defer Cursor.close(move c)
+        return c.collect()?
+    }
+    let stmt = conn.prepare(sql)?
+    defer Statement.close(move stmt)
+    stmt.query(params)?
+}
+
+/// Copy one entire non-null BIGINT column to a reusable buffer with one FFI call.
+pub fn Cursor.copy_i64(c: Cursor, col: u64, mut dest: [i64]) -> u64 needs { Engine } fails { Error } {
+    match Engine.copy_i64(c.batch, col, mut dest) {
+        0 => c.n
+        -2 => fail invalid("Destination is shorter than the chunk")
+        -3 => fail invalid("Column contains NULL")
+        _ => fail invalid("Expected a BIGINT column in an active chunk")
+    }
+}
+
+/// Case-sensitive lookup. Ambiguous names require a positional index instead.
+pub fn Cursor.index_of(c: Cursor, name: str) -> u64 needs { Engine } fails { Error } {
+    let found = c.width
+    for i in 0..c.width {
+        if c.column_name(i)? == name {
+            if found != c.width { fail invalid("Ambiguous column $name") }
+            found = i
+        }
+    }
+    if found == c.width { fail invalid("Unknown column $name") }
+    found
+}
+
+/// The callback borrows one chunk at a time. Return false to stop early.
+/// Both normal return and failure close the cursor before leaving this call.
+@inline
+pub fn Connection.each_chunk(
+    conn: Connection, sql: str,
+    body: |Cursor| -> bool from { body } fails E,
+) needs { Engine } fails { Error, E } {
+    let result = execute(conn, sql)?
+    let c = cursor(conn.env, conn.owner, result)?
+    defer Cursor.close(move c)
+    while c.next()? {
+        if !body(c)? { break }
+    }
+}
+
+@inline
+pub fn Statement.each_chunk(
+    mut stmt: Statement, params: [Value],
+    body: |Cursor| -> bool from { body } fails E,
+) needs { Engine } fails { Error, E } {
+    let result = execute_prepared(mut stmt, params)?
+    let c = cursor(stmt.env, stmt.owner, result)?
+    defer Cursor.close(move c)
+    while c.next()? {
+        if !body(c)? { break }
+    }
+}
+
+/// Require exactly one row and column. SQL NULL is a successful Value.Null.
+priv fn one_value(move c: Cursor) -> Value needs { Engine } fails { Error } {
+    defer Cursor.close(move c)
+    if c.column_count() != 1 { fail invalid("Expected exactly one column") }
+    if !c.next()? || c.row_count() != 1 { fail invalid("Expected exactly one row") }
+    let value = c.value(0, 0)?
+    if c.next()? { fail invalid("Expected exactly one row") }
+    value
+}
+
+pub fn Connection.scalar(conn: Connection, sql: str, params: [Value]) -> Value needs { Engine } fails { Error } {
+    if params.len == 0 {
+        let result = execute_direct(conn, sql, false)?
+        return one_value(cursor(conn.env, conn.owner, result)?)?
+    }
+    let stmt = conn.prepare(sql)?
+    defer Statement.close(move stmt)
+    stmt.scalar(params)?
+}
+
+pub fn Statement.scalar(mut stmt: Statement, params: [Value]) -> Value needs { Engine } fails { Error } {
+    let result = execute_prepared(mut stmt, params)?
+    one_value(cursor(stmt.env, stmt.owner, result)?)?
+}
+
+pub fn Statement.scalar_named(mut stmt: Statement, params: [NamedValue]) -> Value needs { Engine } fails { Error } {
+    let result = execute_named(mut stmt, params)?
+    one_value(cursor(stmt.env, stmt.owner, result)?)?
+}

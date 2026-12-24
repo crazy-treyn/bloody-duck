@@ -1,0 +1,377 @@
+namespace duckdb
+
+test "wide integers preserve the full 128 bit domain and aggregate results" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let min = HugeInt { lower: 0, upper: std.i64.MIN }
+        let max = HugeInt { lower: std.u64.MAX, upper: std.i64.MAX }
+        assert min.to_bigint().to_str() == "-170141183460469231731687303715884105728"
+        assert max.to_bigint().to_str() == "170141183460469231731687303715884105727"
+        assert min.to_i64() is .None && max.to_i64() is .None
+        for n in [std.i64.MIN, -1i64, 0i64, std.i64.MAX] {
+            assert HugeInt.from_i64(n).to_i64() == .Some(n)
+        }
+        let result = conn.query("""
+            SELECT ? AS lo, ? AS hi, ? AS unsigned_hi, sum(i) AS total
+            FROM range(10) t(i)
+        """, [.HugeInt(min), .HugeInt(max), .UHugeInt { upper: std.u64.MAX, lower: std.u64.MAX }])?
+        let row = result.rows[0].view_of()
+        if row[0] is .HugeInt(x) { assert x == min } else { assert false }
+        if row[1] is .HugeInt(x) { assert x == max } else { assert false }
+        if row[2] is .UHugeInt { upper, lower } {
+            assert upper == std.u64.MAX && lower == std.u64.MAX
+        } else { assert false }
+        if row[3] is .HugeInt(x) { assert x.to_i64() is .Some(45) } else { assert false }
+        assert conn.scalar_i64_params("SELECT (?::VARCHAR = '340282366920938463463374607431768211455')::BIGINT",
+            [.UHugeInt { upper: std.u64.MAX, lower: std.u64.MAX }])? == 1
+    }
+}
+
+test "decimal storage tiers preserve precision scale and sign including nulls" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let result = conn.query("""
+            SELECT -12.34::DECIMAL(4,2), -12.34::DECIMAL(9,2), -12.34::DECIMAL(18,2),
+                   -12.34::DECIMAL(19,2), -12.34::DECIMAL(38,2), NULL::DECIMAL(18,6),
+                   '-99999999999999999999999999999999999999'::DECIMAL(38,0)
+        """, [])?
+        let row = result.rows[0].view_of()
+        let widths = [4u8, 9u8, 18u8, 19u8, 38u8]
+        for i in 0..5 {
+            if row[i] is .Decimal { unscaled, precision, scale } {
+                assert unscaled == HugeInt.from_i64(-1234)
+                assert precision == widths[i] && scale == 2
+            } else { assert false }
+        }
+        assert row[5] is .Null
+        if row[6] is .Decimal { unscaled, precision, scale } {
+            assert unscaled.to_bigint().to_str() == "-99999999999999999999999999999999999999"
+            assert precision == 38 && scale == 0
+        } else { assert false }
+        let round = conn.query("SELECT ? = -12.34, ?::VARCHAR", [row[0].clone(), row[6].clone()])?
+        assert round.rows[0][0] is .Bool(true)
+        if round.rows[0][1] is .Text(s) {
+            assert s == "-99999999999999999999999999999999999999"
+        } else { assert false }
+    }
+}
+
+test "invalid decimal and time parameters fail before writing and clean up earlier values" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE t(k VARCHAR, v VARCHAR)")?
+        let stmt = conn.prepare("INSERT INTO t VALUES (?, ?)")?
+        defer Statement.close(move stmt)
+        let zero = HugeInt.from_i64(0)
+        let bad: Vec<Value> = [
+            .Decimal { unscaled: zero, precision: 0, scale: 0 },
+            .Decimal { unscaled: zero, precision: 39, scale: 0 },
+            .Decimal { unscaled: zero, precision: 4, scale: 5 },
+            .Decimal { unscaled: HugeInt.from_i64(10000), precision: 4, scale: 0 },
+            .Decimal { unscaled: HugeInt.from_i64(-10000), precision: 4, scale: 0 },
+            .Decimal { unscaled: HugeInt { lower: 0, upper: std.i64.MIN }, precision: 38, scale: 0 },
+            .Time(-1), .TimeNs(86400000000001), .TimeTz { micros: 0, offset_seconds: 57600 }
+        ]
+        for v in bad {
+            assert (try stmt.exec([.Text("invalid"), v.clone()])) is .Err(_)
+        }
+        assert stmt.exec([.Text("valid"), .Decimal { unscaled: zero, precision: 1, scale: 1 }])? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM t")? == 1
+    }
+}
+
+test "temporal parameters retain units, offsets and interval components" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let result = conn.query("SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?", [
+            .Date(-1), .Time(123456), .TimeNs(123456789), .TimeTz { micros: 987654, offset_seconds: -19800 },
+            .TimestampS(-1), .TimestampMs(-2), .Timestamp(-3), .TimestampNs(-4),
+            .TimestampTz(-5), .TimestampTzNs(-6), .Interval { months: 24, days: -4, micros: -25 }
+        ])?
+        let row = result.rows[0].view_of()
+        if row[0] is .Date(x) { assert x == -1 } else { assert false }
+        assert row[1] is .Time(123456)
+        assert row[2] is .TimeNs(123456789)
+        if row[3] is .TimeTz { micros, offset_seconds } {
+            assert micros == 987654 && offset_seconds == -19800
+        } else { assert false }
+        if row[4] is .TimestampS(x) { assert x == -1 } else { assert false }
+        if row[5] is .TimestampMs(x) { assert x == -2 } else { assert false }
+        if row[6] is .Timestamp(x) { assert x == -3 } else { assert false }
+        if row[7] is .TimestampNs(x) { assert x == -4 } else { assert false }
+        if row[8] is .TimestampTz(x) { assert x == -5 } else { assert false }
+        if row[9] is .TimestampTzNs(x) { assert x == -6 } else { assert false }
+        if row[10] is .Interval { months, days, micros } {
+            assert months == 24 && days == -4 && micros == -25
+        } else { assert false }
+        let times = conn.query("SELECT DATE '1969-12-31', TIMETZ '15:30:12.123456+05:30', TIMESTAMP '1970-01-01 00:00:00.000010'", [])?
+        if times.rows[0][0] is .Date(x) { assert x == -1 } else { assert false }
+        if times.rows[0][1] is .TimeTz { micros, offset_seconds } {
+            assert micros == 55812123456 && offset_seconds == 19800
+        } else { assert false }
+        assert times.rows[0][2] is .Timestamp(10)
+    }
+}
+
+test "UUID words are in canonical order with the engine sort bit removed" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let result = conn.query("SELECT 'f0112233-4455-6677-8899-aabbccddeeff'::UUID, ?::VARCHAR",
+            [.Uuid { upper: 0x0011223344556677, lower: 0x8899aabbccddeeff }])?
+        if result.rows[0][0] is .Uuid { upper, lower } {
+            assert upper == 0xf011223344556677 && lower == 0x8899aabbccddeeff
+        } else { assert false }
+        if result.rows[0][1] is .Text(s) {
+            assert s == "00112233-4455-6677-8899-aabbccddeeff"
+        } else { assert false }
+    }
+}
+
+test "column type metadata is available for empty and unsupported results" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let c = conn.scan("SELECT 0::DECIMAL(18,2), [1,2]::INTEGER[] WHERE false")?
+        defer Cursor.close(move c)
+        assert c.column_type(0)? == "DECIMAL(18,2)"
+        assert c.column_type(1)? == "INTEGER[]"
+        assert (try c.column_type(2)) is .Err(_)
+        assert !c.next()?
+        assert c.column_type(0)? == "DECIMAL(18,2)"
+    }
+}
+
+test "invalid temporal counts are rejected before DuckDB can abort the session" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let stmt = conn.prepare("SELECT ?::VARCHAR")?
+        defer Statement.close(move stmt)
+        let invalid_values: Vec<Value> = [
+            .Date(std.i32.MIN), .TimestampS(9223372036855), .TimestampS(-9223372036855),
+            .TimestampMs(9223372036854776), .TimestampMs(-9223372036854776), .TimestampS(std.i64.MIN)
+        ]
+        for value in invalid_values {
+            let result = try stmt.query([value.clone()])
+            if result is .Err(e) { assert e.code == -2 } else { assert false }
+        }
+        let valid: Vec<Value> = [
+            .Date(-2147483646), .TimestampS(9223372036854), .TimestampS(-9223372036854),
+            .TimestampMs(9223372036854775), .TimestampMs(-9223372036854775),
+            .Timestamp(std.i64.MIN), .TimestampNs(std.i64.MIN)
+        ]
+        for value in valid { assert stmt.query([value.clone()])?.rows.len() == 1 }
+        let extremes = conn.query("SELECT isinf(?), isinf(?), isinf(?), isinf(?), isinf(?)",
+            [.Date(std.i32.MAX), .Date(-std.i32.MAX), .TimestampS(std.i64.MAX),
+             .TimestampMs(-std.i64.MAX), .TimestampNs(std.i64.MAX)])?
+        for v in extremes.rows[0] { assert v is .Bool(true) }
+        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+    }
+}
+
+test "bit sequences keep leading zeros and reject malformed bindings" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let c = db.connect()?
+        defer Connection.close(move c)
+        let stmt = c.prepare("SELECT ?")?
+        defer Statement.close(move stmt)
+        for bits in ["1", "00", "00001111", "001000100", "000000001111110000000000000001"] {
+            let .Bit(result) = stmt.scalar([.Bit(bits.clone())])? else { assert false; return }
+            assert result == bits
+        }
+        for bad in ["", "102", " 1", "0\01", "０"] {
+            assert (try stmt.scalar([.Bit(bad.clone())])) is .Err(_)
+        }
+        let result = c.scalar("SELECT ['00000101'::BIT, ?, NULL]", [.Bit("001")])?
+        if result is .List(x) {
+            if x[0] is .Bit(a) { assert a == "00000101" } else { assert false }
+            if x[1] is .Bit(b) { assert b == "001" } else { assert false }
+            assert x[2] is .Null
+        } else { assert false }
+    }
+}
+
+test "bignums use canonical big endian magnitudes well beyond 128 bits" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let c = db.connect()?
+        defer Connection.close(move c)
+        let stmt = c.prepare("SELECT ?::VARCHAR")?
+        defer Statement.close(move stmt)
+        for decimal in ["0", "1", "-1", "257", "-257", "123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"] {
+            let value = c.scalar("SELECT ?::BIGNUM", [.Text(decimal.clone())])?
+            if value is .BigNum { negative, magnitude } {
+                assert negative == decimal.starts_with("-")
+                assert magnitude.len() != 0
+                if decimal == "0" { assert magnitude.len() == 1 && magnitude[0] == 0 }
+                if decimal == "-257" { assert magnitude.len() == 2 && magnitude[0] == 1 && magnitude[1] == 1 }
+            } else { assert false }
+            if stmt.scalar([value.clone()])? is .Text(s) { assert s == decimal } else { assert false }
+        }
+        let invalids: Vec<Value> = [
+            .BigNum { negative: false, magnitude: [] },
+            .BigNum { negative: false, magnitude: [0, 1] },
+            .BigNum { negative: true, magnitude: [0] }
+        ]
+        for bad in invalids { assert (try stmt.scalar([bad.clone()])) is .Err(_) }
+        let value = c.scalar("SELECT ?", [.List([.Null, .BigNum { negative: true, magnitude: [1, 0, 2] }])])?
+        if value is .List(items) {
+            assert items[0] is .Null
+            if items[1] is .BigNum { negative, magnitude } {
+                assert negative && magnitude.len() == 3 && magnitude[0] == 1 && magnitude[1] == 0 && magnitude[2] == 2
+            } else { assert false }
+        } else { assert false }
+    }
+}
+
+test "nested values preserve types and contents through a bind round trip" {
+    provide { Engine } {
+        let d = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move d)
+        let c = d.connect()?
+        defer Connection.close(move c)
+        let stmt = c.prepare(r"SELECT $1::VARCHAR, typeof($1)")?
+        defer Statement.close(move stmt)
+        for expr in [
+            "[NULL, ROW()]",
+            "[NULL, ROW([]::VARCHAR[],NULL::VARCHAR), ROW(['hi'],'hi')]",
+            "[NULL, [NULL]::BIT[1], ['101'::BIT]::BIT[1]]",
+            "[NULL, MAP(['111'::BIT], [NULL::VARCHAR[]]), MAP(['001'::BIT], [['hi']])] ",
+            "[NULL, [NULL]::BIGNUM[1], ['-345234578989341234567890123456789012345678901234567890'::BIGNUM]::BIGNUM[1]]",
+            "[NULL, {'⚡ Ä': NULL, '☕': [NULL]}, {'⚡ Ä': '🚲'::VARCHAR, '☕': ['101000'::BIT]}]",
+            "[NULL, {'x': NULL, 'y': [NULL]}, {'x': ['-99999999999999999999999999999999999999'::DECIMAL(38,0)], 'y': [TIMETZ '24:00:00+15:59:59']}]",
+            "[NULL, [NULL], [HUGEINT '-170141183460469231731687303715884105728']]",
+            "[NULL, [NULL], [UHUGEINT '340282366920938463463374607431768211455']]",
+            "[NULL, [NULL], [TIME_NS '23:59:59.999999999']]",
+            "[NULL, [NULL], [UUID '01234567-89ab-cdef-fefe-aadd00000000']]",
+            "[NULL, [[NULL]], [['101'::BIT]]]",
+            "[NULL, [NULL], [DATE '-infinity'], [DATE 'infinity']]",
+            "[NULL, [NULL], [TIMESTAMP '-infinity'], [TIMESTAMP 'infinity']]",
+            "[NULL, [NULL], [TIMESTAMPTZ '-infinity'], [TIMESTAMPTZ 'infinity']]",
+            "[NULL, [NULL], [TIMESTAMP_NS '-infinity'], [TIMESTAMP_NS 'infinity']]",
+            "[NULL, [NULL], [DECIMAL '1.234']]",
+            "[NULL, [NULL], [1.0::DOUBLE], ['-Infinity'::DOUBLE], ['NaN'::DOUBLE]]",
+            "[NULL, [NULL], [''::VARCHAR], ['🌲🌲🌲🌲🌲🌲🌲🌲🌲🌲']]",
+            "[NULL, [NULL], [from_hex('00ff444400ffff00000123456789abff')], [from_hex('')]]",
+            "[NULL, MAP([['111'::BIT]], [NULL::BIGNUM[]]), MAP([['001'::BIT]], [['-4'::BIGNUM]])] ",
+        ] {
+            let original = c.query("SELECT x, x::VARCHAR, typeof(x) FROM (SELECT $expr AS x)", [])?
+            let again = stmt.query([original.rows[0][0].clone()])?
+            for i in 0..2 {
+                let .Text(expected) = original.rows[0][i + 1] else { assert false; return }
+                let .Text(actual) = again.rows[0][i] else { assert false; return }
+                assert actual == expected
+            }
+        }
+    }
+}
+
+test "active NULL union and nested enum" {
+    provide { Engine } {
+        let d = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move d)
+        let c = d.connect()?
+        defer Connection.close(move c)
+        let _ = c.exec("CREATE TYPE color AS ENUM ('🌞', '流')")?
+        let result = c.query("SELECT [union_value(na := NULL::BIGINT),NULL], union_value(peak := ['流'::color])::UNION(na BIGINT, peak color[]), [['🌞'::color, NULL]]", [])?
+        let .List(items) = result.rows[0][0] else { assert false; return }
+        let .Union(member) = items[0] else { assert false; return }
+        assert member.view().name == "na"
+        assert member.view().value is .Null
+        assert items[1] is .Null
+        let .Union(other) = result.rows[0][1] else { assert false; return }
+        assert other.view().name == "peak"
+        let .List(v) = other.view().value else { assert false; return }
+        if v[0] is .Text(s) { assert s == "流" } else { assert false }
+        let rejected = try c.scalar("SELECT ?", [result.rows[0][1].clone()])
+        if rejected is .Err(e) { assert e.code == -2 } else { assert false }
+        let .List(xs) = result.rows[0][2] else { assert false; return }
+        let .List(ys) = xs[0] else { assert false; return }
+        if ys[0] is .Text(s) { assert s == "🌞" } else { assert false }
+    }
+}
+
+test "bit and bignum long nested bindings" {
+    provide { Engine } {
+        let d = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move d)
+        let c = d.connect()?
+        defer Connection.close(move c)
+        let stmt = c.prepare("SELECT ?")?
+        defer Statement.close(move stmt)
+        let bits = "000001"
+        let bytes = Vec.new<u8>()
+        bytes.push(255)
+        for i in 0..4096 {
+            bits.push("1010101111010001")
+            bytes.push((i % 256).to_u8())
+        }
+        for i in 0..9 {
+            bits.push("0")
+            let result = stmt.scalar([.List([.Null, .Tuple([.Bit(bits.clone()), .BigNum { negative: i % 2 == 0, magnitude: bytes.clone() }])])])?
+            let .List(xs) = result else { assert false; return }
+            let .Tuple(pair) = xs[1] else { assert false; return }
+            if pair[0] is .Bit(s) { assert s == bits } else { assert false }
+            if pair[1] is .BigNum { negative, magnitude } {
+                assert negative == (i % 2 == 0)
+                assert magnitude.len() == bytes.len()
+                for j in 0..bytes.len() { assert magnitude[j] == bytes[j] }
+            } else { assert false }
+        }
+    }
+}
+
+priv fn retained_cast_cursor() -> Cursor needs { Engine } fails { Error } {
+    let d = open_with(":memory:", Config { threads: 1 })?
+    defer Database.close(move d)
+    let c = d.connect()?
+    defer Connection.close(move c)
+    let _ = c.exec("CREATE TYPE hue AS ENUM ('B', 'Y')")?
+    let stmt = c.prepare(r"SELECT $bits, $num, 'Y'::hue, ['B'::hue,NULL], 123::VARIANT, 'POINT (1 2)'::GEOMETRY, 42::BIGINT")?
+    defer Statement.close(move stmt)
+    stmt.scan_named([NamedValue { name: "bits", value: .Bit("000100") }, NamedValue { name: "num", value: .BigNum { negative: true, magnitude: [199] } }])?
+}
+
+test "casts with retained connection after parents close" {
+    provide { Engine } {
+        let cursor = retained_cast_cursor()?
+        defer Cursor.close(move cursor)
+        assert cursor.next()?
+        let .Bit(s) = cursor.value(0, 0)? else { assert false; return }
+        assert s == "000100"
+        let .BigNum { negative, magnitude } = cursor.value(0, 1)? else { assert false; return }
+        assert negative && magnitude[0] == 199
+        if cursor.value(0, 2)? is .Text(z) { assert z == "Y" } else { assert false }
+        let .List(v) = cursor.value(0, 3)? else { assert false; return }
+        if v[0] is .Text(z) { assert z == "B" } else { assert false }
+        assert v[1] is .Null
+        for i in 4..6 {
+            let ty = cursor.column_type(i)?
+            if (try cursor.value(0, i)) is .Err(e) { assert e.code == -2 && e.message.contains(ty) } else { assert false }
+        }
+        assert cursor.value(0, 6)? is .Int(42)
+        assert !cursor.next()?
+    }
+}

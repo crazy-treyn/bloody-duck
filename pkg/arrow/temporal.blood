@@ -1,0 +1,65 @@
+namespace duckdb.arrow
+
+// Arrow timestamps occupy the full signed range. DuckDB reserves ±MAX for
+// infinity. INT64_MIN is a finite microsecond or nanosecond timestamp,
+// while INT32_MIN lies outside DuckDB's supported date range. Check only
+// valid entries in the active slice, as null payloads are unspecified.
+priv fn temporal_error(col: u64, row: u64, reason: str) -> duckdb.Error {
+    duckdb.Error { code: -2, message: "Arrow column $col row $row: $reason" }
+}
+
+// DuckDB requires both zoned and unzoned second and millisecond instants
+// to fit in its microsecond representation, including when formatting them.
+priv fn timestamp_factor(unit: arrow.TimeUnit) -> i64 {
+    if unit is .Second { 1000000 } else if unit is .Millisecond { 1000 } else { 1 }
+}
+
+priv fn check_temporal(p: arrow.PrimitiveArray, col: u64) fails { duckdb.Error } {
+    match p.data_type() {
+        .Date32 | .Date64 => {
+            let wide = p.byte_width() == 8
+            let limit = std.i32.MAX.to_i64() - 1
+            for row in 0..p.len() {
+                if !p.is_valid(row) { continue }
+                let days = if wide {
+                    let millis = p.i64_at(row)
+                    if millis % 86400000 != 0 {
+                        fail temporal_error(col, row, "Date64 requires whole days")
+                    }
+                    millis / 86400000
+                } else { p.i32_at(row).to_i64() }
+                if days < -limit || days > limit {
+                    fail temporal_error(col, row, "Date outside DuckDB's finite range")
+                }
+            }
+        }
+        .Time32 { unit } | .Time64 { unit } => {
+            let day: i64 = match unit {
+                .Second => 86400
+                .Millisecond => 86400000
+                .Microsecond => 86400000000
+                .Nanosecond => 86400000000000
+            }
+            for row in 0..p.len() {
+                if !p.is_valid(row) { continue }
+                let value = if p.byte_width() == 4 { p.i32_at(row).to_i64() } else { p.i64_at(row) }
+                if value < 0 || value >= day {
+                    fail temporal_error(col, row, "Time must be at least 00:00 and strictly before 24:00")
+                }
+            }
+        }
+        .Timestamp { unit, .. } => {
+            let factor = timestamp_factor(unit)
+            let limit = (std.i64.MAX - 1) / factor
+            let minimum = if factor == 1 { std.i64.MIN } else { -limit }
+            for row in 0..p.len() {
+                if !p.is_valid(row) { continue }
+                let value = p.i64_at(row)
+                if value < minimum || value > limit || value == -std.i64.MAX {
+                    fail temporal_error(col, row, "Timestamp outside DuckDB's finite range")
+                }
+            }
+        }
+        _ => {}
+    }
+}

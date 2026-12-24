@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -eu
+for arg in "$@"; do
+    case "$arg" in
+        -c|-E|-S|--version) exec clang "$@" ;;
+    esac
+done
+# LIBRARY_PATH alone is searched after system libraries by Clang.
+exec clang -L"${LIBRARY_PATH%%:*}" "$@"

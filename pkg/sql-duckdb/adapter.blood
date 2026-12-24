@@ -1,0 +1,257 @@
+namespace duckdb.sql
+
+/// Detailed engine diagnostics alongside the portable sql.Error categories.
+/// Shared by all callers of this layer. A successful query leaves the most recent
+/// failure intact so an automatic rollback cannot erase it.
+pub service Diagnostics {
+    fn last_error() -> Option<duckdb.Error>
+}
+
+// One connection per layer keeps temporary tables, settings and transactions
+// local to that layer. Hold the mutex for one Db operation, never a user callback.
+priv linear struct State {
+    priv conn: duckdb.Connection
+    priv active: u64
+    priv failed: bool
+    priv last: Option<duckdb.Error> = .None
+}
+
+priv fn connect(path: str) -> std.sync.Mutex<State> needs { duckdb.Engine } fails { sql.Error } {
+    let db = duckdb.open(path) catch { duckdb.Error { .. } => fail sql.Error.Connection }
+    defer duckdb.Database.close(move db)
+    let conn = db.connect() catch { duckdb.Error { .. } => fail sql.Error.Connection }
+    std.sync.Mutex.new(State { conn: move conn, active: 0, failed: false })
+}
+
+priv fn close(move state: std.sync.Mutex<State>) needs { duckdb.Engine } {
+    let State { conn, .. } = std.sync.Mutex.into_inner(move state)
+    duckdb.Connection.close(move conn)
+}
+
+priv fn remember(mut st: State, code: i32, move message: str) -> sql.Error {
+    st.last = .Some(duckdb.Error { code, message: move message })
+    match code {
+        3001 => .Busy
+        1001 | 1002 | 1003 | 1004 | 1005 | 1006 | 3003 => .Connection
+        2003 | 4001 | 4002 | 4003 | 4004 | 4005 | 4006 => .Decode
+        5001 | 5002 => .Syntax { at: 0 }
+        6002 => .Transaction
+        6003 => .Constraint
+        2001 | 2002 | 2004 | 3004 | 3005 | 5003 | 5009 | 5010 | 5011 | 6001 | 7001 | 7002 | 7003 => .Usage
+        _ => if code < 0 { .Usage } else { .Internal }
+    }
+}
+
+priv fn parameter(value: sql.Val) -> duckdb.Value fails { sql.Error } {
+    match value {
+        .Null => .Null
+        .Int(i) => .Int(i)
+        .Real(x) => .Real(x)
+        .Bool(b) => .Bool(b)
+        .Text(s) => .Text(s.clone())
+        .Bytes(bytes) => .Bytes(bytes.clone())
+        .Ext { .. } => fail sql.Error.Usage
+    }
+}
+
+priv fn decode(move value: duckdb.Value) -> sql.Val fails { sql.Error } {
+    match move value {
+        .Null => .Null
+        .Int(i) => .Int(i)
+        .UInt(u) => {
+            if u > std.i64.MAX.to_u64() { fail sql.Error.Decode }
+            .Int(u.to_i64())
+        }
+        .Real(x) => .Real(x)
+        .Bool(b) => .Bool(b)
+        .Text(s) => .Text(move s)
+        .Bytes(bytes) => .Bytes(move bytes)
+        .HugeInt(wide) => {
+            let .Some(n) = wide.to_i64() else { fail sql.Error.Decode }
+            .Int(n)
+        }
+        .UHugeInt { upper, lower } => {
+            if upper != 0 || lower > std.i64.MAX.to_u64() { fail sql.Error.Decode }
+            .Int(lower.to_i64())
+        }
+        _ => fail sql.Error.Decode
+    }
+}
+
+priv fn check_scope(st: State, tx: sql.TxScope) fails { sql.Error } {
+    match tx {
+        .Auto => if st.active != 0 { fail sql.Error.Busy }
+        .In(id) => if id == 0 || id != st.active { fail sql.Error.Transaction }
+    }
+    if st.failed { fail sql.Error.Transaction }
+}
+
+// A raw BEGIN would silently enroll future Auto calls in someone else's
+// transaction. A raw COMMIT could bypass a managed rollback guard.
+priv fn check_statement(mut st: State, s: str) needs { duckdb.Engine } fails { sql.Error } {
+    let control = st.conn.is_transaction_control(s) catch {
+        duckdb.Error { code, message } => fail remember(mut st, code, move message)
+    }
+    if control { fail sql.Error.Usage }
+}
+
+priv fn execute(mut st: State, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { duckdb.Engine } fails { sql.Error } {
+    let args = Vec.with_capacity<duckdb.Value>(params.len())
+    for param in params { args.push(parameter(param)?) }
+    errdefer { if st.active != 0 { st.failed = true } }
+    if kind is .Exec {
+        let n = st.conn.exec_params(s, args.view_of()) catch { duckdb.Error { code, message } => fail remember(mut st, code, move message) }
+        if n > std.i64.MAX.to_u64() { fail sql.Error.Decode }
+        return .Exec { changes: n.to_i64() }
+    }
+    let result = st.conn.query(s, args.view_of()) catch { duckdb.Error { code, message } => fail remember(mut st, code, move message) }
+    let duckdb.Rows { names, rows } = move result
+    let items = Vec.with_capacity<sql.Record>(rows.len())
+    for row in move rows {
+        let vals = Vec.with_capacity<sql.Val>(row.len())
+        for cell in move row { vals.push(decode(move cell)?) }
+        items.push(sql.Record { vals: move vals })
+    }
+    .Rows { rows: sql.Rows { columns: move names, items: move items } }
+}
+
+priv fn run_statement(mut st: State, tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { duckdb.Engine } fails { sql.Error } {
+    check_scope(st, tx)?
+    check_statement(mut st, s)?
+    execute(mut st, kind, s, params)?
+}
+
+priv fn batch(mut st: State, tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> needs { duckdb.Engine } fails { sql.Error } {
+    // Validate even an empty batch. Check every statement before the first write.
+    check_scope(st, tx)?
+    for op in ops { check_statement(mut st, op.sql)? }
+    let results = Vec.with_capacity<sql.BatchOut>(ops.len())
+    for op in ops {
+        results.push(execute(mut st, op.kind, op.sql, op.params.view_of())?)
+    }
+    results
+}
+
+priv fn script(mut st: State, s: str) needs { duckdb.Engine } fails { sql.Error } {
+    check_scope(st, .Auto)?
+    let control = st.conn.script_has_transaction_control(s) catch {
+        duckdb.Error { code, message } => fail remember(mut st, code, move message)
+    }
+    if control { fail sql.Error.Usage }
+    st.conn.exec_script(s) catch { duckdb.Error { code, message } => fail remember(mut st, code, move message) }
+}
+
+priv fn begin_transaction(mut st: State, mode: sql.TxMode) -> u64 needs { duckdb.Engine } fails { sql.Error } {
+    if st.active != 0 { fail sql.Error.Busy }
+    let command = if mode is .ReadOnly { "BEGIN TRANSACTION READ ONLY" } else { "BEGIN TRANSACTION" }
+    let _ = st.conn.exec(command) catch { duckdb.Error { code, message } => fail remember(mut st, code, move message) }
+    // InTx and TxScope.In carry only a number. Never reuse a layer-local ID.
+    let id = std.sync.next_unique_id()
+    st.active = if id == 0 { std.sync.next_unique_id() } else { id }
+    st.active
+}
+
+priv fn finish(mut st: State, id: u64, commit: bool) needs { duckdb.Engine } fails { sql.Error } {
+    if id == 0 || id != st.active || (commit && st.failed) { fail sql.Error.Transaction }
+    let command = if commit { "COMMIT" } else { "ROLLBACK" }
+    let _ = st.conn.exec(command) catch {
+        duckdb.Error { code, message } => {
+            if commit && (try st.conn.rollback_if_active()) is .Ok(_) {
+                st.active = 0
+                st.failed = false
+            } else {
+                st.failed = true
+            }
+            fail remember(mut st, code, move message)
+        }
+    }
+    st.active = 0
+    st.failed = false
+}
+
+priv fn run_locked(state: std.sync.Mutex<State>, tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val]) -> sql.BatchOut needs { duckdb.Engine } fails { sql.Error } {
+    let result = state.with(|mut st: State| -> Result<sql.BatchOut, sql.Error> { try run_statement(mut st, tx, kind, s, params) })
+    result?
+}
+
+priv fn batch_locked(state: std.sync.Mutex<State>, tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> needs { duckdb.Engine } fails { sql.Error } {
+    let result = state.with(|mut st: State| -> Result<Vec<sql.BatchOut>, sql.Error> { try batch(mut st, tx, ops) })
+    result?
+}
+
+priv fn script_locked(state: std.sync.Mutex<State>, s: str) -> () needs { duckdb.Engine } fails { sql.Error } {
+    let result = state.with(|mut st: State| -> Result<(), sql.Error> { try script(mut st, s) })
+    result?
+}
+
+priv fn begin_locked(state: std.sync.Mutex<State>, mode: sql.TxMode) -> u64 needs { duckdb.Engine } fails { sql.Error } {
+    let result = state.with(|mut st: State| -> Result<u64, sql.Error> { try begin_transaction(mut st, mode) })
+    result?
+}
+
+priv fn finish_locked(state: std.sync.Mutex<State>, tx_id: u64, commit: bool) -> () needs { duckdb.Engine } fails { sql.Error } {
+    let result = state.with(|mut st: State| -> Result<(), sql.Error> { try finish(mut st, tx_id, commit) })
+    result?
+}
+
+pub layer Memory: sql.Db, Diagnostics needs { duckdb.Engine } fails { sql.Error } {
+    let state: std.sync.Mutex<State> = connect(":memory:")?
+    defer close(move state)
+
+    fn dialect() -> sql.Dialect { .Duckdb }
+    fn last_error() -> Option<duckdb.Error> {
+        state.with { mut st: State => st.last.clone() }
+    }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        run_locked(state, tx, kind, s, params)?
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        batch_locked(state, tx, ops)?
+    }
+    fn exec_script(s: str) fails { sql.Error } {
+        script_locked(state, s)?
+    }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        begin_locked(state, mode)?
+    }
+    fn commit(tx_id: u64) fails { sql.Error } {
+        finish_locked(state, tx_id, true)?
+    }
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        finish_locked(state, tx_id, false)?
+    }
+    fn run_savepoint(_tx_id: u64, _op: sql.SavepointOp, _seq: u64) fails { sql.Error } {
+        fail sql.Error.Usage
+    }
+}
+
+pub layer Open(path: str): sql.Db, Diagnostics needs { duckdb.Engine } fails { sql.Error } {
+    let state: std.sync.Mutex<State> = connect(path)?
+    defer close(move state)
+
+    fn dialect() -> sql.Dialect { .Duckdb }
+    fn last_error() -> Option<duckdb.Error> {
+        state.with { mut st: State => st.last.clone() }
+    }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        run_locked(state, tx, kind, s, params)?
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        batch_locked(state, tx, ops)?
+    }
+    fn exec_script(s: str) fails { sql.Error } {
+        script_locked(state, s)?
+    }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        begin_locked(state, mode)?
+    }
+    fn commit(tx_id: u64) fails { sql.Error } {
+        finish_locked(state, tx_id, true)?
+    }
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        finish_locked(state, tx_id, false)?
+    }
+    fn run_savepoint(_tx_id: u64, _op: sql.SavepointOp, _seq: u64) fails { sql.Error } {
+        fail sql.Error.Usage
+    }
+}

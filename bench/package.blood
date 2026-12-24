@@ -1,0 +1,9 @@
+Package {
+    name: "duckbench"
+    caps: [.Clock, .Stdio, .Env]
+    deps: [
+        Dep { name: "duckdb", allow_ffi: true }
+        Dep { name: "duckdb.arrow", allow_ffi: true }
+        Dep { name: "arrow", source: .Blood }
+    ]
+}

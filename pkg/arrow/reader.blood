@@ -1,0 +1,159 @@
+namespace duckdb.arrow
+
+/// Each returned RecordBatch owns its buffers and survives Reader.close.
+pub linear struct Reader {
+    priv stream: duckdb.ArrowStream
+    priv schema: arrow.Schema
+    priv failed: bool = false
+}
+
+priv fn unsupported(fmt: str) -> duckdb.Error {
+    duckdb.Error { code: -2, message: "Unsupported Arrow format $fmt" }
+}
+
+priv fn data_type(fmt: str) -> arrow.DataType fails { duckdb.Error } {
+    if fmt.starts_with("d:") {
+        // DuckDB gives HUGEINT and UHUGEINT the same abbreviated decimal
+        // format. Their raw bit patterns are ambiguous and can exceed 38 digits.
+        if fmt == "d:38,0" {
+            fail unsupported("d:38,0 for HUGEINT or UHUGEINT. Cast to DECIMAL(38,0) when in range or VARCHAR for all digits.")
+        }
+        let parts = fmt[2..fmt.len()].clone().split(",")
+        if parts.len() != 3 { fail unsupported(fmt) }
+        let limit: u64 = match parts[2] {
+            "32" => 9
+            "64" => 18
+            "128" => 38
+            _ => fail unsupported(fmt)
+        }
+        let precision = std.num.parse_u64(parts[0]) ?? 0
+        let scale = std.num.parse_u64(parts[1]) ?? 255
+        if precision == 0 || precision > limit || scale > precision { fail unsupported(fmt) }
+        return .Decimal128 { precision: precision.to_u8(), scale: scale.to_i8() }
+    }
+    match fmt {
+        "n" => .Null
+        "b" => .Boolean
+        "c" => .Int8
+        "C" => .UInt8
+        "s" => .Int16
+        "S" => .UInt16
+        "i" => .Int32
+        "I" => .UInt32
+        "l" => .Int64
+        "L" => .UInt64
+        "f" => .Float32
+        "g" => .Float64
+        "u" => .Utf8
+        "U" => .LargeUtf8
+        "z" => .Binary
+        "Z" => .LargeBinary
+        "tdD" => .Date32
+        "ttu" => .Time64 { unit: .Microsecond }
+        "ttn" => .Time64 { unit: .Nanosecond }
+        _ => {
+            if !fmt.starts_with("ts") || fmt.len() < 4 || fmt.byte(3) != 58 { fail unsupported(fmt) }
+            let unit: arrow.TimeUnit = match fmt.byte(2) {
+                115 => .Second
+                109 => .Millisecond
+                117 => .Microsecond
+                110 => .Nanosecond
+                _ => fail unsupported(fmt)
+            }
+            let timezone: Option<str> = if fmt.len() == 4 { .None } else { .Some(fmt[4..fmt.len()].clone()) }
+            .Timestamp { unit, timezone }
+        }
+    }
+}
+
+pub fn query(mut conn: duckdb.Connection, sql: str, batch_size: u64) -> Reader needs { duckdb.Engine } fails { duckdb.Error } {
+    reader_from(conn.arrow_stream(sql, batch_size)?)?
+}
+
+pub fn query_prepared(mut stmt: duckdb.Statement, params: [duckdb.Value], batch_size: u64) -> Reader
+    needs { duckdb.Engine } fails { duckdb.Error } {
+    reader_from(stmt.arrow_stream(params, batch_size)?)?
+}
+
+priv fn reader_from(move stream: duckdb.ArrowStream) -> Reader needs { duckdb.Engine } fails { duckdb.Error } {
+    errdefer duckdb.ArrowStream.close(move stream)
+    let fields: Vec<arrow.Field> = []
+    for i in 0..stream.column_count() {
+        let name_bytes = stream.copy_part(i, .Name)?
+        let name = name_bytes.to_str() catch { std.Malformed { .. } => fail unsupported("invalid column name") }
+        let fmt_bytes = stream.copy_part(i, .Format)?
+        let fmt = fmt_bytes.to_str() catch { std.Malformed { .. } => fail unsupported("invalid format") }
+        fields.push(arrow.Field.new(name, data_type(fmt)?, true))
+    }
+    Reader { stream: move stream, schema: arrow.Schema.new(move fields) }
+}
+
+pub fn Reader.close(move reader: Reader) needs { duckdb.Engine } {
+    let Reader { stream, .. } = move reader
+    duckdb.ArrowStream.close(move stream)
+}
+
+pub fn Reader.schema(reader: Reader) -> view arrow.Schema from { reader } { reader.schema }
+
+// Arrow 1.5 allows decimal32 and decimal64. Blood's decimal array is
+// always decimal128. Sign-extend the unscaled integer without using floats.
+priv fn decimal_values(move raw: std.bytes.Bytes, n: u64) -> arrow.Buffer fails { duckdb.Error } {
+    if n == 0 || n > std.u64.MAX / 16 { fail unsupported("invalid decimal length") }
+    if raw.len() == n * 16 { return arrow.Buffer.from_bytes(move raw) }
+    if raw.len() != n * 4 && raw.len() != n * 8 { fail unsupported("invalid decimal width") }
+    let out = std.bytes.Bytes.with_capacity(n * 16)
+    for i in 0..n {
+        let v = if raw.len() == n * 4 {
+            std.bytes.load_i32_le(raw.view_of(), i * 4).to_i64()
+        } else {
+            std.bytes.load_i64_le(raw.view_of(), i * 8)
+        }
+        out.push_u64_le(v.to_u64())
+        out.push_u64_le(if v < 0 { std.u64.MAX } else { 0u64 })
+    }
+    arrow.Buffer.from_bytes(move out)
+}
+
+priv fn column(s: duckdb.ArrowStream, i: u64, dt: arrow.DataType, n: u64) -> arrow.Array
+    needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    if dt is .Null { return .Null(arrow.NullArray.new(n)) }
+    let valid = s.copy_part(i, .Validity)?
+    let nulls = if valid.is_empty() {
+        arrow.NullBuffer.new_valid(n)
+    } else {
+        arrow.NullBuffer.from_buffer(arrow.Buffer.from_bytes(move valid), 0, n)?
+    }
+    let raw = s.copy_part(i, .Values)?
+    let values = if dt is .Decimal128 { .. } {
+        decimal_values(move raw, n)?
+    } else { arrow.Buffer.from_bytes(move raw) }
+    if dt is .Boolean {
+        return .Boolean(arrow.BooleanArray.from_parts(move values, move nulls, 0, n)?)
+    }
+    if dt is .Utf8 | .LargeUtf8 | .Binary | .LargeBinary {
+        let kind: arrow.BinaryKind = match dt {
+            .Utf8 => .Utf8
+            .LargeUtf8 => .LargeUtf8
+            .Binary => .Binary
+            _ => .LargeBinary
+        }
+        let data = arrow.Buffer.from_bytes(s.copy_part(i, .Data)?)
+        return .Binary(arrow.BinaryArray.from_parts(kind, move values, move data, move nulls, 0, n)?)
+    }
+    let p = arrow.PrimitiveArray.from_parts(dt.clone(), move values, move nulls, 0, n)?
+    check_temporal(p, i)?
+    .Primitive(move p)
+}
+
+pub fn Reader.next_batch(mut r: Reader) -> Option<arrow.RecordBatch>
+    needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    if r.failed { fail duckdb.Error { code: -2, message: "Arrow reader cannot resume after a failed batch" } }
+    errdefer { r.failed = true }
+    let n = r.stream.advance()?
+    if n == 0 { return .None }
+    let columns: Vec<arrow.Array> = []
+    for i in 0..r.schema.fields.len() {
+        columns.push(column(r.stream, i, r.schema.fields[i].data_type, n)?)
+    }
+    .Some(arrow.RecordBatch.with_row_count(r.schema.clone(), move columns, n)?)
+}

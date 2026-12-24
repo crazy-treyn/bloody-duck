@@ -1,0 +1,11 @@
+namespace duckdb
+
+/// Register JSON for subsequently opened instances. Call before opening the database.
+pub fn enable_json() needs { Engine } fails { Error } {
+    if Engine.register_json() != 0 { fail invalid("Could not register JSON") }
+}
+
+/// Register Parquet for subsequently opened instances. Call before opening the database.
+pub fn enable_parquet() needs { Engine } fails { Error } {
+    if Engine.register_parquet() != 0 { fail invalid("Could not register Parquet") }
+}

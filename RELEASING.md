@@ -1,0 +1,53 @@
+# Verify a local release
+
+Use the toolchain listed in the [README](README.md), including Git and binutils. The full verification also needs Clang's address, undefined behavior and thread sanitizer runtimes, an executable temporary filesystem and enough space for several builds. Install Bubblewrap and enable unprivileged user namespaces to run the empty-filesystem check.
+
+```sh
+./scripts/verify-release.sh
+(cd build && sha256sum --check duckdb-blood-0.1.0.tar.gz.sha256)
+```
+
+The verifier builds a deterministic source archive, unpacks it into a clean directory, rebuilds it byte-for-byte and runs the checks below from that copy. It compares the working sources again before placing the archive and checksum in `build/`. The gate never tags, commits or publishes the project. For a packaging-only dry run use `./scripts/package-release.py /path/to/output`.
+
+- **Prerequisites and pins.** Blood 0.0.22, all package versions, MIT notices, vendored header digests, FFI call shapes against Clang's C declarations and locked Blood dependencies.
+- **Full workspace.** Static and shared release tests, check and lint. Each test run must report the same positive number executed and passed with no skips or refusals. Blood's test verdict cache is disabled.
+- **Memory and threads.** Shared ASan with leak detection, UBSan, client-scoped TSan, guard pages and underflow guards. Separate C probes exercise vector aliases, Arrow layout checks, concurrent file opens, interruption, partial initialization, scalar encodings, deferred schemas and bulk writes under static, shared and ASan/UBSan builds.
+- **Consumers.** Six programs that should fail to compile and one valid ownership example. Concurrent installation and cache recovery tests. A fresh external Git consumer discovers the local candidate at a temporary commit, checks the upstream package pins, fetches offline after locking, builds both ways and runs a Parquet, SQL and Arrow round trip. Independent dependency resolution contacts GitHub on each full verification, even with a warm compiler cache.
+- **Distribution.** Compile and run the documentation examples. Check the original C and Blood probe, inspect ELF dependencies, run each extension combination, time checked application workloads, compare peak memory during long scans and measure real clean builds, unchanged builds, edits and linking. See [benchmark methodology](bench/README.md).
+
+`DUCKDB_TEST_ISOLATED=1` requires Bubblewrap and runs the external static consumer in an empty filesystem with no network. The default enables it when `bwrap` is installed. Set `DUCKDB_TEST_ISOLATED=0` only when skipping this coverage intentionally. `DUCKDB_COMPILE_SAMPLES` controls the number of compile trials and defaults to five. Set `TMPDIR` to an executable directory outside the repository on the filesystem you normally build on. A slow or busy host can dominate build measurements.
+
+## Test the engine under ThreadSanitizer
+
+The standard verification uses official DuckDB binaries. Their C++ code is uninstrumented. TSan intercepts operations such as `memcpy` and `pread` but cannot observe all synchronization within the stock library. The ordinary TSan pass sets `ignore_noninstrumented_modules=1` so the client and its compiled C helpers are checked without treating those library interceptors as full engine coverage.
+
+For the independent check, build the same DuckDB tag with TSan. This additional C++ build is only for engine diagnostics. Run from the client repository root. It requires CMake, Make, Clang++, LLD and several GiB of free disk space. Adjust the parallelism for the host.
+
+```sh
+work=$(mktemp -d "$HOME/duckdb-tsan.XXXXXXXX")
+(
+    cd "$work" || exit 1
+    set -eu
+    curl -fsSL --retry 3 https://codeload.github.com/duckdb/duckdb/tar.gz/refs/tags/v2.0.1 -o source.tar.gz
+    echo '1deae9d4917bd069c46c25c6ddbe51a2ef06cc7c12e6a10132af4fa0fb834a14  source.tar.gz' | sha256sum --check
+    tar -xzf source.tar.gz
+    cmake -S duckdb-2.0.1 -B build \
+        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=TSan \
+        -DCMAKE_CXX_FLAGS_TSAN="-O0 -gline-tables-only -DNDEBUG" \
+        -DCMAKE_C_FLAGS_TSAN="-O0 -gline-tables-only -DNDEBUG -fsanitize=thread" \
+        -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld -DDUCKDB_EXPLICIT_VERSION=v2.0.1 \
+        -DENABLE_SANITIZER=OFF -DENABLE_UBSAN=OFF -DENABLE_THREAD_SANITIZER=ON \
+        -DENABLE_JEMALLOC=OFF -DBUILD_UNITTESTS=OFF -DBUILD_SHELL=OFF \
+        -DSKIP_EXTENSIONS=icu -DBUILD_EXTENSIONS="core_functions;json;parquet"
+    cmake --build build --target duckdb --parallel 3
+)
+./scripts/test-engine-tsan.sh "$work/build/src/libduckdb.so"
+```
+
+To include that check in the release gate, set `DUCKDB_TSAN_LIBRARY` to the absolute path of this trusted instrumented library. The [engine test](scripts/test-engine-tsan.sh) checks TSan instrumentation, runs native stress tests and runs the entire Blood suite with `halt_on_error=1`. It leaves the normal library cache untouched. The debug instrumentation, allocator and extension choices differ from the optimized official binaries. A pass checks this configuration and exercised schedules only.
+
+## Maintain the source package
+
+The [packager](scripts/package-release.py) enumerates release files explicitly, including the wrapper, test programs, native headers and both licenses. Update its list when adding a source file. It rejects unexpected sources and symlinks, normalizes modes and timestamps, and excludes build products and compiler state. New releases need matching versions in all three package manifests, matching library and header pins, updated documentation and a successful run from the candidate archive.
+
+The [client license](LICENSE) and [DuckDB notice](pkg/duckdb/src/duckdb/LICENSE) travel with the source. Applications distributing linked binaries should review notices for the engine, extensions, runtime and toolchain. Static glibc account lookup warnings and LLD warnings about conservative identical code folding in the supplied archives can appear during builds. An upstream Arrow lint advisory about copying `SchemaBudget` can also appear.

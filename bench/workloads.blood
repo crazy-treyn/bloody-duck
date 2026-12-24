@@ -1,0 +1,300 @@
+namespace duckbench.workloads
+
+priv struct Sample {
+    pub label: str
+    pub elapsed: u64
+}
+
+priv fn mismatch(label: str) -> duckdb.Error {
+    duckdb.Error { code: -1, message: "Incorrect benchmark result for $label" }
+}
+
+// Both paths bind the same values. Only the first prepares inside the loop.
+priv fn lookups(mut conn: duckdb.Connection, mut samples: Vec<Sample>) needs { duckdb.Engine, std.sys.Clock } fails { duckdb.Error } {
+    let _ = conn.exec("CREATE TABLE catalog(id BIGINT PRIMARY KEY, price BIGINT)")?
+    let _ = conn.exec("INSERT INTO catalog SELECT i, i * 7 + 9 FROM range(8192) t(i)")?
+    let sql = "SELECT price FROM catalog WHERE id = ?"
+    let stmt = conn.prepare(sql)?
+    defer duckdb.Statement.close(move stmt)
+    for round in 0..27 {
+        for pass in 0..2 {
+            let reuse = (round + pass) % 2 == 0
+            let label = if reuse { "reuse" } else { "prepare" }
+            let before = std.sys.Clock.now()
+            for i in 0..64 {
+                let key = ((127 * i + 61) % 8192).to_i64()
+                let price = if reuse {
+                    stmt.scalar_i64([.Int(key)])?
+                } else {
+                    conn.scalar_i64_params(sql, [.Int(key)])?
+                }
+                if price != key * 7 + 9 { fail mismatch(label) }
+            }
+            let elapsed = std.sys.Clock.now() - before
+            if round >= 3 { samples.push(Sample { label, elapsed }) }
+        }
+    }
+}
+
+priv fn insert_sql(group: u64) -> str {
+    let sql = "INSERT INTO events VALUES "
+    for i in 0..group {
+        if i != 0 { sql.push(",") }
+        sql.push("(?, ?)")
+    }
+    sql
+}
+
+priv fn insert_params(group: u64) -> Vec<Vec<duckdb.Value>> {
+    let params: Vec<Vec<duckdb.Value>> = []
+    for i in 0..(256u64 / group) {
+        let row: Vec<duckdb.Value> = []
+        for j in 0..group {
+            let n = (i * group + j).to_i64()
+            row.push(.Int(n))
+            row.push(.Int(n * 3 + 1))
+        }
+        params.push(move row)
+    }
+    params
+}
+
+priv fn insert_sample(mut conn: duckdb.Connection, mut stmt: duckdb.Statement, params: [Vec<duckdb.Value>]) -> u64
+    needs { duckdb.Engine, std.sys.Clock } fails { duckdb.Error } {
+    let before = std.sys.Clock.now()
+    let changed = conn.tx { _tx: duckdb.Connection =>
+        stmt.exec_many(params)?
+    }?
+    let elapsed = std.sys.Clock.now() - before
+    verify_write(conn, changed)?
+    elapsed
+}
+
+priv fn column_sample(mut conn: duckdb.Connection, ids: [i64], amounts: [i64]) -> u64
+    needs { duckdb.Engine, std.sys.Clock } fails { duckdb.Error } {
+    let before = std.sys.Clock.now()
+    let changed = conn.tx { tx: duckdb.Connection =>
+        let input = tx.column_batch([.Int64, .Int64])?
+        defer duckdb.ColumnBatch.close(move input)
+        input.write_i64(0, ids)?
+        input.write_i64(1, amounts)?
+        tx.insert_columns("events", ["id", "amount"], mut input)?
+    }?
+    let elapsed = std.sys.Clock.now() - before
+    verify_write(conn, changed)?
+    elapsed
+}
+
+priv fn verify_write(conn: duckdb.Connection, changed: u64) needs { duckdb.Engine } fails { duckdb.Error } {
+    if changed != 256 || conn.scalar_i64("SELECT count(*) FROM events")? != 256 { fail mismatch("insert count") }
+    let missing = conn.scalar_i64("""
+        SELECT count(*) FROM (
+            SELECT i, i * 3 + 1 FROM range(256) t(i)
+            EXCEPT ALL SELECT id, amount FROM events
+        )
+    """)?
+    if missing != 0 { fail mismatch("insert values") }
+    let _ = conn.exec("DELETE FROM events")?
+}
+
+priv fn writes(mut conn: duckdb.Connection, mut samples: Vec<Sample>) needs { duckdb.Engine, std.sys.Clock } fails { duckdb.Error } {
+    let _ = conn.exec("CREATE TABLE events(id BIGINT, amount BIGINT)")?
+    let single = conn.prepare(insert_sql(1))?
+    defer duckdb.Statement.close(move single)
+    let grouped = conn.prepare(insert_sql(64))?
+    defer duckdb.Statement.close(move grouped)
+    let small = insert_params(1)
+    let large = insert_params(64)
+    let ids = Vec.with_capacity<i64>(256)
+    let amounts = Vec.with_capacity<i64>(256)
+    for i in 0..256 {
+        ids.push(i.to_i64())
+        amounts.push(i.to_i64() * 3 + 1)
+    }
+    let labels = ["group1", "group64", "columns"]
+    for round in 0..27 {
+        for pass in 0..3 {
+            let index = (round + pass) % 3
+            let elapsed = match index {
+                0 => insert_sample(mut conn, mut single, small.view_of())?
+                1 => insert_sample(mut conn, mut grouped, large.view_of())?
+                _ => column_sample(mut conn, ids.view_of(), amounts.view_of())?
+            }
+            if round >= 3 { samples.push(Sample { label: labels[index].clone(), elapsed }) }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Totals {
+    pub rows: u64 = 0
+    pub ids: i64 = 0
+    pub amounts: i64 = 0
+}
+
+priv fn read_cursor(mut conn: duckdb.Connection, sql: str) -> Totals needs { duckdb.Engine } fails { duckdb.Error } {
+    let cursor = conn.scan(sql)?
+    defer duckdb.Cursor.close(move cursor)
+    let sums = Totals {}
+    while cursor.next()? {
+        sums.rows += cursor.row_count()
+        sums.ids += cursor.sum_i64(0)?
+        sums.amounts += cursor.sum_i64(1)?
+    }
+    sums
+}
+
+priv fn read_arrow(mut conn: duckdb.Connection, sql: str) -> Totals needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    let reader = duckdb.arrow.query(mut conn, sql, 16384)?
+    defer duckdb.arrow.Reader.close(move reader)
+    let sums = Totals {}
+    while reader.next_batch()? is .Some(batch) {
+        sums.rows += batch.num_rows()
+        sums.ids += (arrow.sum_i64(batch.column(0))? ?? 0)
+        sums.amounts += (arrow.sum_i64(batch.column(1))? ?? 0)
+    }
+    sums
+}
+
+priv fn read_rows(mut conn: duckdb.Connection, sql: str) -> Totals needs { duckdb.Engine } fails { duckdb.Error } {
+    let result = conn.query(sql, [])?
+    let sums = Totals { rows: result.rows.len() }
+    for row in result.rows {
+        let .Int(id) = row[0] else { fail mismatch("row id") }
+        sums.ids += id
+        match row[1] {
+            .Int(amount) => sums.amounts += amount
+            .Null => {}
+            _ => fail mismatch("row amount")
+        }
+    }
+    sums
+}
+
+priv fn reads(mut conn: duckdb.Connection, mut samples: Vec<Sample>)
+    needs { duckdb.Engine, std.sys.Clock } fails { duckdb.Error, arrow.Error } {
+    let _ = conn.exec("""
+        CREATE TABLE readings AS
+        SELECT i AS id, CASE WHEN i % 5 != 0 THEN i * 3 + 1 END AS amount
+        FROM range(100000) t(i)
+    """)?
+    let sql = "SELECT id, amount FROM readings"
+    let labels = ["cursor", "arrow", "rows"]
+    for round in 0..27 {
+        for pass in 0..3 {
+            let index = (round + pass) % 3
+            let before = std.sys.Clock.now()
+            let sums = match index {
+                0 => read_cursor(mut conn, sql)?
+                1 => read_arrow(mut conn, sql)?
+                _ => read_rows(mut conn, sql)?
+            }
+            let elapsed = std.sys.Clock.now() - before
+            if sums.rows != 100000 || sums.ids != 4999950000 || sums.amounts != 12000080000 {
+                fail mismatch(labels[index])
+            }
+            if round >= 3 { samples.push(Sample { label: labels[index].clone(), elapsed }) }
+        }
+    }
+}
+
+// Stage a sliced input with independently nullable fixed-width columns.
+// The source and all verification queries stay outside the timed region.
+priv fn arrow_writes(mut conn: duckdb.Connection, mut samples: Vec<Sample>)
+    needs { duckdb.Engine, std.sys.Clock } fails { duckdb.Error, arrow.Error } {
+    let _ = conn.exec("CREATE TABLE ingest(i BIGINT, j INTEGER, x DOUBLE, flag BOOLEAN)")?
+    let batch = {
+        let reader = duckdb.arrow.query(mut conn, """
+            SELECT i, (i * 3)::INTEGER AS j,
+                   CASE WHEN i % 11 != 0 THEN i / 7.0 END AS x,
+                   CASE WHEN i % 19 != 0 THEN i % 5 = 0 END AS flag
+            FROM range(1000010) t(i)
+        """, 1000010)?
+        defer duckdb.arrow.Reader.close(move reader)
+        let .Some(b) = reader.next_batch()? else { fail mismatch("Arrow input") }
+        arrow.RecordBatch.into_slice(move b, 7, 1000000)?
+    }
+    for round in 0..27 {
+        let before = std.sys.Clock.now()
+        let inserted = duckdb.arrow.append(conn, "ingest", batch)?
+        let elapsed = std.sys.Clock.now() - before
+        let correct = conn.scalar_i64("""
+            SELECT count(DISTINCT i) FROM ingest
+            WHERE i BETWEEN 7 AND 1000006 AND j = i * 3
+              AND x IS NOT DISTINCT FROM CASE WHEN i % 11 != 0 THEN i / 7.0 END
+              AND flag IS NOT DISTINCT FROM CASE WHEN i % 19 != 0 THEN i % 5 = 0 END
+        """)?
+        if inserted != 1000000 || correct != 1000000 || conn.scalar_i64("SELECT count(*) FROM ingest")? != 1000000 {
+            fail mismatch("Arrow insert")
+        }
+        if round >= 3 { samples.push(Sample { label: "append", elapsed }) }
+        let _ = conn.exec("DELETE FROM ingest")?
+    }
+}
+
+priv fn mixed_writes(mut conn: duckdb.Connection, mut samples: Vec<Sample>)
+    needs { duckdb.Engine, std.sys.Clock } fails { duckdb.Error, arrow.Error } {
+    let _ = conn.exec("""
+        CREATE TABLE source_data AS SELECT
+            i AS id,
+            CASE WHEN i % 11 != 0 THEN 'instrument-' || i::VARCHAR END AS label,
+            CASE WHEN i % 7 != 0 THEN encode('prefix' || chr(0) || i::VARCHAR) END AS payload,
+            (i - 4096)::DECIMAL(20,3) AS amount,
+            DATE '2024-01-01' + (i % 31)::INTEGER AS observed
+        FROM range(8192) t(i)
+    """)?
+    let _ = conn.exec("CREATE TABLE mixed AS FROM source_data WHERE false")?
+    let batch = {
+        let reader = duckdb.arrow.query(mut conn, "SELECT * FROM source_data", 8192)?
+        defer duckdb.arrow.Reader.close(move reader)
+        let .Some(b) = reader.next_batch()? else { fail mismatch("mixed input") }
+        b
+    }
+    if batch.num_rows() != 8192 { fail mismatch("mixed input length") }
+    for round in 0..27 {
+        let before = std.sys.Clock.now()
+        let inserted = conn.tx { tx: duckdb.Connection =>
+            duckdb.arrow.append(tx, "mixed", batch)?
+        }?
+        let elapsed = std.sys.Clock.now() - before
+        let missing = conn.scalar_i64("SELECT count(*) FROM (FROM source_data EXCEPT ALL FROM mixed)")?
+        if inserted != 8192 || missing != 0 || conn.scalar_i64("SELECT count(*) FROM mixed")? != 8192 {
+            fail mismatch("mixed insert")
+        }
+        if round >= 3 { samples.push(Sample { label: "mixed", elapsed }) }
+        let _ = conn.exec("DELETE FROM mixed")?
+    }
+}
+
+priv fn run_workloads() -> Vec<Sample> needs { duckdb.Engine, std.sys.Clock } fails { duckdb.Error, arrow.Error } {
+    let db = duckdb.open_with(":memory:", duckdb.Config { threads: 1 })?
+    defer duckdb.Database.close(move db)
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+    let samples: Vec<Sample> = []
+    lookups(mut conn, mut samples)?
+    writes(mut conn, mut samples)?
+    reads(mut conn, mut samples)?
+    mixed_writes(mut conn, mut samples)?
+    arrow_writes(mut conn, mut samples)?
+    samples
+}
+
+pub fn main() -> u8 {
+    provide { duckdb.Engine, std.sys.Host } {
+        let samples = run_workloads() catch {
+            duckdb.Error { message, .. } => {
+                std.sys.Stdio.eprintln(message)
+                return 1
+            }
+            e => {
+                std.sys.Stdio.eprintln("Arrow error $e")
+                return 1
+            }
+        }
+        for s in samples {
+            std.sys.Stdio.write_out("${s.label} ${s.elapsed}\n") catch { std.sys.IoError { .. } => return 1 }
+        }
+        0
+    }
+}

@@ -1,0 +1,58 @@
+namespace duckdb
+
+test "filtered duplicate projections preserve nulls and inline and external bytes across chunks" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let c = conn.scan("""
+            SELECT i, i AS again, maybe, maybe AS also_maybe, s, s AS also_s, s::BLOB
+            FROM (
+                SELECT i, CASE WHEN i % 129 NOT IN (63, 64) THEN i END AS maybe,
+                       CASE WHEN i % 2 = 0 THEN 'abcdefghijkl' ELSE 'abcdefghijklm' END AS s
+                FROM range(8193) t(i)
+                WHERE i % 5 <> 0
+            )
+        """)?
+        defer Cursor.close(move c)
+        let i: i64 = 0
+        let chunks: u64 = 0
+        while c.next()? {
+            chunks += 1
+            let sum: i64 = 0
+            let nullable_sum: i64 = 0
+            for row in 0..c.row_count() {
+                i += 1
+                if i % 5 == 0 { i += 1 }
+                let missing = i % 129 == 63 || i % 129 == 64
+                sum += i
+                if !missing { nullable_sum += i }
+                for col in 0u64..4u64 {
+                    let cell = c.value(row, col)?
+                    if col >= 2 && missing {
+                        assert cell is .Null
+                    } else {
+                        if cell is .Int(j) { assert i == j } else { assert false }
+                    }
+                }
+                let expected = if i % 2 == 0 { "abcdefghijkl" } else { "abcdefghijklm" }
+                for col in 4u64..6u64 {
+                    if c.value(row, col)? is .Text(s) { assert s == expected } else { assert false }
+                }
+                if c.value(row, 6)? is .Bytes(b) {
+                    assert b.len() == expected.len()
+                    for j in 0..b.len() { assert b[j] == expected.byte(j) }
+                } else {
+                    assert false
+                }
+            }
+            assert c.sum_i64(0)? == sum
+            assert c.sum_i64(1)? == sum
+            assert c.sum_i64(2)? == nullable_sum
+            assert c.sum_i64(3)? == nullable_sum
+        }
+        assert i == 8192
+        assert chunks > 1
+    }
+}

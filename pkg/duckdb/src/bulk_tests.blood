@@ -1,0 +1,231 @@
+namespace duckdb
+
+test "a column batch stages multiple chunks, quotes names and binds once" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let other = db.connect()?
+        defer Connection.close(move other)
+        let _ = conn.exec("CREATE TABLE \"events.today\"(price DOUBLE, \"my\"\"id\" BIGINT)")?
+        let b = conn.column_batch([.Int64, .Float64])?
+        defer ColumnBatch.close(move b)
+        let n = b.capacity()
+        let ids = Vec.filled(n, 3i64)
+        let amounts = Vec.filled(n, 1.25)
+        b.write_i64(0, ids.view_of())?
+        ids[0] = 5000
+        b.write_f64(1, amounts.view_of())?
+        b.write_i64(0, [9, 10])?
+        b.write_f64(1, [2.5, 3.5])?
+        let names = ["my\"id", "price"]
+        assert (try other.insert_columns("events.today", names, mut b)) is .Err(_)
+        assert (try conn.insert_columns("events.today", ["price"], mut b)) is .Err(_)
+        assert (try conn.insert_columns("events.today", ["bad\0name", "price"], mut b)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM \"events.today\"")? == 0
+        assert conn.insert_columns("events.today", names, mut b)? == n + 2
+        assert (try conn.insert_columns("events.today", names, mut b)) is .Err(_)
+        assert (try b.write_i64(0, [11])) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM \"events.today\" WHERE \"my\"\"id\" = 3 AND price=1.25")? == n.to_i64()
+        assert conn.scalar_i64("SELECT count(*) FROM \"events.today\" WHERE price>2")? == 2
+    }
+}
+
+test "column buffers honor independent offsets and validity on reused chunks" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE b(k UTINYINT, flag BOOLEAN)")?
+        let b = conn.column_batch([.UInt8, .Boolean])?
+        defer ColumnBatch.close(move b)
+        assert (try b.write_i64(0, [1])) is .Err(_)
+        assert (try b.write_buffers(0, .UInt8, 3, [1,2], 0, [], 0)) is .Err(_)
+        b.write_buffers(0, .UInt8, 3, [99,1,2,3], 1, [0x50], 4)?
+        assert (try conn.insert_columns("b", ["k", "flag"], mut b)) is .Err(_)
+        b.write_buffers(1, .Boolean, 3, [0x40, 0x01], 6, [0x06], 1)?
+        b.write_buffers(0, .UInt8, 3, [4,5,6], 0, [], 0)?
+        b.write_buffers(1, .Boolean, 3, [0x07], 0, [], 0)?
+        let n = conn.tx { tx: Connection =>
+            tx.insert_columns("b", ["k", "flag"], mut b)?
+        }?
+        assert n == 6
+        assert conn.scalar_i64("SELECT count(*) FROM b WHERE k IS NULL AND flag=false")? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM b WHERE k=3 AND flag IS NULL")? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM b WHERE k IS NOT NULL AND flag")? == 4
+    }
+}
+
+test "bulk insert targets the catalog even when the bound collection has the same name" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE __blood_input(i BIGINT)")?
+        let b = conn.column_batch([.Int64])?
+        defer ColumnBatch.close(move b)
+        b.write_i64(0, [6, 7])?
+        assert conn.insert_columns("__blood_input", ["i"], mut b)? == 2
+        assert conn.scalar_i64("SELECT sum(i)::BIGINT FROM __blood_input")? == 13
+    }
+}
+
+test "staged batch survives owner release" {
+    provide { Engine } {
+        let b = {
+            let db = open_with(":memory:", Config { threads: 1 })?
+            defer Database.close(move db)
+            let conn = db.connect()?
+            defer Connection.close(move conn)
+            conn.column_batch([.Int64, .Float64])?
+        }
+        defer ColumnBatch.close(move b)
+        b.write_i64(0, [41, 42])?
+        b.write_f64(1, [3.5, 4.25])?
+    }
+}
+
+test "sealed on failed binding execution and empty collection" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE t(i BIGINT DEFAULT 42, j VARCHAR DEFAULT 'duck', s BIGINT GENERATED ALWAYS AS (i+1))")?
+        let b = conn.column_batch([.Int64])?
+        defer ColumnBatch.close(move b)
+        assert conn.insert_columns("t", ["i"], mut b)? == 0
+        assert (try b.write_i64(0, [1])) is .Err(_)
+        let c = conn.column_batch([.Int64])?
+        defer ColumnBatch.close(move c)
+        c.write_i64(0, [4])?
+        assert (try conn.insert_columns("t", ["s"], mut c)) is .Err(_)
+        assert (try c.write_i64(0, [5])) is .Err(_)
+        assert (try conn.insert_columns("t", ["i"], mut c)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM t")? == 0
+        let d = conn.column_batch([.Int64])?
+        defer ColumnBatch.close(move d)
+        d.write_i64(0, [9])?
+        assert conn.insert_columns("t", ["i"], mut d)? == 1
+        assert conn.scalar_i64("SELECT s FROM t WHERE j='duck'")? == 10
+    }
+}
+
+test "rejects duplicate names and escaped SQL metacharacters remain literal" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE \"q\"\";--\"(\"X\" BIGINT, \"$1;?\"\"\" BIGINT)")?
+        let b = conn.column_batch([.Int64, .Int64])?
+        defer ColumnBatch.close(move b)
+        b.write_i64(0, [1])?
+        b.write_i64(1, [2])?
+        assert (try conn.insert_columns("q\";--", ["X", "x"], mut b)) is .Err(_)
+        let c = conn.column_batch([.Int64, .Int64])?
+        defer ColumnBatch.close(move c)
+        c.write_i64(0, [6])?
+        c.write_i64(1, [7])?
+        assert conn.insert_columns("q\";--", ["$1;?\"", "x"], mut c)? == 1
+        assert conn.scalar_i64("SELECT \"X\" FROM \"q\"\";--\"")? == 7
+    }
+}
+
+test "busy stream cannot be replaced and failure leaves input data uncommitted" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE t(i BIGINT)")?
+        let b = conn.column_batch([.Int64])?
+        defer ColumnBatch.close(move b)
+        b.write_i64(0, [2])?
+        {
+            let reader = conn.scan("SELECT i FROM range(1000000) t(i)")?
+            defer Cursor.close(move reader)
+            assert reader.next()?
+            assert (try conn.insert_columns("t", ["i"], mut b)) is .Err(_)
+            assert reader.next()?
+        }
+        assert conn.scalar_i64("SELECT count(*) FROM t")? == 0
+    }
+}
+
+test "late duplicate key rolls back each chunk and leaves old contents unchanged" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE t(i BIGINT PRIMARY KEY)")?
+        let _ = conn.exec("INSERT INTO t VALUES (-1)")?
+        let b = conn.column_batch([.Int64])?
+        defer ColumnBatch.close(move b)
+        let n = b.capacity()
+        let ids = Vec.filled(n, 0i64)
+        for chunk in 0..6 {
+            for i in 0..n { ids[i] = (chunk * n + i).to_i64() }
+            b.write_i64(0, ids.view_of())?
+        }
+        b.write_i64(0, [0, -1])?
+        assert (try conn.insert_columns("t", ["i"], mut b)) is .Err(_)
+        assert conn.scalar_i64("SELECT count(*) FROM t")? == 1
+        assert conn.scalar_i64("SELECT i FROM t")? == -1
+        assert (try b.write_i64(0, [1])) is .Err(_)
+    }
+}
+
+priv fn invalid_decimal_column(conn: Connection, precision: u8, scale: u8)
+    needs { Engine } fails { Error } {
+    let batch = conn.column_batch([.Decimal { precision, scale }])?
+    defer ColumnBatch.close(move batch)
+}
+
+test "mixed columns validate before mutation and preserve empty values" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        assert (try invalid_decimal_column(conn, 39, 0)) is .Err(_)
+        assert (try invalid_decimal_column(conn, 2, 3)) is .Err(_)
+        assert (try invalid_decimal_column(conn, 0, 0)) is .Err(_)
+        let _ = conn.exec("CREATE TABLE observations(label VARCHAR, payload BLOB, price DECIMAL(4,2), day DATE)")?
+        let decimal = ColumnType.Decimal { precision: 4, scale: 2 }
+        let batch = conn.column_batch([.Text, .Bytes, decimal, .Date])?
+        defer ColumnBatch.close(move batch)
+        let offsets = std.bytes.Bytes.new()
+        offsets.push_u32_le(0)
+        offsets.push_u32_le(3)
+        offsets.push_u32_le(3)
+        assert (try batch.write_text(0, [])) is .Err(_)
+        assert (try batch.write_binary(0, .Text, 2, offsets.view_of(), false, 0, [65, 0, 255], [], 0)) is .Err(_)
+        batch.write_text(0, ["café with an embedded\0byte", ""])?
+        batch.write_binary(1, .Bytes, 2, offsets.view_of(), false, 0, [65, 0, 255], [], 0)?
+        let raw = std.bytes.Bytes.zeroed(32)
+        raw.set(0, 0x10)
+        raw.set(1, 0x27)
+        assert (try batch.write_buffers(2, decimal, 2, raw.view_of(), 0, [], 0)) is .Err(_)
+        raw.set(0, 0x0f)
+        batch.write_buffers(2, decimal, 2, raw.view_of(), 0, [1], 0)?
+        let days = std.bytes.Bytes.new()
+        days.push_u32_le(1)
+        days.push_u32_le(std.i32.MIN.to_u32())
+        assert (try batch.write_buffers(3, .Date, 2, days.view_of(), 0, [], 0)) is .Err(_)
+        batch.write_buffers(3, .Date, 2, days.view_of(), 0, [1], 0)?
+        assert conn.insert_columns("observations", ["label", "payload", "price", "day"], mut batch)? == 2
+        assert conn.scalar_i64_params("""
+            SELECT count(*) FROM observations
+            WHERE label = ? AND payload = from_hex('4100ff') AND price = 99.99 AND day = DATE '1970-01-02'
+        """, [.Text("café with an embedded\0byte")])? == 1
+        assert conn.scalar_i64("""
+            SELECT count(*) FROM observations
+            WHERE label = '' AND octet_length(payload) = 0 AND price IS NULL AND day IS NULL
+        """)? == 1
+    }
+}

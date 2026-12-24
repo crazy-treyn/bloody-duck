@@ -1,0 +1,37 @@
+# duckdb.sql
+
+Use Blood's [SQL package](https://github.com/anomalyco/blood/tree/v0.0.22/pkg/sql) against an embedded DuckDB 2.0.1 database. This optional package supplies the `sql.Db` capability and `duckdb.sql.Diagnostics`. The native driver remains independent of Blood SQL and Arrow.
+
+```blood
+@derive(sql.Row)
+pub struct Sale {
+    pub name: str
+    pub cents: i64
+    pub note: Option<str>
+}
+
+test "read typed rows from DuckDB" {
+    provide { duckdb.Engine, duckdb.sql.Memory } {
+        sql.exec_script("CREATE TABLE sales(name VARCHAR, cents BIGINT, note VARCHAR)")?
+        let name = "O'Brien"
+        let price: i64 = 250
+        assert sql"INSERT INTO sales VALUES ($name, $price, NULL)".exec()? == 1
+        let sale = sql"SELECT note, name, cents FROM sales WHERE name = $name".query_one<Sale>()?
+        assert sale.cents == price
+        assert sale.note is .None
+    }
+}
+```
+
+Replace `duckdb.sql.Memory` with `duckdb.sql.Open("sales.duckdb")` for a persistent database. For a workspace app, depend on `duckdb` and `duckdb.sql` with `allow_ffi: true`, and on `sql` with `source: .Blood`. Grant `caps: [.Clock]` on both `duckdb.sql` and `sql`. Run the [integration tests](adapter_tests.blood) from this repository's root with `./scripts/with-duckdb.sh blood test --release pkg/sql-duckdb`.
+
+## Behavior and limits
+
+- Each layer owns one connection and serializes access. Temporary tables and session settings survive between calls. A request outside the active transaction returns `sql.Error.Busy` while that transaction is in progress. A stale transaction ID or one from another layer returns `sql.Error.Transaction`, even for an empty batch.
+- Use `sql.tx` or `sql.tx_write` for atomic work. Deferred, immediate and exclusive modes use DuckDB's normal transaction semantics. Read-only requests use `BEGIN TRANSACTION READ ONLY`. Use the supplied transaction handle or `sql.InTx` inside the callback. DuckDB lacks savepoints. Nested managed transactions fail with `sql.Error.Usage` before issuing SQL.
+- Use `sql.exec_script` for trusted setup commands outside a managed transaction. The adapter checks every statement in a script or batch before the first write and keeps the connection locked through execution. Later execution errors can leave earlier statements committed in autocommit mode. Use `sql.Batch.run_in` inside `sql.tx` for atomic batches.
+- The adapter returns `sql.Error.Usage` for statements DuckDB classifies as transaction control, `EXPLAIN` or `PRAGMA`. DuckDB can classify an assignment such as `PRAGMA threads=1` as a setting and allow it. DuckDB can execute transaction commands inside `EXPLAIN ANALYZE` or the script loaded by `IMPORT DATABASE`, which it parses as a pragma. The C API exposes only the outer statement type. Use the native connection outside a managed transaction for query plans and imports.
+- Query parameters support nulls, booleans, signed 64-bit integers, doubles, UTF-8 text and binary data. Unsupported extension parameters fail explicitly. Signed and unsigned integer results, including `HUGEINT` from `sum(BIGINT)`, decode to `sql.Val.Int` if they fit in an `i64`. Larger integers and native values without a portable representation produce `sql.Error.Decode`. A result the native driver cannot materialize, such as GEOMETRY or VARIANT, produces `sql.Error.Usage` with a native diagnostic. Use an explicit cast such as `price::VARCHAR` for a decimal, or use the native driver for exact wide and composite values.
+- The adapter materializes rows and does not cache plans. Use the native driver's cursors and prepared statements for streaming scans or repeated queries.
+- Call `duckdb.sql.Diagnostics.last_error()` for the last native error code and message on this layer. This snapshot is shared across callers and persists until another engine error. Local decoding failures in Blood SQL do not update it. Parser errors map to `Syntax`, binding and catalog errors to `Usage`, and conversion or range errors to `Decode`. DuckDB reports a single `Constraint` code for all constraint violations.
+- The native engine has host file access even in memory mode. Bind data values and keep SQL text trusted.

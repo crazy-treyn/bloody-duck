@@ -1,0 +1,43 @@
+namespace duckdb
+
+/// Keep this handle outside a running statement for progress and cancellation.
+/// It targets the connection's current query, including any subsequent query.
+pub linear struct Control {
+    priv owner: u64
+    priv env: u64
+    priv handle: u64
+}
+
+@derive(Copy)
+pub struct Progress {
+    pub percentage: f64
+    pub processed: u64
+    pub total: u64
+}
+
+pub fn Connection.control(conn: Connection) -> Control needs { Engine } {
+    Engine.retain(conn.env)
+    Engine.owner_retain(conn.owner)
+    Control { owner: conn.owner, env: conn.env, handle: conn.handle }
+}
+
+pub fn Control.close(move control: Control) needs { Engine } {
+    let Control { owner, env, .. } = move control
+    Engine.owner_release(owner)
+    Engine.release(env)
+}
+
+pub fn Control.interrupt(control: Control) needs { Engine } fails { Error } {
+    let err: u64 = 0
+    checked(Engine.interrupt(control.handle, mut err), mut err)?
+}
+
+/// A percentage of -1 means progress is unavailable. Enable enable_progress_bar for tracking.
+pub fn Control.progress(control: Control) -> Progress needs { Engine } fails { Error } {
+    let percentage: f64 = 0.0
+    let processed: u64 = 0
+    let total: u64 = 0
+    let err: u64 = 0
+    checked(Engine.progress(control.handle, mut percentage, mut processed, mut total, mut err), mut err)?
+    Progress { percentage, processed, total }
+}

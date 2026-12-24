@@ -1,0 +1,104 @@
+namespace duckdb
+
+priv fn retained_fields() -> Description needs { Engine } fails { Error } {
+    let db = open_memory()?
+    defer Database.close(move db)
+    let conn = db.connect()?
+    defer Connection.close(move conn)
+    conn.describe(r"SELECT $amount::DECIMAL(18,2) AS price, [$id::BIGINT, $id::BIGINT] AS ids")?
+}
+
+test "describe retains names, full SQL types and distinct parameter keys" {
+    provide { Engine } {
+        let meta = retained_fields()?
+        assert meta.columns.len() == 2 && meta.parameters.len() == 2
+        assert meta.columns[0].name == "price" && meta.columns[0].sql_type == "DECIMAL(18,2)"
+        assert meta.columns[1].name == "ids" && meta.columns[1].sql_type == "BIGINT[]"
+        assert meta.parameters[0].name == "amount" && meta.parameters[0].sql_type == "DECIMAL(18,2)"
+        assert meta.parameters[1].name == "id" && meta.parameters[1].sql_type == "BIGINT"
+    }
+}
+
+test "describe never runs mutations or displaces an active stream" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE items(id BIGINT)")?
+        let meta = conn.describe("INSERT INTO items VALUES (1) RETURNING id")?
+        assert meta.columns[0].name == "id" && meta.parameters.is_empty()
+        assert conn.scalar_i64("SELECT count(*) FROM items")? == 0
+        assert (try conn.describe("DELETE FROM items; SELECT 1")) is .Err(_)
+        assert (try conn.describe("SELECT * FROM unknown_table")) is .Err(_)
+        let c = conn.scan("SELECT i FROM range(100000) t(i)")?
+        defer Cursor.close(move c)
+        assert c.next()?
+        assert conn.describe("SELECT count(*) FROM items")?.columns[0].sql_type == "BIGINT"
+        assert c.next()?
+    }
+}
+
+test "a dynamic PIVOT reveals metadata on first fetch without dropping its first row" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let sql = "PIVOT (VALUES ('A',1),('B',2)) t(k,n) ON k USING max(n)"
+        if (try conn.describe(sql)) is .Err(e) { assert e.code == 2005 } else { assert false }
+        let stmt = conn.prepare(sql)?
+        defer Statement.close(move stmt)
+        {
+            let c = stmt.scan([])?
+            defer Cursor.close(move c)
+            assert c.column_count() == 2 && c.column_type(0)? == "INTEGER" && c.column_name(0)? == "A"
+            assert c.row_count() == 0
+            assert (try c.value(0, 0)) is .Err(_)
+            assert c.next()? && c.value(0, 0)? is .Int(1) && c.value(0, 1)? is .Int(2)
+            assert !c.next()?
+        }
+        {
+            let c = conn.scan(sql)?
+            defer Cursor.close(move c)
+            assert c.column_count() == 2 && c.row_count() == 0
+        }
+        {
+            let s = conn.arrow_stream(sql, 32)?
+            defer ArrowStream.close(move s)
+            assert s.column_count() == 2
+            assert (try s.copy_part(0, .Values)) is .Err(_)
+            assert s.advance()? == 1
+            assert s.copy_part(0, .Values)?.len() == 4
+            assert s.advance()? == 0
+        }
+        {
+            let s = stmt.arrow_stream([], 32)?
+            defer ArrowStream.close(move s)
+            assert s.column_count() == 2
+        }
+        let result = conn.query(sql, [])?
+        assert result.names == ["A", "B"] && result.rows.len() == 1
+        assert result.rows[0][0] is .Int(1) && result.rows[0][1] is .Int(2)
+        let empty = conn.query("SELECT * FROM ($sql) WHERE false", [])?
+        assert empty.names == ["A", "B"] && empty.rows.is_empty()
+    }
+}
+
+test "a deferred native schema delivers all chunks exactly once" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let sql = "PIVOT (SELECT i, 'k' AS col, i AS n FROM range(6001) t(i)) ON col USING max(n)"
+        let rows: u64 = 0
+        let total: i64 = 0
+        conn.each_chunk(sql) { chunk: Cursor =>
+            rows += chunk.row_count()
+            total += chunk.sum_i64(1)?
+            true
+        }?
+        assert rows == 6001 && total == 18003000
+    }
+}

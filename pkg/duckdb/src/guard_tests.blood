@@ -1,0 +1,151 @@
+namespace duckdb
+
+priv fn early_return(mut c: Connection) -> u64 needs { Engine } fails { Error } {
+    c.tx { tx: Connection =>
+        let _ = tx.exec("INSERT INTO tasks VALUES (7)")?
+        let n = tx.scalar_i64("SELECT count(*) FROM tasks")?
+        if n == 1 { return 1u64 }
+        42u64
+    }?
+}
+
+test "early return commits exactly once" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE tasks(v BIGINT)")?
+        assert early_return(mut conn)? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM tasks")? == 1
+        assert (try conn.exec("COMMIT")) is .Err(_)
+    }
+}
+
+test "commit conflict on caller enabling json diagnostics" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let other = db.connect()?
+        defer Connection.close(move other)
+        let _ = conn.exec("CREATE TABLE items(i BIGINT PRIMARY KEY)")?
+        let _ = conn.exec("SET errors_as_json = true")?
+        assert (try conflict(mut conn, mut other)) is .Err(_)
+        assert conn.scalar_i64("SELECT i FROM items")? == 1
+        assert inner_transaction(mut conn)? == 1
+        assert other.scalar_i64("SELECT count(*) FROM items")? == 2
+    }
+}
+
+test "prepared handles cannot return any active results during transaction" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let stmt = conn.prepare("SELECT i FROM range(?) t(i)")?
+        defer Statement.close(move stmt)
+        let n = conn.tx { tx: Connection =>
+            let a = try first_batch_size(mut stmt, [.Int(100)])
+            assert a is .Err(_)
+            let _ = tx.exec("CREATE TABLE tasks(i BIGINT)")?
+            tx.exec("INSERT INTO tasks VALUES (1)")?
+        }?
+        assert n == 1
+        assert conn.scalar_i64("SELECT i FROM tasks")? == 1
+        assert first_batch_size(mut stmt, [.Int(100)])? == 100
+    }
+}
+
+priv fn lingering_reader(path: str) -> Control needs { Engine } fails { Error } {
+    let db = open_with(path, Config { threads: 1 })?
+    defer Database.close(move db)
+    let c = db.connect()?
+    defer Connection.close(move c)
+    let _ = c.exec("CREATE TABLE t(v BIGINT)")?
+    c.control()
+}
+
+test "control retains file and then releases it" {
+    provide { Engine, std.sys.SystemFs, std.sys.SystemEnv } {
+        let folder = std.r#test.TempDir.with_prefix("duckdb-linger")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(std.r#test.TempDir.path(folder), "db.duckdb")
+        {
+            let control = lingering_reader(path)?
+            defer Control.close(move control)
+            let _ = control.progress()?
+            control.interrupt()?
+            assert (try open_and_close(path)) is .Err(_)
+        }
+        open_and_close(path)?
+    }
+}
+
+test "stale stream prevents transaction start until release" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let c = db.connect()?
+        defer Connection.close(move c)
+        let _ = c.exec("CREATE TABLE items(i BIGINT)")?
+        let stmt = c.prepare("SELECT * FROM range(?)")?
+        defer Statement.close(move stmt)
+        {
+            let stream = stmt.scan([.Int(100000)])?
+            defer Cursor.close(move stream)
+            assert stream.next()?
+            assert (try inner_transaction(mut c)) is .Err(_)
+            assert stream.next()?
+        }
+        {
+            let reader = stmt.arrow_stream([.Int(100000)], 128)?
+            defer ArrowStream.close(move reader)
+            assert reader.advance()? == 128
+            assert (try inner_transaction(mut c)) is .Err(_)
+            assert reader.advance()? == 128
+        }
+        assert inner_transaction(mut c)? == 1
+        assert c.scalar_i64("SELECT count(*) FROM items")? == 1
+    }
+}
+
+test "a statement prepared before a transaction works after rollback" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let c = db.connect()?
+        defer Connection.close(move c)
+        let _ = c.exec("CREATE TABLE items(i BIGINT)")?
+        let stmt = c.prepare("INSERT INTO items VALUES (?)")?
+        defer Statement.close(move stmt)
+        let effect = try {
+            c.tx { tx: Connection =>
+                let _ = stmt.exec([.Int(1)])?
+                let _ = tx.exec("SELECT error('abort')")?
+                1u64
+            }?
+        }
+        assert effect is .Err(_)
+        assert stmt.exec([.Int(2)])? == 1
+        assert c.scalar_i64("SELECT i FROM items")? == 2
+    }
+}
+
+test "manual transaction mixing needs rollback before reuse" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let c = db.connect()?
+        defer Connection.close(move c)
+        c.exec_script("CREATE TABLE items(i BIGINT); BEGIN; INSERT INTO items VALUES (1);")?
+        assert (try inner_transaction(mut c)) is .Err(_)
+        assert (try c.scalar_i64("SELECT count(*) FROM items")) is .Err(_)
+        c.rollback_if_active()?
+        assert c.scalar_i64("SELECT count(*) FROM items")? == 0
+        assert inner_transaction(mut c)? == 1
+        assert c.scalar_i64("SELECT count(*) FROM items")? == 1
+    }
+}

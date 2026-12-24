@@ -1,0 +1,75 @@
+namespace duckbench
+
+priv fn scan(conn: duckdb.Connection, sql: str, expected: u64) -> i64 needs { duckdb.Engine } fails { duckdb.Error } {
+    let c = conn.scan(sql)?
+    defer duckdb.Cursor.close(move c)
+    let rows: u64 = 0
+    let sum: i64 = 0
+    while c.next()? {
+        rows += c.row_count()
+        sum += c.sum_i64(0)?
+    }
+    if rows != expected { return -1 }
+    sum
+}
+
+priv fn measure() -> u8 needs { duckdb.Engine, std.sys.Clock, std.sys.Stdio } fails { duckdb.Error } {
+    let db = duckdb.open_memory()?
+    defer duckdb.Database.close(move db)
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+    let _ = conn.exec("SET threads = 1")?
+    let samples: Vec<u64> = []
+    for i in 0..30 {
+        let before = std.sys.Clock.now()
+        let sum = scan(conn, "SELECT i FROM range(1000000) t(i)", 1000000)?
+        let elapsed = std.sys.Clock.now() - before
+        if sum != 499999500000 {
+            std.sys.Stdio.eprintln("Incorrect Blood checksum $sum")
+            return 2
+        }
+        if i >= 5 { samples.push(elapsed) }
+    }
+    for ns in samples {
+        std.sys.Stdio.write_out("$ns\n") catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}
+
+// One scan per process so the peak resident set belongs to one configuration.
+priv fn large_scan(tuned: bool) -> u8 needs { duckdb.Engine, std.sys.Clock, std.sys.Stdio } fails { duckdb.Error } {
+    let db = duckdb.open_with(":memory:", duckdb.Config {
+        threads: 1, memory_limit: "32MB", external_access: false
+    })?
+    defer duckdb.Database.close(move db)
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+    if tuned { let _ = conn.exec("SET max_streaming_buffer_size = '256KB'")? }
+    let before = std.sys.Clock.now()
+    let sum = scan(conn, "SELECT i FROM range(100000000) t(i)", 100000000)?
+    let elapsed = std.sys.Clock.now() - before
+    if sum != 4999999950000000 {
+        std.sys.Stdio.eprintln("Incorrect large scan result $sum")
+        return 2
+    }
+    std.sys.Stdio.write_out("$elapsed\n") catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
+priv fn run(args: [str]) -> u8 needs { duckdb.Engine, std.sys.Clock, std.sys.Stdio } fails { duckdb.Error } {
+    if args.len == 0 { return measure()? }
+    if args.len != 1 || (args[0] != "default" && args[0] != "256KB") {
+        std.sys.Stdio.eprintln("Expected one buffer setting, default or 256KB")
+        return 2
+    }
+    large_scan(args[0] == "256KB")?
+}
+
+pub fn main() -> u8 {
+    provide { duckdb.Engine, std.sys.Host } {
+        run(std.os.args()) catch { duckdb.Error { message, .. } => {
+            std.sys.Stdio.eprintln(message)
+            1
+        } }
+    }
+}

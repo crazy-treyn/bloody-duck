@@ -1,0 +1,89 @@
+namespace consumer
+
+@derive(Copy, sql.Row)
+priv struct Totals {
+    pub sales: i64
+    pub revenue: i64
+}
+
+priv fn export_sales() needs { duckdb.Engine } fails { duckdb.Error } {
+    duckdb.enable_json()?
+    duckdb.enable_parquet()?
+    let db = duckdb.open_memory()?
+    defer duckdb.Database.close(move db)
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+    let _ = conn.exec("CREATE TABLE sales(cents BIGINT)")?
+    let _ = conn.tx { tx: duckdb.Connection =>
+        let _ = tx.exec_params("INSERT INTO sales VALUES (?), (?)", [.Int(250), .Int(500)])?
+        if tx.scalar_i64("SELECT json_array_length('[250,500]')::BIGINT")? != 2 {
+            fail duckdb.Error { code: -1, message: "JSON check failed" }
+        }
+        let total: i64 = 0
+        tx.each_chunk("SELECT cents FROM sales") { c: duckdb.Cursor =>
+            total += c.sum_i64(0)?
+            true
+        }?
+        if total != 750 { fail duckdb.Error { code: -1, message: "Invalid sales total" } }
+        total
+    }?
+    let _ = conn.exec("COPY sales TO 'sales.parquet' (FORMAT PARQUET)")?
+}
+
+priv fn report() -> Totals needs { sql.Db } fails { sql.Error } {
+    let path = "sales.parquet"
+    sql"""
+        SELECT count(*) AS sales, sum(cents) AS revenue
+        FROM read_parquet($path)
+    """.query_one<Totals>()?
+}
+
+priv fn arrow_total() -> i64 needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    let db = duckdb.open_memory()?
+    defer duckdb.Database.close(move db)
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+    let sink = db.connect()?
+    defer duckdb.Connection.close(move sink)
+    let _ = sink.exec("CREATE TABLE imported(cents BIGINT)")?
+    let reader = duckdb.arrow.query(mut conn, "SELECT cents FROM read_parquet('sales.parquet')", 1)?
+    defer duckdb.arrow.Reader.close(move reader)
+    let total: i64 = 0
+    while reader.next_batch()? is .Some(batch) {
+        total += (arrow.sum_i64(batch.column(0))? ?? 0)
+        if duckdb.arrow.append(sink, "imported", batch)? != batch.num_rows() {
+            fail duckdb.Error { code: -1, message: "Arrow append failed" }
+        }
+    }
+    if sink.scalar_i64("SELECT sum(cents)::BIGINT FROM imported")? != total {
+        fail duckdb.Error { code: -1, message: "Arrow round trip lost data" }
+    }
+    total
+}
+
+pub fn main() -> u8 {
+    provide { duckdb.Engine, std.sys.Host } {
+        export_sales() catch { duckdb.Error { message, .. } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        } }
+        let totals = try {
+            provide { duckdb.sql.Memory } { report()? }
+        } catch { e => {
+            std.sys.Stdio.eprintln("SQL error $e")
+            return 2
+        } }
+        let amount = arrow_total() catch {
+            duckdb.Error { message, .. } => {
+                std.sys.Stdio.eprintln(message)
+                return 3
+            }
+            e => {
+                std.sys.Stdio.eprintln("Arrow error $e")
+                return 4
+            }
+        }
+        if totals.sales != 2 || totals.revenue != 750 || amount != totals.revenue { return 5 }
+        0
+    }
+}

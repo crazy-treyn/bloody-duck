@@ -1,0 +1,114 @@
+namespace duckdb
+
+/// Signed, two's-complement 128-bit integer. DuckDB returns this type for
+/// SUM(BIGINT). Convert to a Blood BigInt only when arithmetic is needed.
+@derive(Copy, Eq, Show)
+pub struct HugeInt {
+    pub lower: u64
+    pub upper: i64
+}
+
+pub fn HugeInt.from_i64(x: i64) -> HugeInt {
+    HugeInt { lower: x.to_u64(), upper: if x < 0 { -1 } else { 0 } }
+}
+
+pub fn HugeInt.to_i64(x: HugeInt) -> Option<i64> {
+    let n = x.lower.to_i64()
+    if (x.upper == 0 && n >= 0) || (x.upper == -1 && n < 0) { return .Some(n) }
+    .None
+}
+
+pub fn HugeInt.to_bigint(x: HugeInt) -> std.bigint.BigInt {
+    std.bigint.BigInt.from_i64(x.upper).shl(64).add(std.bigint.BigInt.from_u64(x.lower))
+}
+
+/// Owned result cell or bound parameter. Date is days from 1970-01-01.
+/// Time and Timestamp count microseconds from midnight and the Unix epoch.
+/// S, Ms and Ns variants keep their source resolution. UUID words follow
+/// canonical display order. Decimal represents unscaled times 10^(-scale).
+/// Bit stores the literal sequence of zeros and ones, including leading zeros.
+/// BigNum stores an unsigned, big-endian magnitude without leading zeros.
+/// Zero is one zero byte and must have negative set to false.
+pub enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    UInt(u64),
+    Real(f64),
+    Text(str),
+    Bytes(Vec<u8>),
+    Bit(str),
+    BigNum { negative: bool, magnitude: Vec<u8> },
+    HugeInt(HugeInt),
+    UHugeInt { upper: u64, lower: u64 },
+    Decimal { unscaled: HugeInt, precision: u8, scale: u8 },
+    Uuid { upper: u64, lower: u64 },
+    Date(i32),
+    Time(i64),
+    TimeNs(i64),
+    TimeTz { micros: i64, offset_seconds: i32 },
+    Timestamp(i64),
+    TimestampS(i64),
+    TimestampMs(i64),
+    TimestampNs(i64),
+    TimestampTz(i64),
+    TimestampTzNs(i64),
+    Interval { months: i32, days: i32, micros: i64 },
+    List(Vec<Value>),
+    Array(Vec<Value>),
+    Tuple(Vec<Value>),
+    Struct(Vec<NamedValue>),
+    Map(Vec<MapEntry>),
+    Union(std.Box<NamedValue>),
+}
+
+pub struct MapEntry {
+    pub key: Value
+    pub value: Value
+}
+
+// Native DUCKDB_V2_LOGICAL_TYPE_ID values from the pinned v2.0.1 header.
+// Decimal precision and scale are read from the schema once per column.
+priv fn extra_value(c: Cursor, row: u64, col: u64) -> Value needs { Engine } fails { Error } {
+    let signed_word: i64 = 0
+    let lower: u64 = 0
+    let upper: u64 = 0
+    let a: i32 = 0
+    let b: i32 = 0
+    let kind = Engine.read_extra(c.batch, col, row, mut signed_word, mut lower, mut upper, mut a, mut b)
+    if kind == 36 || kind == 39 || kind == 100 || kind == 101 || kind == 102 || kind == 104 || kind == 107 || kind == 108 || kind == 110 {
+        let cell: u64 = 0
+        let err: u64 = 0
+        checked(Engine.owned_cell(c.batch, col, row, mut cell, mut err), mut err)?
+        defer { let _ = Engine.free_cell(mut cell) }
+        return decode_cell(c.owner, cell, 0)?
+    }
+    if kind == 60 || kind == 109 {
+        let name = c.column_type(col)?
+        fail invalid("Unsupported column type $name at index $col. Use an explicit SQL cast.")
+    }
+    extended_scalar(kind, signed_word, lower, upper, a, b)?
+}
+
+priv fn extended_scalar(kind: i32, signed_word: i64, lower: u64, upper: u64, a: i32, b: i32)
+    -> Value fails { Error } {
+    match kind {
+        0 => .Null
+        15 => .Date(a)
+        16 => .Time(signed_word)
+        17 => .TimestampS(signed_word)
+        18 => .TimestampMs(signed_word)
+        19 => .Timestamp(signed_word)
+        20 => .TimestampNs(signed_word)
+        21 => .Decimal { unscaled: HugeInt { lower, upper: signed_word }, precision: a.to_u8(), scale: b.to_u8() }
+        27 => .Interval { months: a, days: b, micros: signed_word }
+        32 => .TimestampTz(signed_word)
+        33 => .TimestampTzNs(signed_word)
+        34 => .TimeTz { micros: signed_word, offset_seconds: a }
+        35 => .TimeNs(signed_word)
+        49 => .UHugeInt { upper, lower }
+        50 => .HugeInt(HugeInt { lower, upper: signed_word })
+        54 => .Uuid { upper, lower }
+        _ => fail invalid("Unsupported DuckDB type id $kind. Use an explicit SQL cast.")
+    }
+}

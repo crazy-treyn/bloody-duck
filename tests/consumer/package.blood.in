@@ -1,0 +1,11 @@
+Package {
+    name: "consumer"
+    toolchain: "0.0.22"
+    deps: [
+        Dep { name: "duckdb", source: .Git { url: "@URL@", rev: "@REV@", path: "pkg/duckdb" }, allow_ffi: true }
+        Dep { name: "duckdb.sql", source: .Git { url: "@URL@", rev: "@REV@", path: "pkg/sql-duckdb" }, allow_ffi: true, caps: [.Clock] }
+        Dep { name: "duckdb.arrow", source: .Git { url: "@URL@", rev: "@REV@", path: "pkg/arrow" }, allow_ffi: true }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "arrow", source: .Blood }
+    ]
+}

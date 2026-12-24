@@ -1,0 +1,356 @@
+namespace duckdb
+
+// Each child is an owned v2 value. Copy its contents before closing it, even
+// for strings, and release every successful prefix on a later conversion error.
+priv fn decode_child(owner: u64, cell: u64, index: u64, depth: u64)
+    -> Value needs { Engine } fails { Error } {
+    let child: u64 = 0
+    let err: u64 = 0
+    checked(Engine.child(cell, index, mut child, mut err), mut err)?
+    defer { let _ = Engine.free_cell(mut child) }
+    decode_cell(owner, child, depth + 1)?
+}
+
+priv fn field_name(ty: u64, index: u64) -> str needs { Engine } fails { Error } {
+    let buf = std.bytes.Bytes.new()
+    let n: u64 = 0
+    let err: u64 = 0
+    checked(Engine.field(ty, index, mut buf.slice_mut(0, 0), mut n, mut err), mut err)?
+    buf.resize(n, 0)
+    checked(Engine.field(ty, index, mut buf.slice_mut(0, n), mut n, mut err), mut err)?
+    buf.to_str() catch { std.Malformed { .. } => fail invalid("Invalid UTF-8 in field name") }
+}
+
+priv fn bytes_cell(cell: u64, blob: bool) -> Value needs { Engine } fails { Error } {
+    let buf = std.bytes.Bytes.new()
+    let n: u64 = 0
+    let err: u64 = 0
+    checked(Engine.value_bytes(cell, blob, mut buf.slice_mut(0, 0), mut n, mut err), mut err)?
+    buf.resize(n, 0)
+    checked(Engine.value_bytes(cell, blob, mut buf.slice_mut(0, n), mut n, mut err), mut err)?
+    if blob { return .Bytes(std.bytes.Bytes.into_vec(move buf)) }
+    .Text(buf.to_str() catch { std.Malformed { .. } => fail invalid("Invalid UTF-8 in nested value") })
+}
+
+priv fn decode_cell(owner: u64, cell: u64, depth: u64) -> Value needs { Engine } fails { Error } {
+    if depth > 64 { fail invalid("Result nesting exceeds 64 levels") }
+    let err: u64 = 0
+    let null = false
+    checked(Engine.is_null(cell, mut null, mut err), mut err)?
+    if null { return .Null }
+    let ty: u64 = 0
+    checked(Engine.logical(cell, mut ty, mut err), mut err)?
+    defer { let _ = Engine.free_type(mut ty) }
+    let kind: i32 = 0
+    checked(Engine.type_id(ty, mut kind, mut err), mut err)?
+    if kind == 104 || kind == 36 {
+        let label: u64 = 0
+        checked(Engine.cast_text(owner, cell, mut label, mut err), mut err)?
+        defer { let _ = Engine.free_cell(mut label) }
+        let .Text(text) = bytes_cell(label, false)? else { fail invalid("Expected a text representation") }
+        if kind == 36 { return .Bit(move text) }
+        return .Text(move text)
+    }
+    if kind == 39 {
+        let magnitude = std.bytes.Bytes.new()
+        let negative = false
+        let n: u64 = 0
+        checked(Engine.decode_bignum(cell, mut magnitude.slice_mut(0, 0), mut n, mut negative, mut err), mut err)?
+        magnitude.resize(n, 0)
+        checked(Engine.decode_bignum(cell, mut magnitude.slice_mut(0, n), mut n, mut negative, mut err), mut err)?
+        return .BigNum { negative, magnitude: std.bytes.Bytes.into_vec(move magnitude) }
+    }
+    if kind < 100 { return nested_scalar(cell, kind)? }
+    let n: u64 = 0
+    checked(Engine.child_count(cell, mut n, mut err), mut err)?
+    match kind {
+        100 => {
+            let fields = Vec.with_capacity<NamedValue>(n)
+            for i in 0..n {
+                let name = field_name(ty, i)?
+                let value = decode_child(owner, cell, i, depth)?
+                fields.push(NamedValue { name: move name, value: move value })
+            }
+            .Struct(move fields)
+        }
+        101 | 108 | 110 => {
+            let items = Vec.with_capacity<Value>(n)
+            for i in 0..n { items.push(decode_child(owner, cell, i, depth)?) }
+            if kind == 108 { return .Array(move items) }
+            if kind == 110 { return .Tuple(move items) }
+            .List(move items)
+        }
+        102 => {
+            if n % 2 != 0 { fail invalid("Expected paired map children") }
+            let entries = Vec.with_capacity<MapEntry>(n / 2)
+            for i in 0..(n / 2) {
+                let key = decode_child(owner, cell, i * 2, depth)?
+                let value = decode_child(owner, cell, i * 2 + 1, depth)?
+                entries.push(MapEntry { key: move key, value: move value })
+            }
+            .Map(move entries)
+        }
+        107 => {
+            if n != 2 { fail invalid("Expected a union tag and value") }
+            let .UInt(tag) = decode_child(owner, cell, 0, depth)? else { fail invalid("Invalid union tag") }
+            let name = field_name(ty, tag)?
+            let value = decode_child(owner, cell, 1, depth)?
+            .Union(std.Box.new(NamedValue { name: move name, value: move value }))
+        }
+        _ => fail invalid("Unsupported nested type id $kind. Use an explicit SQL cast.")
+    }
+}
+
+priv fn nested_scalar(cell: u64, kind: i32) -> Value needs { Engine } fails { Error } {
+    let err: u64 = 0
+    match kind {
+        10 => {
+            let b = false
+            checked(Engine.value_bool(cell, mut b, mut err), mut err)?
+            .Bool(b)
+        }
+        11 | 12 | 13 | 14 => {
+            let x: i64 = 0
+            checked(Engine.bigint(cell, mut x, mut err), mut err)?
+            .Int(x)
+        }
+        22 | 23 => {
+            let x: f64 = 0.0
+            checked(Engine.value_double(cell, mut x, mut err), mut err)?
+            .Real(x)
+        }
+        25 | 26 => bytes_cell(cell, kind == 26)?
+        28 | 29 | 30 | 31 => {
+            let x: u64 = 0
+            checked(Engine.value_unsigned(cell, mut x, mut err), mut err)?
+            .UInt(x)
+        }
+        _ => {
+            let signed_word: i64 = 0
+            let lower: u64 = 0
+            let upper: u64 = 0
+            let a: i32 = 0
+            let b: i32 = 0
+            let code = Engine.value_extra(cell, kind, mut signed_word, mut lower, mut upper, mut a, mut b, mut err)
+            if code == -2 { fail invalid("Unsupported nested scalar type id $kind. Use an explicit SQL cast.") }
+            checked(code, mut err)?
+            extended_scalar(kind, signed_word, lower, upper, a, b)?
+        }
+    }
+}
+
+// A list/array shares one child type. A map shares separate key and value
+// types. For nested groups, merge structural information before giving a NULL
+// or empty child the default INTEGER type. A tuple keeps one type per slot.
+// The handles in this tree are borrowed from nested_parameter's types vector.
+priv struct ParameterShape {
+    priv kind: i32 = 0
+    priv size: u64 = 0
+    priv names: Vec<str> = []
+    priv children: Vec<ParameterShape> = []
+    priv ty: u64 = 0
+    priv needs_hint: bool = false
+}
+
+priv fn incompatible_children() -> Error {
+    invalid("List or array elements, map keys and map values must each have one exact type, including decimal precision and scale")
+}
+
+priv fn composite(value: Value) -> bool {
+    value is .Struct(_) | .Tuple(_) | .Array(_) | .Map(_) | .List(_)
+}
+
+priv fn needs_shape(value: Value) -> bool {
+    match value {
+        .List(items) | .Array(items) => {
+            for item in items { if composite(item) { return true } }
+        }
+        .Map(entries) => {
+            for entry in entries { if composite(entry.key) || composite(entry.value) { return true } }
+        }
+        _ => {}
+    }
+    false
+}
+
+priv fn group_shape(mut shape: ParameterShape, kind: i32, width: u64, size: u64) fails { Error } {
+    if shape.kind == 0 {
+        shape.kind = kind
+        shape.size = size
+        for _ in 0..width { shape.children.push(ParameterShape {}) }
+    } else if shape.kind != kind || shape.children.len() != width || shape.size != size {
+        fail incompatible_children()
+    }
+}
+
+priv fn check_field(name: str, mut seen: std.Set<str>) fails { Error } {
+    if name.is_empty() || name.contains("\0") { fail invalid("Empty or NUL-containing field name") }
+    if !seen.insert(identifier_key(name)) { fail invalid("Duplicate struct field name") }
+}
+
+// Learn one leaf type from the actual bound value. child_type in nested.c
+// then verifies every sibling with DuckDB's deep type comparison.
+priv fn infer_shape(factory: u64, value: Value, depth: u64, mut shape: ParameterShape, mut types: Vec<u64>)
+    needs { Engine } fails { Error } {
+    if depth > 64 { fail invalid("Parameter nesting exceeds 64 levels") }
+    match value {
+        .Null => { shape.needs_hint = true }
+        .Struct(fields) => {
+            if fields.is_empty() { fail invalid("Expected at least one struct field") }
+            group_shape(mut shape, 100, fields.len(), 0)?
+            let seen = std.Set.new<str>()
+            for i in 0..fields.len() {
+                let name = fields[i].name
+                if shape.names.len() == i {
+                    check_field(name, mut seen)?
+                    shape.names.push(name.clone())
+                } else if shape.names[i] != name { fail incompatible_children() }
+                infer_shape(factory, fields[i].value, depth + 1, mut shape.children[i], mut types)?
+            }
+        }
+        .List(items) | .Array(items) => {
+            let fixed = value is .Array(_)
+            if fixed && items.is_empty() { fail invalid("Expected at least one fixed array element") }
+            group_shape(mut shape, if fixed { 108 } else { 101 }, 1, if fixed { items.len() } else { 0 })?
+            if items.is_empty() { shape.children[0].needs_hint = true }
+            for item in items { infer_shape(factory, item, depth + 1, mut shape.children[0], mut types)? }
+        }
+        .Tuple(items) => {
+            group_shape(mut shape, 110, items.len(), 0)?
+            for i in 0..items.len() {
+                infer_shape(factory, items[i], depth + 1, mut shape.children[i], mut types)?
+            }
+        }
+        .Map(entries) => {
+            group_shape(mut shape, 102, 2, 0)?
+            if entries.is_empty() {
+                shape.children[0].needs_hint = true
+                shape.children[1].needs_hint = true
+            }
+            for entry in entries {
+                if entry.key is .Null { fail invalid("Map keys cannot be NULL") }
+                infer_shape(factory, entry.key, depth + 1, mut shape.children[0], mut types)?
+                infer_shape(factory, entry.value, depth + 1, mut shape.children[1], mut types)?
+            }
+        }
+        _ => {
+            group_shape(mut shape, -1, 0, 0)?
+            if shape.ty == 0 {
+                let cell = parameter_at(factory, value, depth)?
+                defer { let _ = Engine.free_cell(mut cell) }
+                let err: u64 = 0
+                checked(Engine.logical(cell, mut shape.ty, mut err), mut err)?
+                types.push(shape.ty)
+            }
+        }
+    }
+}
+
+// A group's real values normally provide its type. Construct a separate
+// type only where a NULL or empty group needs it, including all its children.
+priv fn finish_shape(factory: u64, mut shape: ParameterShape, parent_needs_type: bool, mut types: Vec<u64>)
+    needs { Engine } fails { Error } {
+    if shape.ty != 0 { return }
+    let required = parent_needs_type || shape.needs_hint
+    let children = Vec.new<u64>()
+    for child in mut shape.children {
+        finish_shape(factory, mut child, required, mut types)?
+        if required { children.push(child.ty) }
+    }
+    if !required { return }
+    let names = std.bytes.Bytes.new()
+    for name in shape.names {
+        names.push_str(name)
+        names.push_byte(0)
+    }
+    let err: u64 = 0
+    let code = Engine.composite_type(factory, shape.kind, shape.size, names.view_of(), children.view_of(), mut shape.ty, mut err)
+    checked(code, mut err)?
+    types.push(shape.ty)
+}
+
+priv fn free_shape_types(types: [u64]) needs { Engine } {
+    for handle in types {
+        let ty = handle
+        let _ = Engine.free_type(mut ty)
+    }
+}
+
+priv fn nested_parameter(factory: u64, value: Value, depth: u64) -> u64 needs { Engine } fails { Error } {
+    let shape = ParameterShape {}
+    let types = Vec.new<u64>()
+    defer free_shape_types(types.view_of())
+    // Flat groups don't need type hints and avoid this structural pass.
+    if needs_shape(value) {
+        infer_shape(factory, value, depth, mut shape, mut types)?
+        finish_shape(factory, mut shape, false, mut types)?
+    }
+    bind_composite(factory, value, shape, depth)?
+}
+
+priv fn child_hint(shape: ParameterShape, index: u64) -> u64 {
+    if shape.children.is_empty() { 0 } else { shape.children[index].ty }
+}
+
+priv fn bind_child(factory: u64, value: Value, shape: ParameterShape, index: u64, depth: u64)
+    -> u64 needs { Engine } fails { Error } {
+    if shape.children.is_empty() { return parameter_at(factory, value, depth + 1)? }
+    if value is .Null {
+        let out: u64 = 0
+        let err: u64 = 0
+        checked(Engine.bind_typed_null(factory, shape.children[index].ty, mut out, mut err), mut err)?
+        return out
+    }
+    if composite(value) { return bind_composite(factory, value, shape.children[index], depth + 1)? }
+    parameter_at(factory, value, depth + 1)?
+}
+
+priv fn bind_composite(factory: u64, value: Value, shape: ParameterShape, depth: u64)
+    -> u64 needs { Engine } fails { Error } {
+    let out: u64 = 0
+    let err: u64 = 0
+    let handles = Vec.new<u64>()
+    defer free_parameters(handles.view_of())
+    let code = match value {
+        .List(items) | .Array(items) => {
+            if items.is_empty() && value is .Array(_) { fail invalid("Expected at least one fixed array element") }
+            handles.reserve(items.len())
+            for item in items { handles.push(bind_child(factory, item, shape, 0, depth)?) }
+            Engine.bind_list(factory, value is .Array(_), child_hint(shape, 0), handles.view_of(), mut out, mut err)
+        }
+        .Tuple(items) => {
+            handles.reserve(items.len())
+            for i in 0..items.len() { handles.push(bind_child(factory, items[i], shape, i, depth)?) }
+            Engine.bind_tuple(factory, handles.view_of(), mut out, mut err)
+        }
+        .Struct(fields) => {
+            handles.reserve(fields.len())
+            if fields.is_empty() { fail invalid("Expected at least one struct field") }
+            let names = std.bytes.Bytes.new()
+            let seen = std.Set.new<str>()
+            for i in 0..fields.len() {
+                let field = fields[i]
+                if shape.names.is_empty() { check_field(field.name, mut seen)? }
+                names.push_str(field.name)
+                names.push_byte(0)
+                handles.push(bind_child(factory, field.value, shape, i, depth)?)
+            }
+            Engine.bind_struct(factory, names.view_of(), handles.view_of(), mut out, mut err)
+        }
+        .Map(entries) => {
+            handles.reserve(entries.len())
+            let keys = Vec.with_capacity<u64>(entries.len())
+            defer free_parameters(keys.view_of())
+            for entry in entries {
+                if entry.key is .Null { fail invalid("Map keys cannot be NULL") }
+                keys.push(bind_child(factory, entry.key, shape, 0, depth)?)
+                handles.push(bind_child(factory, entry.value, shape, 1, depth)?)
+            }
+            Engine.bind_map(factory, child_hint(shape, 0), child_hint(shape, 1), keys.view_of(), handles.view_of(), mut out, mut err)
+        }
+        _ => fail invalid("Expected a composite parameter")
+    }
+    if code == -2 { fail incompatible_children() }
+    checked(code, mut err)?
+    out
+}
