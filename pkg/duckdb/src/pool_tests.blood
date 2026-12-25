@@ -376,3 +376,97 @@ test "every checkout after shutdown reports the pool closed" {
         assert pool.stats().in_use == 0 && pool.stats().opened == 1
     }
 }
+
+priv fn writable_pool() -> Pool needs { Engine } fails { Error } {
+    let pool = memory_pool(1, 0)?
+    errdefer pool.close()
+    pool.with { mut c: Connection => c.exec_script("CREATE TABLE t(id INT PRIMARY KEY, v INT); INSERT INTO t VALUES (1, 10)")? }?
+    pool
+}
+
+priv fn update_one(pool: Pool) -> i64 needs { Engine } fails { Error } {
+    pool.with { mut c: Connection =>
+        let _ = c.exec("UPDATE t SET v = v + 1 WHERE id = 1")?
+        c.scalar_i64("SELECT v::BIGINT FROM t WHERE id = 1")?
+    }?
+}
+
+test "a kept cursor cannot hold a finished checkout's locks" {
+    provide { Engine } {
+        for sql in ["SELECT * FROM range(10000000)", "PRAGMA table_info('t')", "WITH x AS (UPDATE t SET v = 30 RETURNING v) SELECT v FROM x"] {
+            for fails in [true, false] {
+                let pool = writable_pool()?
+                defer pool.close()
+                let kept: Option<Cursor> = .None
+                let got = try pool.with { mut c: Connection =>
+                    c.exec_script("BEGIN; INSERT INTO t VALUES (2, 20)")?
+                    let old = std.mem.replace(mut kept, .Some(c.scan(sql)?))
+                    if move old is .Some(x) { x.close() }
+                    if fails { fail Error { code: 99, message: "mine" } }
+                }
+                let .Some(cursor) = move kept else { fail invalid("Expected a cursor") }
+                defer cursor.close()
+                assert got is .Err(e) && (if fails { e.code == 99 } else { e.message.contains("open cursor or stream") })
+                assert update_one(pool)? == 11
+                assert (try cursor.collect()) is .Err(_)
+                assert update_one(pool)? == 12
+            }
+        }
+    }
+}
+
+test "a kept Arrow stream cannot hold a finished checkout's locks" {
+    provide { Engine } {
+        let pool = writable_pool()?
+        defer pool.close()
+        let kept: Option<ArrowStream> = .None
+        let got = try pool.with { mut c: Connection =>
+            c.exec_script("BEGIN; UPDATE t SET v = 20")?
+            let old = std.mem.replace(mut kept, .Some(c.arrow_stream("SELECT * FROM range(10000000)", 0)?))
+            if move old is .Some(x) { x.close() }
+        }
+        let .Some(stream) = move kept else { fail invalid("Expected a stream") }
+        defer stream.close()
+        assert got is .Err(e) && e.message.contains("open cursor or stream")
+        assert update_one(pool)? == 11
+        let end = loop {
+            match try stream.advance() {
+                .Ok(0) => break false,
+                .Ok(_) => (),
+                .Err(_) => break true,
+            }
+        }
+        assert end
+    }
+}
+
+test "a cursor read to its end may outlive the checkout" {
+    provide { Engine } {
+        let pool = writable_pool()?
+        defer pool.close()
+        let kept: Option<Cursor> = .None
+        defer { if move kept is .Some(x) { x.close() } }
+        pool.with { mut c: Connection =>
+            let cursor = c.scan("SELECT 1")?
+            errdefer cursor.close()
+            while cursor.next()? {}
+            let old = std.mem.replace(mut kept, .Some(move cursor))
+            if move old is .Some(x) { x.close() }
+        }?
+        assert update_one(pool)? == 11
+    }
+}
+
+test "a manual commit of an aborted transaction fails the checkout" {
+    provide { Engine } {
+        let pool = writable_pool()?
+        defer pool.close()
+        let got = try pool.with { mut c: Connection =>
+            c.exec_script("BEGIN; INSERT INTO t VALUES (2, 20)")?
+            assert (try c.exec("INSERT INTO t VALUES (1, 0)")) is .Err(_)
+            let _ = c.exec("COMMIT")?
+        }
+        assert got is .Err(e) && e.message.contains("aborted")
+        assert pool.with { mut c: Connection => c.scalar_i64("SELECT count(*)::BIGINT FROM t")? }? == 1
+    }
+}

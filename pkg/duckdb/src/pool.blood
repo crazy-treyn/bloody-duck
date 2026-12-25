@@ -29,8 +29,9 @@ priv struct PoolCore {
 }
 
 /// A limit on concurrent connections to one database. Every checkout gets a new
-/// session, so temporary tables, SET, USE and PREPARE never reach the next user.
-/// State of the database itself is shared: SET GLOBAL, ATTACH, secrets, extensions.
+/// session, so temporary tables, USE and PREPARE never reach the next user.
+/// State of the database itself is shared: ATTACH, secrets, extensions, and every
+/// global setting. Plain SET changes those too, such as default_order or threads.
 ///
 /// Tasks may borrow a pool, or call share for a handle that outlives the scope.
 // Linear through its field. Declaring it linear would stop tasks borrowing it.
@@ -69,21 +70,26 @@ pub fn Pool.stats(pool: Pool) -> PoolStats {
 
 /// Run body with a connection of its own, waiting while too many are in use.
 /// The connection closes on return and on failure. Returning with an open
-/// transaction rolls it back and fails, so lost writes are never silent.
+/// transaction rolls it back and fails. So does returning while a cursor or stream
+/// kept by the caller has rows left: the checkout stops it.
 /// A nested checkout needs a second connection and can time out waiting for it.
 @inline
 pub fn Pool.with<T>(pool: Pool, body: |mut Connection| -> T from { body } fails E) -> T
     needs { Engine } fails { Error, E } {
     let conn = pool_acquire(pool)?
     let owner = conn.owner
+    // While held, no other connection can get the same owner.
+    Engine.owner_retain(owner)
     errdefer {
         pool_abort(conn, owner)
+        Engine.owner_release(owner)
         pool_release(pool, move conn)
     }
     let value = body(mut conn)?
     // Check before settling: a substitute's transaction belongs to the caller.
     if conn.owner != owner { fail invalid("The checkout body replaced its connection") }
     pool_settle(conn)?
+    Engine.owner_release(owner)
     pool_release(pool, move conn)
     value
 }
@@ -116,15 +122,21 @@ priv fn pool_release(pool: Pool, move conn: Connection) needs { Engine } {
 // Probing for a transaction costs about as much as opening a session, so do it
 // only after a statement that could have started one.
 priv fn pool_settle(conn: Connection) needs { Engine } fails { Error } {
+    let unread = Engine.stop(conn.owner)
     if conn.touched.get() && end_transaction(conn)? {
-        fail invalid("The checkout ended with an open transaction, which was rolled back")
+        fail invalid(if unread { UNREAD } else { "The checkout ended with an open transaction, which was rolled back" })
     }
+    if unread { fail invalid(UNREAD) }
 }
 
-// Closing is not enough to end a failed body's transaction: a statement kept by
-// the caller would hold the session, and its locks, open.
+priv const UNREAD: str = "The checkout ended with an open cursor or stream, which was stopped"
+
+// Closing is not enough to end a failed body's work: a statement or result kept
+// by the caller would hold the session, and its locks, open.
 priv fn pool_abort(conn: Connection, owner: u64) needs { Engine } {
-    if conn.owner != owner || !conn.touched.get() { return }
+    if conn.owner != owner { return }
+    let _ = Engine.stop(owner)
+    if !conn.touched.get() { return }
     if (try conn.rollback_if_active()) is .Err(_) { Engine.poison(owner) }
 }
 

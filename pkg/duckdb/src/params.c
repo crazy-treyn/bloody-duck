@@ -18,6 +18,10 @@ typedef struct connection_owner {
     // Set before the first token is published. A control in mid-call can drop
     // the last reference, so the owner then holds the environment itself.
     environment *env;
+    // The newest open result, borrowed from its cursor or stream. DuckDB starts no
+    // statement while an older one is unfinished. Only the home thread uses these.
+    duckdb_v2_result_handle result;
+    duckdb_v2_arrow_result_handle arrow;
     // Guarded by sessions_lock. Zero while unlisted.
     uint64_t id;
     struct connection_owner *next;
@@ -128,6 +132,80 @@ bool bloodduck_enter(connection_owner *owner) {
         return atomic_load_explicit(&owner->home, memory_order_relaxed) == thread_key();
     atomic_store_explicit(&owner->home, thread_key(), memory_order_relaxed);
     return true;
+}
+
+void bloodduck_result_opened(connection_owner *owner, duckdb_v2_result_handle result) {
+    owner->result = result;
+}
+
+void bloodduck_result_closing(connection_owner *owner, duckdb_v2_result_handle result) {
+    if (owner->result == result) owner->result = NULL;
+}
+
+void bloodduck_arrow_opened(connection_owner *owner, duckdb_v2_arrow_result_handle result) {
+    owner->arrow = result;
+}
+
+void bloodduck_arrow_closing(connection_owner *owner, duckdb_v2_arrow_result_handle result) {
+    if (owner->arrow == result) owner->arrow = NULL;
+}
+
+// End a result that a cursor or stream still holds, so that ROLLBACK can run.
+// The holder keeps its handle and reads the sticky interrupt error, or the end.
+// Returns whether anything was left to read.
+bool bloodduck_stop(connection_owner *owner) {
+    bool unread = false;
+    if (owner->result || owner->arrow) duckdb_v2_connection_interrupt(owner->handle, NULL);
+    while (owner->result) {
+        duckdb_v2_data_chunk_handle chunk = NULL;
+        int32_t code = duckdb_v2_result_fetch_chunk(owner->result, &chunk, NULL);
+        if (code || chunk) unread = true;
+        if (code || !chunk) owner->result = NULL;
+        duckdb_v2_data_chunk_destroy(&chunk);
+    }
+    while (owner->arrow) {
+        struct ArrowArray batch = {0};
+        int32_t code = duckdb_v2_arrow_result_fetch_array(owner->arrow, &batch, NULL);
+        if (code || batch.release) unread = true;
+        if (code || !batch.release) owner->arrow = NULL;
+        if (batch.release) batch.release(&batch);
+    }
+    return unread;
+}
+
+// Skip whitespace and comments, which DuckDB 2.0.1 keeps in a statement's text.
+static const char *first_token(const char *p, const char *end) {
+    while (p < end) {
+        if (*p == ' ' || (*p >= '\t' && *p <= '\r')) {
+            ++p;
+        } else if (end - p > 1 && p[0] == '-' && p[1] == '-') {
+            while (p < end && *p != '\n' && *p != '\r') ++p;
+        } else if (end - p > 1 && p[0] == '/' && p[1] == '*') {
+            size_t depth = 0;
+            do {
+                bool open = end - p > 1 && p[0] == '/' && p[1] == '*';
+                bool close = end - p > 1 && p[0] == '*' && p[1] == '/';
+                depth += open;
+                depth -= close;
+                p += open || close ? 2 : 1;
+            } while (depth && p < end);
+        } else {
+            break;
+        }
+    }
+    return p;
+}
+
+// Could this statement commit? The kinds are BEGIN, START, COMMIT, END, ROLLBACK
+// and ABORT. Text that starts with anything else counts as a commit.
+bool bloodduck_may_commit(duckdb_v2_sql_statement_handle stmt) {
+    DUCKDB_V2_STATEMENT_TYPE type;
+    duckdb_v2_str text = {0};
+    if (duckdb_v2_sql_statement_get_type(stmt, &type, NULL) || type != DUCKDB_V2_STATEMENT_TYPE_TRANSACTION)
+        return false;
+    if (duckdb_v2_sql_statement_get_text(stmt, &text, NULL) || !text.len) return true;
+    const char *end = text.ptr + text.len, *p = first_token(text.ptr, end);
+    return p == end || !strchr("bsraBSRA", *p);
 }
 
 int32_t bloodduck_bind_bytes(duckdb_v2_factory_handle factory, bool blob, const uint8_t *bytes,

@@ -223,7 +223,7 @@ test "native guide: prepared statements with positional, named, and exec_many" {
 
 Use `conn.tx` to wrap writes and checks in an atomic transaction. It runs `BEGIN TRANSACTION`, commits on normal return (including early `return`), and rolls back on any error propagated with `?` or application error (`fail`), preserving your error type.
 
-Because DuckDB can accept `COMMIT` on an aborted transaction and silently roll it back, `tx` probes the session with `SELECT 1` before issuing `COMMIT`. If rollback itself fails during cleanup, `tx` preserves the primary error and poisons the connection: later operations fail with `"Rollback failed. Close this connection and open another."`.
+Because DuckDB can accept `COMMIT` on an aborted transaction and silently roll it back, the driver probes the session with `SELECT 1` before every `COMMIT`, manual or in `tx`, and fails if the transaction is aborted. If rollback itself fails during cleanup, `tx` preserves the primary error and poisons the connection: later operations fail with `"Rollback failed. Close this connection and open another."`.
 
 | Operation inside `conn.tx` | Allowed? | Notes |
 | --- | --- | --- |
@@ -564,13 +564,14 @@ test "native guide: share a pool between tasks" {
 
 - **Open:** `Pool.open(path, config)?` uses default engine settings. For anything else open the database yourself and pass it to `Pool.new(move db, config)?`. The pool then owns `db` and closes it, even if `Pool.new` fails.
 - **Wait:** `max_connections` defaults to 8 and `acquire_timeout_ms` to 5000. A checkout that waits longer fails with `duckdb.POOL_TIMEOUT`. `0` fails at once. A nested checkout needs a second connection, so pass `conn` down instead.
-- **State:** every checkout is a new session. Temporary tables, `SET` and prepared statements never reach the next one. Run any per-session `SET` inside the checkout.
+- **State:** every checkout is a new session. Temporary tables, `USE` and prepared statements never reach the next one. Run any per-session `SET` inside the checkout. Plain `SET` still reaches everyone for settings that DuckDB keeps globally, such as `default_order`, `threads` and `memory_limit`.
 - **Transactions:** use `conn.tx`. If the body returns with a manual transaction still open, the pool rolls it back and the checkout fails.
+- **Results:** close every cursor and stream inside the body. If one with unread rows is left, the pool stops it and the checkout fails.
 - **Stop:** `Pool.shutdown(pool)` refuses new checkouts, fails the waiting ones with `duckdb.CLOSED` and lets running ones finish. It does not wait for them.
 - **Share:** `pool.share()` returns another handle for a task that outlives the scope. Close each handle once.
 - **Cancel:** take `conn.control()?` inside the checkout and hand it to a watcher. It cannot interrupt the next user, because every checkout is a new session.
 
-**A pool does not isolate untrusted SQL.** `SET GLOBAL`, `ATTACH`, secrets and extensions belong to the database, so every checkout sees them. Use separate processes for that.
+**A pool does not isolate untrusted SQL.** Global settings, `ATTACH`, secrets and extensions belong to the database, so every checkout sees them. Use separate processes for that.
 
 **Traps behind `@export`:** when a host survives a trap inside a checkout, Blood skips `defer`. That checkout's slot and connection are lost until the process exits, and a database file can stay locked.
 

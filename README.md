@@ -113,7 +113,7 @@ To migrate from the old launcher, change each DuckDB dependency's Git `rev` to `
 - DuckDB 2.0.1 has no savepoints; keep transactions flat ([transactions](docs/native-guide.md#group-writes-in-transactions)).
 - Native has no custom SQL functions or async scheduling. Run queries in parallel with [one connection per task or a `Pool`](docs/native-guide.md#run-queries-in-parallel).
 - `duckdb.sql` runs queries one at a time on one connection.
-- A `Pool` does not isolate untrusted SQL: `SET GLOBAL`, `ATTACH`, secrets and extensions are shared.
+- A `Pool` does not isolate untrusted SQL: global settings, `ATTACH`, secrets and extensions are shared. Plain `SET` changes a setting for everyone if DuckDB keeps it globally, such as `default_order` or `threads`.
 - Browser has no persistent storage, native callbacks or native SQL adapters ([browser guide](docs/browser.md)).
 - Keep SQL trusted and bind parameters; both hosts allow file access within configured scope ([SECURITY.md](SECURITY.md)).
 - Private S3 reads are experimental, read-only aliases with short-lived presigned GET URLs or temporary credentials ([remote data](docs/remote-data.md)).

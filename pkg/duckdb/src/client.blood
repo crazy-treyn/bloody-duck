@@ -15,8 +15,11 @@ pub const CANCELLED: i32 = -8
 
 /// Another transaction changed the same row or object first. Run the whole
 /// transaction again. DuckDB uses one code for every transaction error, so this
-/// also checks its message.
-pub fn Error.is_conflict(e: Error) -> bool { e.code == 6002 && e.message.contains("onflict") }
+/// also checks its message. A duplicate key is not a conflict: a retry can meet it again.
+pub fn Error.is_conflict(e: Error) -> bool {
+    e.code == 6002 && !e.message.contains("constraint violation: duplicate key") &&
+        (e.message.contains("onflict") || e.message.contains("another transaction"))
+}
 
 /// Tasks can borrow a database and open one connection each.
 ///
@@ -140,11 +143,16 @@ priv fn parse_single(conn: Connection, sql: str, execute_sql: bool) -> u64 needs
         let _ = Engine.free_statement(mut extra)
         fail invalid("Multiple SQL statements are not allowed")
     }
-    if execute_sql && transaction_statement(stmt)? {
-        if conn.in_tx { fail invalid("Cannot issue transaction control inside tx") }
-        conn.touched.set(true)
-    }
+    if execute_sql { admit(conn, stmt)? }
     stmt
+}
+
+// Call before executing a statement.
+priv fn admit(conn: Connection, stmt: u64) needs { Engine } fails { Error } {
+    if !transaction_statement(stmt)? { return }
+    if conn.in_tx { fail invalid("Cannot issue transaction control inside tx") }
+    if conn.touched.get() && Engine.may_commit(stmt) { probe_commit(conn)? }
+    conn.touched.set(true)
 }
 
 priv fn execute(conn: Connection, sql: str) -> u64 needs { Engine } fails { Error } {
@@ -236,10 +244,7 @@ pub fn Connection.exec_script(conn: Connection, sql: str) needs { Engine } fails
         checked(Engine.next(it, mut stmt, mut err), mut err)?
         if stmt == 0 { break }
         defer { let _ = Engine.free_statement(mut stmt) }
-        if transaction_statement(stmt)? {
-            if conn.in_tx { fail invalid("Cannot issue transaction control inside tx") }
-            conn.touched.set(true)
-        }
+        admit(conn, stmt)?
         let result: u64 = 0
         checked(Engine.execute(conn.handle, stmt, 0, 0, 0, mut result, mut err), mut err)?
         defer { let _ = Engine.free_result(mut result) }

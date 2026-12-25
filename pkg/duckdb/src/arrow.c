@@ -12,6 +12,8 @@ typedef struct {
     bool prefetched;
 } arrow_reader;
 
+duckdb_v2_arrow_result_handle bloodduck_arrow_result(arrow_reader *r) { return r->result; }
+
 void bloodduck_arrow_close(arrow_reader *r) {
     if (r->batch.release)
         r->batch.release(&r->batch);
