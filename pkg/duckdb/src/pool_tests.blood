@@ -512,7 +512,7 @@ test "a checkout never touches a cursor that another thread is reading" {
                 assert std.tasks.Task.join(move t).is_ok()
                 got
             }
-            assert got is .Err(e) && e.message.contains("cursor or stream")
+            assert got is .Err(e) && e.message.contains("on another thread")
         }
         assert update_one(pool)? == 11
     }

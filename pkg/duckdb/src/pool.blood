@@ -124,6 +124,8 @@ priv fn pool_release(pool: Pool, move conn: Connection) needs { Engine } {
 // only after a statement that could have started one.
 priv fn pool_settle(conn: Connection) needs { Engine } fails { Error } {
     let unread = Engine.stop(conn.owner)
+    // Says so if another thread still holds something made from the connection.
+    ensure_session(conn.owner)?
     if conn.touched.get() && end_transaction(conn)? {
         fail invalid(if unread { UNREAD } else { "The checkout ended with an open transaction, which was rolled back" })
     }
