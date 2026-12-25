@@ -224,7 +224,7 @@ DuckDB 2.0.1 has no savepoints. Commit conflicts report code `6002` with message
 | `Connection.describe(conn: Connection, sql: str) -> Description` | `Engine` / `Error` | Binds one statement without executing. Errors: `"Cannot describe transaction control or expanding statements"`, `"Metadata field is too long"`, `"Invalid UTF-8 in schema"`, or DuckDB code `2005` on dynamic `PIVOT`. |
 | `Connection.control(conn: Connection) -> Control` | `Engine` / `Error` | Creates a monitoring and cancellation reference to `conn`. Any task can use it. |
 | `Control.progress(control: Control) -> Option<Progress>` | `Engine` / `Error` | Returns `.None` once stale, otherwise `.Some(Progress)`; only `percentage` is `-1` when unavailable. Enable `enable_progress_bar` for tracking. |
-| `Control.interrupt(control: Control) -> bool` | `Engine` / `Error` | Interrupts the connection's current query and returns `true`, or returns `false` once stale. `true` does not mean a query was running. |
+| `Control.interrupt(control: Control) -> bool` | `Engine` / `Error` | Interrupts the connection's current query and returns `true`, or returns `false` once stale. `BEGIN`, `COMMIT` and `ROLLBACK` always finish. `true` does not mean a query was running. |
 | `enable_json()` | `Engine` / `Error` | Registers the statically linked JSON extension process-wide before opening the first database. Error: `"Could not register JSON"`. |
 | `enable_parquet()` | `Engine` / `Error` | Registers the statically linked Parquet extension process-wide before opening the first database. Error: `"Could not register Parquet"`. |
 

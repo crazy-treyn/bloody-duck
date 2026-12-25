@@ -178,10 +178,19 @@ priv fn execute_direct(conn: Connection, sql: str, allow_variables: bool) -> u64
 
 /// Execute exactly one statement to completion and return its changed-row count.
 pub fn Connection.exec(conn: Connection, sql: str) -> u64 needs { Engine } fails { Error } {
-    let result = execute(conn, sql)?
+    let stmt = parse_one(conn, sql)?
+    defer { let _ = Engine.free_statement(mut stmt) }
+    run(conn, stmt)?
+}
+
+priv fn run(conn: Connection, stmt: u64) -> u64 needs { Engine } fails { Error } {
+    let shielded = Engine.shield(conn.owner, stmt)
+    defer { if shielded { Engine.unshield(conn.owner) } }
+    let result: u64 = 0
+    let err: u64 = 0
+    checked(Engine.execute(conn.handle, stmt, 0, 0, 0, mut result, mut err), mut err)?
     defer { let _ = Engine.free_result(mut result) }
     let changed: u64 = 0
-    let err: u64 = 0
     checked(Engine.drain(result, mut changed, mut err), mut err)?
     changed
 }
@@ -245,11 +254,7 @@ pub fn Connection.exec_script(conn: Connection, sql: str) needs { Engine } fails
         if stmt == 0 { break }
         defer { let _ = Engine.free_statement(mut stmt) }
         admit(conn, stmt)?
-        let result: u64 = 0
-        checked(Engine.execute(conn.handle, stmt, 0, 0, 0, mut result, mut err), mut err)?
-        defer { let _ = Engine.free_result(mut result) }
-        let changed: u64 = 0
-        checked(Engine.drain(result, mut changed, mut err), mut err)?
+        let _ = run(conn, stmt)?
     }
 }
 

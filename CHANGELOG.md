@@ -30,4 +30,4 @@ Nothing has been released yet. Version 0.1.0 is unreleased: there is no release 
 
 - A `SET` could still be running when the next call used its connection. Only a `SELECT` still streams. `scan` and `arrow_stream` now run any other statement to its end before returning, and report its errors themselves. Closing the result of `INSERT ... RETURNING` unread no longer rolls the insert back. A `SELECT` with a writing CTE still streams, and still loses its write if you stop early.
 - A manual `COMMIT` of an aborted transaction reported success although DuckDB had rolled it back. It now fails.
-- An interrupt that hit the cleanup `ROLLBACK` made the connection unusable. The driver now retries the rollback.
+- An interrupt that hit `BEGIN`, `COMMIT` or `ROLLBACK` could leave the connection unusable, or report a failure after the commit took effect. `exec`, `exec_script` and `tx` now always finish these statements.

@@ -1,8 +1,5 @@
 namespace duckdb
 
-// DUCKDB_V2_ERROR_RUNTIME_INTERRUPT
-priv const INTERRUPTED: i32 = 8003
-
 priv fn ensure_session(owner: u64) needs { Engine } fails { Error } {
     if !Engine.enter(owner) {
         fail invalid("Close the statements, cursors, batches and streams of this connection before using it on another thread.")
@@ -26,21 +23,10 @@ pub fn Connection.rollback_if_active(conn: Connection) needs { Engine } fails { 
 // True if there was a transaction to roll back. v2 has no autocommit getter or
 // distinct status for this one diagnostic.
 priv fn end_transaction(conn: Connection) -> bool needs { Engine } fails { Error } {
-    let active = rollback(conn)
+    let active = try conn.exec("ROLLBACK")
     if active is .Err(e) && !no_transaction(e) { fail e.clone() }
     conn.touched.set(false)
     active is .Ok(_)
-}
-
-// An interrupt meant for an earlier query can hit the ROLLBACK, which then has
-// not ended the transaction.
-priv fn rollback(conn: Connection) -> Result<u64, Error> needs { Engine } {
-    for _ in 0..1000 {
-        let got = try conn.exec("ROLLBACK")
-        if got is .Err(e) && e.code == INTERRUPTED { continue }
-        return move got
-    }
-    try conn.exec("ROLLBACK")
 }
 
 // DuckDB accepts COMMIT on an aborted transaction and silently rolls it back.

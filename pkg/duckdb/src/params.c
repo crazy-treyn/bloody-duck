@@ -18,6 +18,9 @@ typedef struct connection_owner {
     // Set before the first token is published. A control in mid-call can drop
     // the last reference, so the owner then holds the environment itself.
     environment *env;
+    // While shielded, interrupts do nothing. Both are guarded by this lock.
+    mutex cancel;
+    bool shielded;
     // The newest open result, borrowed from its cursor or stream. DuckDB starts no
     // statement while an older one is unfinished. Only the home thread uses these.
     duckdb_v2_result_handle result;
@@ -52,6 +55,7 @@ int32_t bloodduck_owner_create(duckdb_v2_connection_handle conn, connection_owne
     atomic_init(&owner->poisoned, false);
     atomic_init(&owner->children, 0);
     atomic_init(&owner->home, thread_key());
+    owner->cancel = (mutex)MUTEX_INIT;
     *out = owner;
     return 0;
 }
@@ -132,6 +136,32 @@ bool bloodduck_enter(connection_owner *owner) {
         return atomic_load_explicit(&owner->home, memory_order_relaxed) == thread_key();
     atomic_store_explicit(&owner->home, thread_key(), memory_order_relaxed);
     return true;
+}
+
+int32_t bloodduck_interrupt(connection_owner *owner, duckdb_v2_error_info_handle *err) {
+    lock(&owner->cancel);
+    int32_t code = owner->shielded ? 0 : duckdb_v2_connection_interrupt(owner->handle, err);
+    unlock(&owner->cancel);
+    return code;
+}
+
+// An interrupt during BEGIN, COMMIT or ROLLBACK would report failure although the
+// statement took effect, or leave the transaction open. Shield them until they
+// finish. Returns whether this statement needs bloodduck_unshield.
+bool bloodduck_shield(connection_owner *owner, duckdb_v2_sql_statement_handle stmt) {
+    DUCKDB_V2_STATEMENT_TYPE type;
+    if (duckdb_v2_sql_statement_get_type(stmt, &type, NULL) || type != DUCKDB_V2_STATEMENT_TYPE_TRANSACTION)
+        return false;
+    lock(&owner->cancel);
+    owner->shielded = true;
+    unlock(&owner->cancel);
+    return true;
+}
+
+void bloodduck_unshield(connection_owner *owner) {
+    lock(&owner->cancel);
+    owner->shielded = false;
+    unlock(&owner->cancel);
 }
 
 void bloodduck_result_opened(connection_owner *owner, duckdb_v2_result_handle result) {

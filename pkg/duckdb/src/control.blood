@@ -21,14 +21,15 @@ pub fn Connection.control(conn: Connection) -> Control needs { Engine } fails { 
     Control { id }
 }
 
-/// Interrupt the current query, if any. Returns false once stale.
+/// Interrupt the current query, if any. BEGIN, COMMIT and ROLLBACK always finish.
+/// Returns false once stale.
 pub fn Control.interrupt(control: Control) -> bool needs { Engine } fails { Error } {
     let owner: u64 = 0
     let handle: u64 = 0
     if !Engine.owner_find(control.id, mut owner, mut handle) { return false }
     defer Engine.owner_release(owner)
     let err: u64 = 0
-    checked(Engine.interrupt(handle, mut err), mut err)?
+    checked(Engine.interrupt(owner, mut err), mut err)?
     true
 }
 
