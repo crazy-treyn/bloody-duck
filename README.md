@@ -11,10 +11,10 @@ Embed DuckDB in a Blood application. Ship a single native executable or [run SQL
 
 | Package | Use it for |
 | --- | --- |
-| [duckdb](pkg/duckdb/README.md) | Prepared statements, transactions, exact values, native chunk scans, columnar writes and cancellation |
+| [duckdb](pkg/duckdb/README.md) | Prepared statements, transactions, exact values, chunk scans, columnar writes and cancellation |
 | [duckdb.sql](pkg/sql-duckdb/README.md) | Blood SQL literals, derived rows and transaction scopes |
-| [duckdb.arrow](pkg/arrow/README.md) | Borrowing Arrow buffers, reading owned batches and appending nested data |
-| [duckdb.web](web/README.md) | Browser workers, Arrow IPC streams, local files and public or experimental private remote Parquet on S3 |
+| [duckdb.arrow](pkg/arrow/README.md) | Borrowing Arrow buffers, owned batches and nested appends |
+| [duckdb.web](web/README.md) | Browser workers, Arrow IPC streams, local files and remote Parquet on S3 |
 
 ## Install in your application
 
@@ -32,7 +32,7 @@ blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duck
 blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/macos-arm64 --path duckdb --allow-ffi
 ```
 
-**Windows x64** with AVX2, LLVM and the Windows SDK, in an x64 Developer PowerShell
+**Windows x64** with AVX2, LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK, in an x64 Developer PowerShell
 
 ```powershell
 blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path duckdb --allow-ffi
@@ -40,7 +40,7 @@ blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path du
 
 CI exercises Windows on Windows Server only. Windows 10/11 desktop is not yet verified.
 
-Blood makes the `duckdb` namespace available immediately. The `--allow-ffi` flag authorizes the native calls. Commit `package.blood` and `package.lock` so new checkouts can restore the same revision with `blood pkg fetch`. Each lock selects one platform. See [using multiple targets](#using-multiple-targets) for cross-platform projects.
+Blood makes the `duckdb` namespace available immediately. `--allow-ffi` authorizes native calls. Commit `package.blood` and `package.lock` so checkouts restore the same revision with `blood pkg fetch`. Each lock selects one platform; see [using multiple targets](#using-multiple-targets).
 
 ## First query
 
@@ -61,11 +61,9 @@ test "total sales" {
 }
 ```
 
-Use `blood run` and `blood build --release` as usual. They run or build your application's `main`. The test above leaves a new project's greeting unchanged. See the [sales program](examples/sales/main.blood) for a complete executable. Blood 0.0.22 may report that its test verdict cache is disabled because a native archive exceeds 16 MiB. This means the tests run again. No environment changes are needed.
+Use `blood run` and `blood build --release` as usual. See [sales program](examples/sales/main.blood) for a complete executable. Blood 0.0.22 may disable its test verdict cache for native archives over 16 MiB; tests still run.
 
-### Quick check
-
-For a two-minute smoke test on Linux, macOS and Windows, use the [quickstart starter project](examples/quickstart/README.md). Its README has the commands to build and run the program.
+For a two-minute smoke test on Linux, macOS and Windows, see the [quickstart](examples/quickstart/README.md).
 
 ### Optional adapters
 
@@ -86,7 +84,7 @@ blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duck
 
 **Adding an adapter later** requires the same Git commit as the driver. If the branch has advanced, `blood pkg update` refreshes all branch dependencies together. Review the resulting lockfile before adding the adapter. To keep the installed version, get `source.commit` from `blood pkg info duckdb --json`. Use that same full SHA in `rev: "…"` in place of each DuckDB `branch` in `package.blood`, run `blood pkg lock`, and replace `--branch pkg/linux-x64` with `--rev <SHA>` in the commands above.
 
-The [external application](tests/consumer/main.blood) uses all three packages with a Parquet round trip. See the [native guide](research/developer-experience.md) for configuration, exact types, ownership, transactions and bulk inserts.
+The [external application](tests/consumer/main.blood) uses all three packages with a Parquet round trip. See the [native guide](docs/native-guide.md) for files, config, prepared statements, transactions, chunked scans, formats, cancellation and errors.
 
 ### Using multiple targets
 
@@ -94,15 +92,18 @@ Each branch packages one architecture so a Linux build only fetches Linux librar
 
 To migrate from the old launcher, change each DuckDB dependency's Git `rev` to `branch: "pkg/linux-x64"` (or your platform branch) and its `path` to the package name, such as `"duckdb.arrow"`. Preserve the FFI and Clock grants, run `blood pkg lock` and `blood test`, then remove the old launcher from your application.
 
+## Documentation
+
+[Quickstart](examples/quickstart/README.md) · [Native guide](docs/native-guide.md) · [Native API](docs/native-api.md) · [Adapters](docs/adapters.md) · [Browser](docs/browser.md) · [Remote data](docs/remote-data.md) · [Deployment](docs/deployment.md) · [Errors](docs/errors.md) · [Platforms](docs/platforms.md) · [Security](SECURITY.md)
+
 ## Known limits and security
 
-- DuckDB 2.0.1 has no transaction savepoints. Keep managed transactions flat. See [atomic writes and scoped reads](research/developer-experience.md#atomic-writes-and-scoped-reads).
-- The native driver has no custom SQL functions, connection pooling or asynchronous scheduling. Use one connection per concurrent worker. See [architecture](research/architecture.md#reads-and-writes).
-- The browser package has no persistent storage, native callbacks or native SQL adapters. See [API and ownership](web/README.md#api-and-ownership).
-- SQL passed to either engine must be trusted. Bind application data with parameters; both hosts still allow file access within their configured scope. See [deployment and iteration](#deployment-and-iteration) and [deploy](web/README.md#deploy).
-- Private S3 reads are experimental. They use read-only aliases with short-lived presigned GET URLs or temporary credentials. See [read a private S3 object](web/README.md#read-a-private-s3-object-experimental).
-- Windows is exercised in CI on Windows Server only; Windows 10/11 desktop is not yet verified. See [build from source](#build-from-source).
-- Version 0.1.0 is unreleased and prebuilt native bundles are not published. See [run the example](#run-the-example).
+- DuckDB 2.0.1 has no savepoints; keep transactions flat ([transactions](docs/native-guide.md#group-writes-in-transactions)).
+- Native has no custom SQL functions, pooling or async scheduling; use one connection per worker ([architecture](research/architecture.md#reads-and-writes), maintainer notes).
+- Browser has no persistent storage, native callbacks or native SQL adapters ([browser guide](docs/browser.md)).
+- Keep SQL trusted and bind parameters; both hosts allow file access within configured scope ([SECURITY.md](SECURITY.md)).
+- Private S3 reads are experimental, read-only aliases with short-lived presigned GET URLs or temporary credentials ([remote data](docs/remote-data.md)).
+- Windows CI runs on Windows Server only; Windows 10/11 desktop is unverified. Version 0.1.0 is unreleased.
 
 ## Browser Wasm
 
@@ -126,7 +127,7 @@ The [sales example](examples/sales/main.blood) opens an in-memory database, inse
 
 These instructions are for contributors building the source checkout on `master`. Applications using the [platform packages](#install-in-your-application) already have all the DuckDB libraries they need.
 
-Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), Git, curl and the corresponding toolchain.
+Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), Git, curl, Python 3 (`python3` on Unix, `python` on Windows; 3.9+ for maintainer tools) and the corresponding toolchain.
 
 | Target | Build requirements |
 | --- | --- |
@@ -196,8 +197,8 @@ Use `blood check` for quick feedback without linking. The normal application bui
 
 ## Performance and scope
 
-Start with `each_chunk` or `scan` for large results, `column_batch` for bulk inserts and prepared statements for repeated lookups. The [benchmark suite](bench/README.md) checks a direct C baseline, typed and nullable reads, bulk inserts, Arrow batches and compile times. The regular `query` API and Blood SQL adapter materialize owned rows. For memory-sensitive scans, [tune the result queue](research/developer-experience.md#scan-by-chunk) and [measure peak memory](bench/README.md#peak-memory-during-a-long-scan).
+Start with `each_chunk` or `scan` for large results, `column_batch` for bulk inserts and prepared statements for repeated lookups. The [benchmark suite](bench/README.md) checks a direct C baseline, typed and nullable reads, bulk inserts, Arrow batches and compile times. The regular `query` API and Blood SQL adapter materialize owned rows. For memory-sensitive scans, [read chunks](docs/native-guide.md#read-large-results-in-chunks) and [measure peak memory](bench/README.md#peak-memory-during-a-long-scan).
 
-DuckDB 2.0.1 has no transaction savepoints. The [Arrow adapter](pkg/arrow/README.md) supports nested data. Use `next_view` for zero-copy access to DuckDB’s exported buffers or `next_batch` to keep an owned copy. Appending stages data in DuckDB vectors. See the [architecture](research/architecture.md) for deliberate limits, including extension callbacks and platform coverage.
+DuckDB 2.0.1 has no transaction savepoints. The [Arrow adapter](pkg/arrow/README.md) supports nested data (`next_view` for zero-copy views, `next_batch` for owned copies; appending stages data in DuckDB vectors). See [platforms](docs/platforms.md) for coverage and deliberate limits.
 
 Client code is [MIT licensed](LICENSE). Vendored headers retain [DuckDB's MIT notice](pkg/duckdb/src/duckdb/LICENSE). The source archive contains no prebuilt engine. Check the notices for all linked components when distributing an application.

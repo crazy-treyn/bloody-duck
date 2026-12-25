@@ -19,7 +19,7 @@ Use this skill for the experimental Blood client. This snapshot targets Blood 0.
 - For public data use `remoteFiles: { 'sales.parquet': publicHttpsUrl }`. For a private file prefer `presignedFiles: { 'sales.parquet': signedGetUrl }`. For renewal supply an async function returning `{ url, expiration }` with a future `Date` and the same HTTPS origin and path. Authorize GET and expose `Content-Range`. The size probe is a one-byte GET.
 - For several private objects, map names to exact `s3://bucket/key` URIs in `remoteFiles`. Add `s3: { region, credentials: getSession }`. Use a trusted provider returning `accessKeyId`, `secretAccessKey`, `sessionToken` and a future `expiration` Date. Allow HEAD, GET, Range, the SigV4 request headers and exposed `Content-Range`. Match the bucket region. Use presigned URLs for keys with special characters.
 - Keep `duckdb-private.worker.js` with the other assets. Private reads are experimental and read-only. Scope permissions to specific keys, use trusted SQL and never hardcode or log credentials or signed URLs. Renewal occurs between operations. Failed renewal rejects the statement with a sanitized error. Failed queries are never replayed automatically. Test anonymous denial as well as authorized access.
-- DuckDB caches file bytes under the alias. When the private grant changes, the next new statement on any connection of the same engine closes streams opened under an earlier grant; their pending and later `next` calls reject with `DuckDB stream was closed because private file access changed`. Call `close()` on such a stream and run a new query. A stream fully read or closed before the grant changes is unaffected. A stream on the same connection as the new statement still gets `Close the active DuckDB stream first`. Public-file and local engines are unchanged.
+- DuckDB caches file bytes under the alias. When the private grant changes, the next new statement that starts on another connection of the same engine closes streams opened under an earlier grant; their pending and later `next` calls reject with `DuckDB stream was closed because private file access changed`. Call `close()` on such a stream and run a new query. A stream fully read or closed before the grant changes is unaffected. A new statement issued on the same connection as an open stream is rejected with `Close the active DuckDB stream first` before authentication or settlement runs; it does not close that stream, so close it explicitly first. Public-file and local engines are unchanged.
 
 ## Work from the app package
 
@@ -33,9 +33,9 @@ Use this skill for the experimental Blood client. This snapshot targets Blood 0.
 | Windows x64, AVX2 | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path duckdb --allow-ffi` |
 
 - Compiler prerequisites by target:
-  - Linux x86-64: Clang with the WebAssembly target and `wasm-ld`, plus the libstdc++ development files for native builds.
+  - Linux x86-64: Clang 16+ and the libstdc++ development files (plus glibc/AVX2). The WebAssembly target and `wasm-ld` are only needed for browser Wasm builds (`--target wasm32-unknown-unknown`).
   - macOS 15+ on Apple Silicon: Xcode Command Line Tools.
-  - Windows x64: LLVM and the Windows SDK, in an x64 Developer PowerShell.
+  - Windows x64: LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK, in an x64 Developer PowerShell.
 
 - Blood exposes the `duckdb` namespace directly. Commit `package.blood` and `package.lock`. On a fresh checkout run `blood pkg fetch`. A lockfile selects a platform. Keep the same platform and revision for every adapter. Confirm the requested target before changing an existing pin.
 - For Arrow, repeat the matching command with `--path duckdb.arrow` in place of `--path duckdb`. For SQL, add `blood pkg add sql --caps Clock`, then repeat the driver command with `--path duckdb.sql` and append `--caps Clock`. Keep `--allow-ffi` on DuckDB packages. Leave unrelated grants alone.

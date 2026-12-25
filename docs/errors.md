@@ -1,0 +1,214 @@
+# Errors and troubleshooting
+
+A reference of actual error messages and failure codes across duckdb-blood, grouped by symptom, with triggers and fixes. Use it when debugging native, adapter, or browser failures.
+
+This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.22 and DuckDB 2.0.1.
+
+## Error model at a glance
+
+| Layer | Type | Code / shape |
+| --- | --- | --- |
+| Native driver (`duckdb`) | `duckdb.Error` | `code: i32`, `message: str`. Local errors use `code = -2`; positive codes come from DuckDB v2 ([duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h)). |
+| SQL adapter (`duckdb.sql`) | `sql.Error` | Mapped variants (`Busy`, `Connection`, `Decode`, `Syntax { at: 0 }`, `Transaction`, `Constraint`, `Usage`, `Internal`). Inspect the last native error with `Diagnostics.last_error()`. |
+| Arrow adapter (`duckdb.arrow`) | `duckdb.Error` or `arrow.Error` | Local driver/layout errors use `duckdb.Error` with `code = -2`. |
+| Browser Blood client (`duckdb.web`) | `duckdb.web.Error` (local) / `.Failed(str)` (host) | Local checks fail before sending; host and DuckDB failures arrive as `.Failed(message)` (truncated to 4,096 characters). |
+| Browser JS host | JavaScript `Error` / `TypeError` / `RangeError` | Rejected promises or thrown validation errors; private auth failures are sanitized. |
+
+## Handle duckdb.Error in native code
+
+After ordinary SQL, parameter, or arity errors, the connection remains usable. Only a failed cleanup rollback inside `Connection.tx` poisons the connection.
+
+```blood
+test "errors guide: inspect DuckDB and local error codes" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+
+        let missing = try conn.exec("SELECT * FROM nonexistent_errors_table")
+        if missing is .Err(e) {
+            assert e.code > 0
+            assert e.message.contains("nonexistent_errors_table")
+        } else {
+            assert false
+        }
+
+        let arity = try conn.scalar_i64_params("SELECT ?::BIGINT", [])
+        if arity is .Err(e) {
+            assert e.code == -2
+            assert e.message.contains("Expected 1")
+        } else {
+            assert false
+        }
+
+        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+    }
+}
+```
+
+## Setup, linking, and extensions
+
+All native local messages below return `duckdb.Error` with `code = -2`.
+
+| Message | Trigger | Fix |
+| --- | --- | --- |
+| `"Expected DuckDB v2.0.1. Check the linked library."` | Native startup detects a DuckDB library version other than `v2.0.1` (internal code `-5`, mapped to `code = -2`). | Link the pinned DuckDB 2.0.1 archive or refresh `blood pkg fetch`. |
+| `"DuckDB call failed ($code)"` | Non-zero code returned without DuckDB error text. | Inspect `code` against [duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h) and check the failing call inputs. |
+| `"Could not register JSON"` / `"Could not register Parquet"` | `enable_json()` or `enable_parquet()` failed. | Call both before opening the first database and confirm the JSON/Parquet static libraries are linked. |
+| `"NUL in memory limit"` / `"NUL in database path"` / `"NUL in SQL"` | Embedded `\0` byte in `Config.memory_limit`, path, or SQL text. | Remove NUL bytes from paths, config values, and SQL strings. Bind binary data as `.Bytes` or `.Text` parameters instead. |
+
+## SQL execution, scalars, and cursors
+
+| Message | Trigger | Fix |
+| --- | --- | --- |
+| `"Expected one SQL statement"` | Empty or comment-only SQL passed to a single-statement call. | Provide exactly one SQL statement. |
+| `"Multiple SQL statements are not allowed"` | Semicolon-separated statements passed to `exec`, `scalar`, `query`, `scan`, or `prepare`. | Split into separate calls or use `conn.exec_script(sql)` for trusted multi-statement scripts. |
+| `"Expected one row, got none"` / `"Expected exactly one row"` / `"Expected exactly one column"` | `scalar_i64` or `scalar` received 0 rows, >1 row, or >1 column. | Ensure the query returns a single 1×1 cell, or switch to `query`/`scan`. |
+| `"Expected BIGINT"` | `scalar_i64` received `NULL` or a non-`BIGINT` type (for example `INTEGER` or `HUGEINT` from `sum(BIGINT)`). | Cast explicitly (such as `sum(cents)::BIGINT`) or use `conn.scalar(sql, params)` for wide or nullable values. |
+| `"Column out of bounds"` / `"Cell out of bounds"` | Index past `column_count()` or `row_count()`. | Check `column_count()`/`row_count()`, and call `cursor.next()?` before reading cells. |
+| `"Ambiguous column $name"` / `"Unknown column $name"` | `Cursor.index_of(name)` matched multiple columns or none (case-sensitive). | Alias columns uniquely in SQL or use positional indices. |
+| `"BIGINT sum overflow"` | `Cursor.sum_i64` subtotal overflowed signed 64-bit range. | Aggregate in SQL (`sum(col)`) or read cells individually into a wider type. |
+| `"Expected a BIGINT column in an active chunk"` | `sum_i64` or `copy_i64` called on a non-`BIGINT` column or before `next()?` / after end. | Advance with `next()?` and cast the column to `BIGINT`. |
+| `"Destination is shorter than the chunk"` | `copy_i64` destination slice is smaller than `cursor.row_count()`. | Allocate or resize the buffer to at least `cursor.row_count()`. |
+| `"Column contains NULL"` | `copy_i64` encountered a `NULL` in a `BIGINT` column. | Filter or coalesce NULLs in SQL, or read cells via `cursor.value(row, col)`. |
+| `"Invalid column name"` / `"Invalid column type"` / `"Invalid UTF-8"` | Non-UTF-8 column metadata or text value returned. | Cast or sanitize the value in SQL. |
+| `"Metadata field is too long"` / `"Invalid UTF-8 in schema"` | `describe` received oversized or non-UTF-8 schema metadata. | Alias or shorten column names and avoid invalid UTF-8. |
+| `"Cannot describe transaction control or expanding statements"` | `describe` called on transaction control, `EXPLAIN`, or `PRAGMA`. | Describe only regular queries and DML. |
+| DuckDB code `2005` on `describe` | Dynamic `PIVOT` whose output schema depends on execution. | Run the query with `scan`, `query`, or an Arrow reader instead of `describe`. |
+
+## Transactions and guards
+
+| Message | Trigger | Fix |
+| --- | --- | --- |
+| `"DuckDB does not support nested transactions"` | Starting `conn.tx` while already inside `conn.tx`. | Keep managed transactions flat; DuckDB 2.0.1 has no savepoints. |
+| `"Cannot start a transaction or return a live stream inside tx. Use each_chunk for scoped reads."` | Opening `scan`, `Statement.scan`, `arrow_stream`, `Statement.arrow_stream`, `duckdb.arrow.query`, or `duckdb.arrow.query_prepared` inside `tx`, or starting `tx` while a stream is open. | Close existing cursors/streams before `tx`. Inside `tx`, use `each_chunk`, `query`, or `scalar`. |
+| `"Cannot issue transaction control inside tx"` | Running `BEGIN`, `COMMIT`, `ROLLBACK`, `EXPLAIN`, or `PRAGMA` (including `IMPORT DATABASE`) inside `tx`. | Let `tx` manage begin/commit/rollback. Run `EXPLAIN` and `PRAGMA` outside `tx`. |
+| `"Cannot prepare transaction control SQL"` | Passing transaction control, `EXPLAIN`, or `PRAGMA` to `conn.prepare`. | Execute those statements directly with `conn.exec` outside `tx`. |
+| `"Rollback failed. Close this connection and open another."` | Cleanup rollback inside `tx` failed; the connection is poisoned. | Close the `Connection` and open a new one with `db.connect()?`. |
+| DuckDB code `6002` containing `"Failed to commit"` | Write conflict at commit time (for example duplicate primary key). | The guard rolls back and leaves the connection reusable; retry or report the conflict. |
+| DuckDB code `6002` containing `"cannot rollback - no transaction is active"` | Manual `ROLLBACK` when no transaction is active. | Use `conn.rollback_if_active()?` to ignore only this condition. |
+
+## Prepared statements, values, and nested types
+
+| Message | Trigger | Fix |
+| --- | --- | --- |
+| `"Expected $arity bound parameter(s), got 0"` / `"Expected $expected bound parameter(s), got $supplied"` | Parameter slice length does not match distinct parameter keys. | Supply every distinct key (even if `[]` would otherwise read a session variable). Check `stmt.parameter_count()`. |
+| `"Expected a nonempty parameter name without a prefix or NUL"` | Named parameter is empty, starts with `$`, or contains `\0`. | Pass names without `$`, e.g. `NamedValue { name: "amount", value: .Int(1) }`. |
+| `"Duplicate parameter name"` | Same name passed twice (ASCII case-insensitive). | Pass each distinct parameter key once. |
+| `"Changed row count overflow"` | `exec_many` total changed rows exceeded `u64.MAX`. | Batch fewer rows per call. |
+| `"Parameter nesting exceeds 64 levels"` / `"Result nesting exceeds 64 levels"` | Composite value nested deeper than 64 levels. | Flatten or serialize the structure in SQL. |
+| `"Bind the active member and explicitly construct the UNION in SQL"` | Binding a `.Union` value directly. | Bind the active member and call `union_value(...)` in SQL. |
+| `"Expected one or more bits"` / `"Expected a sequence of zeros and ones"` | Invalid `.Bit` string. | Pass a nonempty string containing only `'0'` and `'1'`. |
+| `"Decimal value, precision or scale out of range"` | Invalid `.Decimal` bounds (precision `1..38`, `scale <= precision`, unscaled fits). | Fix precision, scale, or unscaled magnitude. |
+| `"DATE outside DuckDB range"` | `.Date(i32.MIN)`. | Use a valid date or infinity sentinel supported by DuckDB. |
+| `"Time outside 00:00 to 24:00"` / `"Time or UTC offset out of range"` | Time outside `0..86400000000` (micros) or `0..86400000000000` (ns), or invalid offset. | Clamp or validate time and offset before binding. |
+| `"Timestamp outside DuckDB's microsecond range"` | `TimestampS` outside `±9223372036854` or `TimestampMs` outside `±9223372036854775` (except `±i64.MAX` sentinels). | Keep values within DuckDB's microsecond range or use infinity sentinels. |
+| `"Unsupported column type $name at index $col. Use an explicit SQL cast."` / `"Unsupported DuckDB type id $kind. Use an explicit SQL cast."` | Result column type (such as `GEOMETRY` or `VARIANT`) is not mapped to `duckdb.Value`. | Cast the column in SQL (for example to `VARCHAR` or `BLOB`). |
+| `"List or array elements, map keys and map values must each have one exact type, including decimal precision and scale"` | Mixed element, key, or value types in a composite parameter. | Normalize element types and decimal precision/scale before binding. |
+| `"Empty or NUL-containing field name"` / `"Duplicate struct field name"` / `"Expected at least one struct field"` / `"Expected at least one fixed array element"` / `"Map keys cannot be NULL"` | Invalid composite structure. | Provide nonempty unique field names, at least one field/element, and non-null map keys. |
+
+## Bulk inserts (`ColumnBatch` and `column_tree`)
+
+| Message | Trigger | Fix |
+| --- | --- | --- |
+| `"Expected 1 to 65535 columns"` / `"Expected 1 to 65535 column nodes including all children"` | Empty or oversized batch schema. | Stay within 1–65,535 columns/nodes. |
+| `"Expected decimal precision in 1..38 and scale within precision"` | Invalid `ColumnType.Decimal { precision, scale }`. | Use precision `1..38` and `scale <= precision`. |
+| `"Invalid column tree. Check the slot order, field counts, array widths and nesting depth."` | Preorder tree layout invalid (depth >64, array product >16,384, expanded slots >65,535, child positions >33,554,432). | Emit parent before children in depth-first order within those limits. |
+| `"Invalid write to column $col. Check values, type, order, length, offsets and batch state."` | Wrong slot order, type, length, offsets, UTF-8, or already-sealed batch. | Write columns in slot order with matching row counts up to `batch.capacity()`. |
+| `"Invalid text column length"` / `"Text value exceeds DuckDB's size limit"` | Non-nested text length invalid (must be nonempty and `<= capacity()`, max 33,554,432) or value too large. | Split into smaller batches or reduce value size. |
+| `"Expected a nonempty identifier without NUL"` | Empty or NUL-containing table/column name in `insert_columns`. | Supply literal nonempty identifier names (a dot is treated as part of the name). |
+| `"Column batch belongs to a different connection"` | Passing a `ColumnBatch` to another connection. | Insert on the connection that created the batch. |
+| `"Column names must match the batch width"` | `names.len` differs from top-level batch width. | Pass only top-level column names matching the batch width. |
+| `"Column batch incomplete or already inserted"` | Missing column writes or reusing a batch after `insert_columns` (even if the insert failed). | Write every column, then create a new batch after binding. |
+
+## Native Arrow bridge and `duckdb.arrow`
+
+| Message | Trigger | Fix |
+| --- | --- | --- |
+| `"Unsupported Arrow field or extension metadata"` / `"Invalid Arrow field name"` / `"Invalid Arrow format"` / `"Invalid Arrow child layout or length"` / `"Invalid or unsupported Arrow buffer layout"` / `"Missing Arrow buffer callback"` / `"Unsupported Arrow layout"` / `"Arrow buffer size changed"` | Low-level `ArrowStream` encountered an invalid or unsupported Arrow layout. | Check schema/extension types and avoid holding borrowed buffer slices past the callback. |
+| `"Unsupported Arrow format d:38,0 for HUGEINT or UHUGEINT. Cast to DECIMAL(38,0) when in range or VARCHAR for all digits."` | DuckDB exported `HUGEINT`/`UHUGEINT` through Arrow `d:38,0`. | Cast explicitly to `DECIMAL(38,0)` or `VARCHAR` in SQL. |
+| `"Arrow reader cannot resume after a failed batch"` | Calling `next_view`/`next_batch` after a batch error. | Close the reader and rerun the query. |
+| `"Unsupported Arrow format $fmt"` (and nested/decimal/buffer/dictionary variants) | Unsupported or malformed Arrow schema or buffer. | Cast unsupported types (such as maps/unions/extensions) in SQL before exporting. |
+| `"Empty or NUL-containing Arrow destination identifier"` / `"Unsupported Arrow extension in column ${field.name}"` / `"Unsupported decimal precision or scale in column $name"` / `"Unsupported Arrow input type in column $name"` / `"Arrow input requires 1 to 65535 columns"` | Invalid table name, extension, decimal, type, or column count on `duckdb.arrow.append`. | Match supported Arrow types and column limits; strip extension metadata first. |
+| `"Too many expanded Arrow columns"` / `"Too many Arrow child values in one chunk"` / `"Arrow dictionary or scattered binary column exceeds the gather limit"` / `"Arrow primitive gather exceeds its limit"` | Chunk exceeds staging limits. | Use a smaller `batch_size` or split the input batch. |
+| `"Arrow column $col $label $row: $reason"` | Temporal conversion failure: `"Date64 requires whole days"`, `"Date outside DuckDB's finite range"`, `"Time must be at least 00:00 and strictly before 24:00"`, or `"Timestamp outside DuckDB's finite range"`. | Fix the out-of-range or non-day-aligned temporal value at the reported column and index. |
+
+## SQL adapter (`duckdb.sql`)
+
+`duckdb.sql` maps DuckDB error codes to `sql.Error` variants without local message strings:
+
+| DuckDB code | `sql.Error` variant |
+| --- | --- |
+| `3001` | `Busy` |
+| `1001`–`1006`, `3003` | `Connection` |
+| `2003`, `4001`–`4006` | `Decode` |
+| `5001`, `5002` | `Syntax { at: 0 }` |
+| `6002` | `Transaction` |
+| `6003` | `Constraint` |
+| `2001`, `2002`, `2004`, `3004`, `3005`, `5003`, `5009`–`5011`, `6001`, `7001`–`7003`, or negative | `Usage` |
+| Other | `Internal` |
+
+Local adapter rules:
+- Savepoint calls and nested `sql.InTx`/`sql.tx` return `Usage`; a second direct `Db.begin` while active returns `Busy`.
+- Stale transaction handles, empty batches inside invalid transactions, and commit conflicts return `Transaction`.
+- Call `duckdb.sql.Diagnostics.last_error()` for the most recent native `duckdb.Error` (note: local Blood decode failures do not update it, and a subsequent successful query leaves the prior error).
+
+## Browser client, JS host, and limits
+
+| Message | Trigger | Fix |
+| --- | --- | --- |
+| `"DuckDB web request queue is full"` / `"DuckDB web request IDs exhausted"` | Too many queued requests or request ID rollover. | Drain completed requests before queuing more. |
+| `"DuckDB web request header exceeds 1 MiB"` / `"DuckDB web payload exceeds 16 MiB"` | Header > 1,048,576 bytes or payload > 16,777,216 bytes (excluding 4-byte frame length). | Split batches or reduce query/payload size. |
+| `"The Blood bridge supports at most 16 MiB per response"` / `"maxBytes must be an integer between 1 and 67108864"` | `attach` caps `maxBytes` at 16 MiB; direct `openEngine` accepts `1..67,108,864`. | Keep `maxBytes <= 16777216` with `attach`. |
+| `"DuckDB data exceeds maxBytes (" + limit + ")"` | Response, file, upload, or Arrow stream batch (schema + batch) exceeded `maxBytes`. | Use smaller Arrow batches or files, or raise `maxBytes` (up to 64 MiB for direct JS `openEngine`). |
+| `"Expected a simple ASCII file name without a path or URL"` / `"Expected a simple file name without a path or URL"` | File name fails `/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/`. | Pass a simple name (no leading dot, slash, backslash, URL, or NUL) and reference `files/<name>` in SQL. |
+| `"Enable files to use in-memory file buffers"` / `"No such DuckDB file: <name>"` | Using `registerFile`/`readFile`/`dropFile` with `files: false`, or unknown name. | Open the engine with `files: true` and register the file first. |
+| `"Close active DuckDB streams before accessing files"` | Calling file operations while a stream is open. | Finish or close all open streams first. |
+| `"Close the active DuckDB stream first"` | Issuing a new statement on the same connection as an open stream (rejected before auth/settlement). | Close the stream on that connection explicitly first. |
+| `"DuckDB stream was closed because private file access changed"` | A grant change on another connection closed streams opened under an earlier grant. | Call `close()` on the affected stream and run a new query. |
+| `"Integer is outside the exact JavaScript bind range"` / `"Cannot bind non-finite values or negative zero"` / `"Unsupported or lossy DuckDB parameter. Bind exact numeric text and cast it in SQL, e.g. ?::DOUBLE"` | Lossy or non-finite browser bind parameter. | Bind exact numeric text and cast in SQL (`?::DOUBLE`, `?::BIGINT`). |
+| `"Serve the DuckDB host and extensions from the page origin"` / `"Expected \"json\" or \"parquet\""` | Extension asset loaded cross-origin or unknown extension name. | Serve signed `extensions/v2.0.1/wasm_eh/` files from the page origin and pass only `'json'` or `'parquet'`. |
+| `"Unexpected DuckDB engine: " + version + " / " + platform` | Browser Wasm did not report `v2.0.1` and `wasm_eh`. | Serve the matching DuckDB-Wasm assets. |
+| `"Missing Blood export " + key` / `"Invalid Blood memory or app handle"` | Custom loader missing `blood_alloc`, `blood_free`, `duckdb_next`, `duckdb_receive`, or `memory`, or invalid handle. | Export all five symbols and pass a non-zero `bigint` handle. |
+
+## Private S3 authentication, config, and runtime
+
+| Message | Trigger | Fix |
+| --- | --- | --- |
+| `"Private file authentication failed"` / `"Private file authentication timed out"` | Provider threw/rejected or exceeded the fixed 5,000 ms timeout (provider causes are intentionally hidden). | Inspect your backend auth endpoint and retry; check token expiry and network reachability. |
+| `"Presigned URL expiration must be a valid Date"` / `"...finite Date"` / `"Presigned URL expiration is not in the future"` | Provider did not return `{ url, expiration }` with a future finite JS `Date`. | Convert ISO strings with `new Date(iso)` and ensure expiry is in the future. |
+| `"Presigned URL renewal must keep the same origin and pathname"` | Renewed URL changed origin or path. | Renew signatures for the exact same object URL. |
+| `"File aliases must be distinct"` | Same alias appears in both `remoteFiles` and `presignedFiles`. | Give every alias a unique simple name. |
+| `"Invalid S3 bucket name"` / `"Invalid S3 object key"` / `"Invalid S3 region"` / `"Invalid S3 endpoint: expected a secure HTTPS origin"` | S3 config failed validation rules (see [remote-data.md](remote-data.md)). | Fix bucket, key segments, lowercase region, or HTTPS origin endpoint. |
+| `"Private file access was denied (HTTP " + status + ")"` / `"Private file request was redirected"` / `"Private file requires an HTTP 206 partial response"` / `"Private file HEAD request failed (HTTP " + status + ")"` | Server rejected auth, redirected, or omitted required `206` / `Content-Range` / `Content-Length` headers. | Return direct responses without redirects, enable CORS exposing `Content-Range`/`Content-Length`, and support byte ranges. |
+| `"Private files are read-only"` / `"Private file size changed between reads"` | Write attempted on a private alias, or object overwritten while reading. | Treat private aliases as read-only and use immutable/versioned objects. |
+
+## Frequently asked questions
+
+**Does DuckDB 2.0.1 support savepoints?**
+No. Keep `Connection.tx` and `sql.tx` flat. `CHECKPOINT` flushes storage and cannot roll back part of a transaction.
+
+**Why does `exec` reject `"INSERT ...; SELECT ..."`?**
+Only `conn.exec_script(sql)` executes multiple statements. Single-statement APIs parse the full input first and reject multiple statements before executing the first one.
+
+**Why does `conn.scalar_i64("SELECT sum(cents) FROM sales")` fail?**
+DuckDB widens `sum(BIGINT)` to `HUGEINT`, and `scalar_i64` performs no implicit casts. Use `sum(cents)::BIGINT` when the total fits in `i64`, or use `conn.scalar(sql, [])` to receive `.HugeInt` (or `.Null` for empty input).
+
+**Can the browser engine persist databases across page reloads?**
+No. OPFS and persistent storage are disabled in the browser host.
+
+**Is Windows 10/11 desktop verified?**
+No. CI exercises Windows on Windows Server only; desktop Windows 10/11 has not yet been verified.
+
+**How do I upgrade or keep a pinned version?**
+Each platform branch is pinned to Blood 0.0.22 and DuckDB 2.0.1. To keep your current commit, replace `branch` with the `source.commit` SHA from `blood pkg info duckdb --json` across all DuckDB dependencies and run `blood pkg lock`. To upgrade intentionally, run `blood pkg update` and review the lockfile.
+
+## Next
+
+- [Native guide](native-guide.md)
+- [Native API reference](native-api.md)
+- [Adapters: Blood SQL and Arrow](adapters.md)
+- [Browser guide](browser.md)
+- [Remote data](remote-data.md)
+- [Platform support](platforms.md)

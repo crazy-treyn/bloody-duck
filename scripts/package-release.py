@@ -20,6 +20,10 @@ REQUIRED = {
     ".github/workflows": "browser.yml native.yml",
     "assets": "icon.svg",
     "bench": "README.md compile.py main.blood native.c package.blood run.sh streaming.py workloads.blood workloads.sh",
+    "docs": (
+        "adapters.md browser.md deployment.md errors.md native-api.md "
+        "native-guide.md platforms.md remote-data.md"
+    ),
     "examples/quickstart": "README.md main.blood",
     "examples/sales": "example_tests.blood main.blood package.blood",
     "pkg/arrow": (

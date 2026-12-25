@@ -46,7 +46,7 @@ Scan time includes execution, fetching, summing and closing the cursor. Peak res
 
 ## Application workloads
 
-Run [workloads.sh](workloads.sh) with `./bench/workloads.sh` from the repository root after `blood pkg fetch`. The script builds the [Blood benchmark](workloads.blood) with static linking and release optimization. The ten paths share one in-memory connection with a single DuckDB thread. Each path has three checked warmups and 24 measured samples. The order rotates within each workload with multiple paths. Setup and reporting happen outside the timers.
+Run [workloads.sh](workloads.sh) with `./bench/workloads.sh` from the repository root after `blood pkg fetch`. The script builds the [Blood benchmark](workloads.blood) with static linking and release optimization. The eleven paths (`prepare`, `reuse`, `group1`, `group64`, `columns`, `mixed`, `append`, `cursor`, `arrow`, `views`, `rows`) share one in-memory connection with a single DuckDB thread. Each path has three checked warmups and 24 measured samples. The order rotates within each workload with multiple paths. Setup and reporting happen outside the timers.
 
 | Workload | Work per timed sample | Verification |
 | --- | --- | --- |
@@ -56,4 +56,4 @@ Run [workloads.sh](workloads.sh) with `./bench/workloads.sh` from the repository
 | Arrow writes | One prebuilt 1,000,000-row slice starting at offset 7 with BIGINT, INTEGER, nullable DOUBLE and nullable BOOLEAN. Include staging and autocommit. | Verify the row count and every value, null and distinct key, then clear the table outside the timer. |
 | Reads | 100,000 rows with two BIGINT columns, one nullable. Run the same query using cursor vector sums, owned Arrow batches, borrowed Arrow views or fully materialized rows. Both Arrow paths fetch at most 16,384 rows at a time and sum in Blood. Include reading, summing and releasing the result. | Check the row count and both sums against 4,999,950,000 and 12,000,080,000. |
 
-The p50 and nearest-rank p95 are elapsed milliseconds per complete sample. Throughput divides rows per sample by median elapsed time. A lookup returns one row. The three read paths provide different ownership guarantees, so their times include different copying and allocation costs. Compare repeats on the same idle host. In-memory inserts exclude persistent storage costs.
+The p50 and nearest-rank p95 are elapsed milliseconds per complete sample. Throughput divides rows per sample by median elapsed time. A lookup returns one row. The four read paths provide different ownership guarantees, so their times include different copying and allocation costs. Compare repeats on the same idle host. In-memory inserts exclude persistent storage costs.

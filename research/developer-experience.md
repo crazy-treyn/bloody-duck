@@ -137,7 +137,7 @@ test "insert a batch and check it before commit" {
 
 The callback borrows an immutable connection. A normal return commits. Propagate failures with `?` to roll back. DuckDB can silently roll back an aborted transaction when asked to commit, so the guard checks the session before committing. A failed cleanup preserves the original error and marks the connection unusable. Close it and reconnect.
 
-Use `each_chunk` for a read scoped to the callback. The callback returns `true` to continue or `false` to stop early. Live cursors and Arrow streams cannot be opened inside the guard, including through a retained statement. Nested guards are unsupported. DuckDB 2.0.1 has no savepoints. `CHECKPOINT` flushes storage and cannot undo part of a transaction.
+Use `each_chunk` for a read scoped to the callback. The callback returns `true` to continue or `false` to stop early. Returning or opening a live cursor or Arrow stream (`scan`, `Statement.scan`, `arrow_stream`, `arrow.query`, `arrow.query_prepared`) is blocked inside the guard because it reserves the session; scoped `Statement.each_chunk`, `Statement.query`, and `Statement.scalar` work inside `tx` because they close their cursor before returning. Nested guards are unsupported. DuckDB 2.0.1 has no savepoints. `CHECKPOINT` flushes storage and cannot undo part of a transaction.
 
 The guard and prepared statements reject the transaction control, `EXPLAIN` and `PRAGMA` statement kinds, including `IMPORT DATABASE`. These wrappers can run commands hidden behind the outer statement type. The parser can classify assignments such as `PRAGMA threads=1` as settings. Run query plans on a native connection outside the guard. Keep manual `BEGIN` and `COMMIT` separate from `tx`. Starting a guard inside a manual transaction can abort it, requiring `conn.rollback_if_active()?` before reuse. Scripts execute sequentially and may partially commit outside a guard.
 
@@ -224,6 +224,6 @@ Row and column indices start at zero. `column_count()`, `column_name(i)?` and `c
 - `copy_i64(col, mut buffer)?` fills a caller-owned slice in one call and rejects NULLs or insufficient capacity before writing.
 - `value(row, col)?` copies one cell. `collect()?` advances and consumes the remaining chunks. Call it before the first advance for all rows.
 
-Use `let control = conn.control()` and `defer duckdb.Control.close(move control)` to monitor a long-running query from a separate worker. `control.progress()?` returns a percentage of `-1` when unavailable. Enable `enable_progress_bar` for progress tracking. `control.interrupt()?` targets the current operation on the session. Coordinate cancellation before reusing the connection.
+Use `let control = conn.control()` and `defer duckdb.Control.close(move control)` to monitor a long-running query from a separate worker. `control.progress()?` returns `duckdb.Progress { percentage: f64, processed: u64, total: u64 }`; only its `percentage` field is `-1` when unavailable. Enable `enable_progress_bar` for progress tracking. `control.interrupt()?` targets the current operation on the session, returns unit, and fails only on error. Coordinate cancellation before reusing the connection.
 
 For typed queries see [Blood SQL](../pkg/sql-duckdb/README.md). For columnar interchange see [Arrow](../pkg/arrow/README.md). The native driver has no dependency on either adapter.
