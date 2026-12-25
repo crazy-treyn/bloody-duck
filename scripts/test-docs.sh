@@ -32,7 +32,8 @@ import re
 import sys
 
 examples = []
-documents = sorted([*Path(".").glob("*.md"), *Path("research").glob("*.md"),
+documents = sorted([*Path(".").glob("*.md"), *Path("docs").glob("*.md"),
+                    *Path("research").glob("*.md"),
                     *Path("pkg").glob("*/*.md"), *Path("bench").glob("*.md"),
                     *Path("pkg/duckdb/skills").glob("*/SKILL.md")])
 linked = sorted([*documents, *Path("web").glob("*.md"), *Path("web/duckdb.web").glob("*.md"),
