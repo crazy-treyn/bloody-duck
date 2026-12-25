@@ -6,6 +6,6 @@ Provide `duckdb.Engine` and use `duckdb.open_memory()?` or `duckdb.open(path)?`.
 
 The [agent skill](skills/duckdb-blood/SKILL.md) travels with the package. Find it under `skills/duckdb-blood/SKILL.md` in the `cache_path` printed by `blood pkg info duckdb --json`.
 
-The full source distribution includes the [native guide](https://github.com/crazy-treyn/duckdb-blood/blob/master/research/developer-experience.md), [sales example](https://github.com/crazy-treyn/duckdb-blood/blob/master/examples/sales/main.blood) and [build instructions](https://github.com/crazy-treyn/duckdb-blood/blob/master/README.md). The optional adapters live in sibling packages.
+The full source distribution includes the [native guide](https://github.com/crazy-treyn/duckdb-blood/blob/master/docs/native-guide.md), [sales example](https://github.com/crazy-treyn/duckdb-blood/blob/master/examples/sales/main.blood) and [build instructions](https://github.com/crazy-treyn/duckdb-blood/blob/master/README.md). The optional adapters live in sibling packages.
 
 [MIT license](LICENSE) · [DuckDB notice](src/duckdb/LICENSE) · [Third-party notices](DuckDB-THIRD-PARTY-NOTICES.txt)

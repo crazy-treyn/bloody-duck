@@ -131,7 +131,7 @@ Blood sends SQL and consumes Arrow batches. DuckDB runs locally in a worker. For
 
 ## Run the example
 
-The [sales example](examples/sales/main.blood) opens an in-memory database, inserts two rows and prints `Revenue: 750 cents`. Prebuilt native bundles are not published yet. Build the example from a source checkout: run `python3 scripts/build-native.py` on Linux or macOS, or `python scripts/build-native.py` in an x64 Developer PowerShell on Windows. The builder writes a standalone bundle under `build/native/`. Open a terminal in the extracted directory and run `./sales` or `.\sales.exe`. The bundle needs no Blood compiler, DuckDB installation or network access to run. See [build from source](#build-from-source) for the toolchain.
+The [sales example](examples/sales/main.blood) opens an in-memory database, inserts two rows and prints `Revenue: 750 cents`. Prebuilt native bundles are not published yet. Build the example from a source checkout: run `python3 scripts/build-native.py` on Linux or macOS, or `python scripts/build-native.py` in an x64 Developer PowerShell on Windows. The builder writes a standalone archive under `build/native/`. Extract it, open a terminal in the extracted directory and run `./sales` or `.\sales.exe`. The bundle needs no Blood compiler, DuckDB installation or network access to run. See [build from source](#build-from-source) for the toolchain.
 
 ## Build from source
 

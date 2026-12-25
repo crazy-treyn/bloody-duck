@@ -95,7 +95,7 @@ class Installation(unittest.TestCase):
         self.assertEqual(data["source"]["branch"], BRANCH)
         self.assertTrue(data["allow_ffi"])
         cache = (self.app / data["cache_path"]).resolve(strict=True)
-        self.assertEqual(cache.parent, self.app / ".blood" / "pkgs")
+        self.assertEqual(cache.parent, Path(self.env["BLOOD_PKG_CACHE"]).resolve())
         return data
 
     def test_native_project_and_clean_clone(self):
@@ -178,6 +178,8 @@ class Installation(unittest.TestCase):
         self.assertFalse((self.app / "package.lock").exists())
 
     def test_modified_archive_is_refused(self):
+        # Isolate the package cache so tampering does not poison sibling tests.
+        self.env = dict(self.env, BLOOD_PKG_CACHE=str(self.base / "cache"))
         self.add("duckdb", "--allow-ffi")
         native = self.app / self.info("duckdb")["cache_path"] / "native"
         library = next(native.glob("*.lib" if os.name == "nt" else "*.a"))
@@ -185,7 +187,7 @@ class Installation(unittest.TestCase):
         with library.open("ab") as out:
             out.write(b"changed")
         library.chmod(0o444)
-        self.assertIn("differs from its locked tree", self.blood("pkg", "fetch", "--offline", fails=True))
+        self.assertIn("package hash mismatch", self.blood("pkg", "fetch", "--offline", fails=True))
 
 
 if __name__ == "__main__":
