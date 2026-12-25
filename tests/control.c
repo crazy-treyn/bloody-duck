@@ -84,7 +84,7 @@ static void *controlling(void *arg) {
         if (!live) { pause_briefly(); continue; }
         double percent;
         uint64_t processed, total;
-        OK(duckdb_v2_connection_interrupt(conn, NULL));
+        OK(bloodduck_interrupt(owner, NULL));
         OK(duckdb_v2_connection_progress_get(conn, &percent, &processed, &total, NULL));
         bloodduck_owner_release(owner);
     }
