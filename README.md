@@ -3,15 +3,15 @@
 # duckdb-blood
 
 > [!WARNING]
-> **duckdb-blood is experimental.** [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. The native client targets DuckDB’s [v2 C API](pkg/duckdb/src/duckdb/duckdb_v2.h) and opts into its unstable functions with `DUCKDB_V2_API_ALLOW_UNSTABLE`. The browser client uses a pinned DuckDB-Wasm development build. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
+> **duckdb-blood is experimental, pre-1.0 and unreleased.** Version 0.1.0 has no release tag, GitHub Release or published native bundle. [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. The native client targets DuckDB’s [v2 C API](pkg/duckdb/src/duckdb/duckdb_v2.h) and opts into its unstable functions with `DUCKDB_V2_API_ALLOW_UNSTABLE`. The browser client uses DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` 1.33.1-dev136.0. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
 
 Embed DuckDB in a Blood application. Ship a single native executable or [run SQL in the browser](#browser-wasm) with Blood, DuckDB-Wasm and Arrow.
 
-**0.1.0 experimental** · Blood 0.0.22 · DuckDB 2.0.1 · Linux x86-64 · Apple Silicon macOS · Windows x64 · Browser Wasm · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/duckdb-blood/SKILL.md)
+**0.1.0 experimental (unreleased)** · Blood 0.0.22 · DuckDB 2.0.1 · Linux x86-64 · Apple Silicon macOS · Windows x64 · Browser Wasm · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/duckdb-blood/SKILL.md)
 
 | Package | Use it for |
 | --- | --- |
-| [duckdb](research/developer-experience.md) | Prepared statements, transactions, exact values, native chunk scans, columnar writes and cancellation |
+| [duckdb](pkg/duckdb/README.md) | Prepared statements, transactions, exact values, native chunk scans, columnar writes and cancellation |
 | [duckdb.sql](pkg/sql-duckdb/README.md) | Blood SQL literals, derived rows and transaction scopes |
 | [duckdb.arrow](pkg/arrow/README.md) | Borrowing Arrow buffers, reading owned batches and appending nested data |
 | [duckdb.web](web/README.md) | Browser workers, Arrow IPC streams, local files and public or experimental private remote Parquet on S3 |
@@ -38,6 +38,8 @@ blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/macos-arm64 --path du
 blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path duckdb --allow-ffi
 ```
 
+CI exercises Windows on Windows Server only. Windows 10/11 desktop is not yet verified.
+
 Blood makes the `duckdb` namespace available immediately. The `--allow-ffi` flag authorizes the native calls. Commit `package.blood` and `package.lock` so new checkouts can restore the same revision with `blood pkg fetch`. Each lock selects one platform. See [using multiple targets](#using-multiple-targets) for cross-platform projects.
 
 ## First query
@@ -60,6 +62,10 @@ test "total sales" {
 ```
 
 Use `blood run` and `blood build --release` as usual. They run or build your application's `main`. The test above leaves a new project's greeting unchanged. See the [sales program](examples/sales/main.blood) for a complete executable. Blood 0.0.22 may report that its test verdict cache is disabled because a native archive exceeds 16 MiB. This means the tests run again. No environment changes are needed.
+
+### Quick check
+
+For a two-minute smoke test on Linux, macOS and Windows, use the [quickstart starter project](examples/quickstart/README.md). Its README has the commands to build and run the program.
 
 ### Optional adapters
 
@@ -88,6 +94,16 @@ Each branch packages one architecture so a Linux build only fetches Linux librar
 
 To migrate from the old launcher, change each DuckDB dependency's Git `rev` to `branch: "pkg/linux-x64"` (or your platform branch) and its `path` to the package name, such as `"duckdb.arrow"`. Preserve the FFI and Clock grants, run `blood pkg lock` and `blood test`, then remove the old launcher from your application.
 
+## Known limits and security
+
+- DuckDB 2.0.1 has no transaction savepoints. Keep managed transactions flat. See [atomic writes and scoped reads](research/developer-experience.md#atomic-writes-and-scoped-reads).
+- The native driver has no custom SQL functions, connection pooling or asynchronous scheduling. Use one connection per concurrent worker. See [architecture](research/architecture.md#reads-and-writes).
+- The browser package has no persistent storage, native callbacks or native SQL adapters. See [API and ownership](web/README.md#api-and-ownership).
+- SQL passed to either engine must be trusted. Bind application data with parameters; both hosts still allow file access within their configured scope. See [deployment and iteration](#deployment-and-iteration) and [deploy](web/README.md#deploy).
+- Private S3 reads are experimental. They use read-only aliases with short-lived presigned GET URLs or temporary credentials. See [read a private S3 object](web/README.md#read-a-private-s3-object-experimental).
+- Windows is exercised in CI on Windows Server only; Windows 10/11 desktop is not yet verified. See [build from source](#build-from-source).
+- Version 0.1.0 is unreleased and prebuilt native bundles are not published. See [run the example](#run-the-example).
+
 ## Browser Wasm
 
 ```sh
@@ -104,7 +120,7 @@ Point an agent at the [DuckDB for Blood skill](pkg/duckdb/skills/duckdb-blood/SK
 
 ## Run the example
 
-The [sales example](examples/sales/main.blood) opens an in-memory database, inserts two rows and prints `Revenue: 750 cents`. To try a prebuilt example, extract the matching [native build artifact](RELEASING.md#native-binary-bundles), open a terminal in the extracted directory and run `./sales` or `.\sales.exe`. No Blood compiler, DuckDB installation or network access is needed to run it.
+The [sales example](examples/sales/main.blood) opens an in-memory database, inserts two rows and prints `Revenue: 750 cents`. Prebuilt native bundles are not published yet. Build the example from a source checkout: run `python3 scripts/build-native.py` on Linux or macOS, or `python scripts/build-native.py` in an x64 Developer PowerShell on Windows. The builder writes a standalone bundle under `build/native/`. Open a terminal in the extracted directory and run `./sales` or `.\sales.exe`. The bundle needs no Blood compiler, DuckDB installation or network access to run. See [build from source](#build-from-source) for the toolchain.
 
 ## Build from source
 
@@ -116,7 +132,7 @@ Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22),
 | --- | --- |
 | Linux x86-64 with AVX2 | Clang 16+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock` and binutils |
 | macOS 15+ on Apple Silicon | Xcode Command Line Tools and an ARM64 terminal |
-| Windows 10/11 x64 with AVX2 | LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK. Blood's [Windows support](https://github.com/anomalyco/blood/blob/v0.0.22/docs/windows-bootstrap.md) is experimental. |
+| Windows x64 with AVX2 | LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK. Tested in CI on Windows Server only; Windows 10/11 desktop is not yet verified. Blood's [Windows support](https://github.com/anomalyco/blood/blob/v0.0.22/docs/windows-bootstrap.md) is experimental. |
 
 ### Linux and macOS
 

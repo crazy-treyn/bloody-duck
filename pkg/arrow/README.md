@@ -1,5 +1,8 @@
 # DuckDB and Blood Arrow
 
+> [!WARNING]
+> **duckdb.arrow is experimental and pre-1.0.** Version 0.1.0 is unreleased. This adapter targets Blood 0.0.22 and DuckDB 2.0.1; Blood is in early pre-alpha. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
+
 Add `duckdb.arrow` with `blood pkg add` from the [same platform branch](https://github.com/crazy-treyn/duckdb-blood#optional-adapters) as the driver. It uses DuckDB 2.0.1’s v2 Arrow execution API and Blood’s `arrow` package. No IPC serialization is required for queries or appends.
 
 ## Choose what to keep
@@ -170,4 +173,4 @@ Sliced arrays and independent validity offsets are supported. The adapter copies
 - Date64 values must represent whole days within DuckDB's DATE range. Time32 values are widened to microseconds. Time64 retains its microsecond or nanosecond resolution.
 - Timestamps without a timezone retain the Arrow unit. With a nonempty timezone, seconds and milliseconds are widened to microseconds with overflow checks. DuckDB stores the instant in `TIMESTAMPTZ` or `TIMESTAMPTZ_NS` and uses its session timezone when displaying it. Store the source timezone separately if the label matters.
 
-Run `./scripts/with-duckdb.sh blood test --release pkg/arrow` from the repository root.
+From a source checkout of the repository (not the installed package), run `./scripts/with-duckdb.sh blood test --release pkg/arrow` from the repository root.

@@ -37,10 +37,10 @@ The [builder](scripts/build-native.py) compiles the application, inspects the ex
 | Bundle suffix | Runtime check |
 | --- | --- |
 | `macos-arm64.tar.gz` | ARM64 Mach-O with an ad hoc signature and only system libraries. Requires Apple Silicon and macOS 15+. No Developer ID or notarization. |
-| `windows-x64.zip` | AMD64 PE with system DLL imports only. The C runtime is linked statically. Requires Windows 10/11 x64 with AVX2. No publisher signature. |
+| `windows-x64.zip` | AMD64 PE with system DLL imports only. The C runtime is linked statically. Requires Windows x64 with AVX2. Tested in CI on Windows Server only; Windows 10/11 desktop is not yet verified. No publisher signature. |
 | `linux-x64.tar.gz` | ELF with no interpreter or shared libraries. Built on x86-64 Linux with glibc. |
 
-For a downloaded artifact, compare its SHA-256 to the hash printed by the build job before unpacking. In the extracted directory run `./sales` on Unix or `.\sales.exe` in PowerShell. Expect `Revenue: 750 cents` and exit status zero. A Windows Server runner exercises the native Windows ABI. Check on a Windows 10 or 11 desktop before making desktop compatibility claims.
+For a downloaded artifact, compare its SHA-256 to the hash printed by the build job before unpacking. In the extracted directory run `./sales` on Unix or `.\sales.exe` in PowerShell. Expect `Revenue: 750 cents` and exit status zero. A Windows Server runner exercises the native Windows ABI. Windows 10/11 desktop is not yet verified; check on a desktop before making desktop compatibility claims.
 
 ## Browser package and static site
 
@@ -82,8 +82,6 @@ web/checks/private-s3.sh
 ```
 
 The script uses Docker or Podman, GNU `timeout`, OpenSSL in the container, `curl` and `npm`. It downloads pinned Silo, Parquet and test dependencies. The browsers and private Silo store then run together in a container without external networking. The suite verifies presigned GETs and scoped STS sessions in Chromium, Firefox and WebKit, checks HTTP ranges and denial cases, and exercises grant renewal. It runs 16 scenarios per browser, including `open-stream-presigned-renewal`, `open-stream-sts-renewal`, `open-stream-presigned-revoked` and `open-stream-sts-revoked`. Set `DUCKDB_PRIVATE_S3_TRIALS` to a comma-separated list of exact scenario names or prefixes ending in `*` to run a subset, for example `DUCKDB_PRIVATE_S3_TRIALS='open-stream-*' web/checks/private-s3.sh`. The default site is `build/web/installed`. Set `DUCKDB_WEB_SITE` to an absolute path to test another build. No AWS account is used.
-
-In a local run on 24 December 2026, the packaged site was rebuilt with the final fix, and `npm run test:node` passed 59 tests, the offline suite passed in all three browsers, and the public S3 and Cloudflare R2 checks passed. A statement now settles older work on other connections before it runs, including `prepare()`, because binding a table function reads the private file. Before the fix, with a stream open on connection A, a query on connection B after the grant was revoked still succeeded with a 472-byte Arrow result and 0 network requests. After the fix, all four open-stream scenarios passed in Chromium, Firefox and WebKit. On renewal, B's query made fresh range reads with the renewed grant (12 reads, 246,176 bytes presigned / 246,174 bytes STS) and A's stream rejected. On revocation, B's query was denied by the store (HTTP 403) with 0 rows; after a valid grant returned, both connections queried again with fresh reads (19 reads, 369,264 / 369,261 bytes). The full 16-scenario run is saved at `build/web/private-s3-verification.txt`. GitHub Actions, live AWS and R2 results for this change are pending.
 
 **Live signed links without an account.** Run `npm run test:presigned` in `web/` with the pinned browsers. [Figshare](https://doi.org/10.6084/m9.figshare.35262004.v1) issues short-lived GET URLs for a public research dataset on Cloudflare R2. Each browser must perform direct ranged reads, renew the link after expiry and return the known row count and sum. The test depends on that public service, dataset and CORS policy. R2 uses an S3-compatible API. This run does not exercise Amazon's service or STS.
 

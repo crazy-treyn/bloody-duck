@@ -1,7 +1,7 @@
 # DuckDB for Blood in a browser
 
 > [!WARNING]
-> Experimental. This package targets Blood 0.0.22 and the `v2.0.1` engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. The host uses version-specific worker methods. Keep the client, engine, workers and extensions at one revision.
+> Experimental. This package targets Blood 0.0.22 and the DuckDB-Wasm 2.0.1 engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. The host uses version-specific worker methods. Keep the client, engine, workers and extensions at one revision.
 
 The [Blood application](demo/app.blood) runs in the page. It writes SQL requests, chooses when to fetch each batch and reads Arrow data. A small [JavaScript module](host/bridge.mjs) connects it to DuckDB-Wasm inside a dedicated Web Worker. The database lives in that worker's memory. All files can live on a static host. Only queries for remote objects need an external data source.
 
@@ -15,7 +15,7 @@ blood pkg info duckdb.web --json
 ```
 
 1. Open `cache_path` from the second command. Copy its `browser/` directory to your own `site/` directory. The cache is managed by Blood. Commit your manifest and lockfile.
-2. Serve `site/` over HTTPS or localhost with the [headers below](#deploy). The [browser workflow](../.github/workflows/browser.yml) also produces a ZIP containing this site. You can serve the extracted ZIP directly.
+2. Serve `site/` over HTTPS or localhost with the [headers below](#deploy). The [browser workflow](../.github/workflows/browser.yml) also produces a ZIP of the `duckdb.web/browser/` site. Extract it and serve the extracted directory directly.
 3. Open `/`. Try **Local sales** for 750 cents, **Stream 1M rows** for a sum of 500,000,500,000 and **Amazon S3** for a live public Parquet read. The demo starts a fresh worker per run and keeps its public object. Open `/sales.html` for the smallest example.
 
 There is no installer, separate DuckDB download, CDN or build step for the demo. The Blood package uses the built-in `arrow` package and needs no `--allow-ffi`. The native `duckdb`, `duckdb.sql` and `duckdb.arrow` packages are for other targets.
@@ -194,7 +194,7 @@ For temporary credentials, also allow HEAD and the signing headers.
 ]
 ```
 
-You can test with an existing object. Ask its owner for a [presigned GET](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html) or a short-lived session scoped to one file, and confirm CORS allows your origin. The [maintainer checks](../RELEASING.md#private-s3-checks) cover real AWS with your grant, a live signed link on Cloudflare R2, and both authorization methods against a local S3-compatible store.
+You can test with an existing object. Ask its owner for a [presigned GET](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html) or a short-lived session scoped to one file, and confirm CORS allows your origin. The [maintainer checks](../RELEASING.md#private-s3-checks) cover both authorization methods against a local S3-compatible store and presigned links on Cloudflare R2. Automated CI does not exercise Amazon S3 itself; the optional manual checker in those instructions can test a real Amazon S3 object with your grant.
 
 ### Streams and grant changes
 

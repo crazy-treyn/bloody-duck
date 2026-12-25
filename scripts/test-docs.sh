@@ -35,13 +35,18 @@ examples = []
 documents = sorted([*Path(".").glob("*.md"), *Path("research").glob("*.md"),
                     *Path("pkg").glob("*/*.md"), *Path("bench").glob("*.md"),
                     *Path("pkg/duckdb/skills").glob("*/SKILL.md")])
-for doc in documents:
+linked = sorted([*documents, *Path("web").glob("*.md"), *Path("web/duckdb.web").glob("*.md"),
+                 *Path("web/extensions").glob("*.md"), *Path("web/notices").glob("*.md"),
+                 *Path("examples/quickstart").glob("*.md")])
+for doc in linked:
     text = doc.read_text()
     for link in re.findall(r'\[[^\]\n]+\]\(([^)\s]+)\)', text):
         if ":" not in link and not link.startswith("#"):
             target = (doc.parent / link.split("#")[0]).resolve()
             if not target.is_relative_to(Path.cwd()) or not target.exists():
                 raise SystemExit(f"Broken local link in {doc}: {link}")
+for doc in documents:
+    text = doc.read_text()
     blocks = re.findall(r"^```blood\n(.*?)^```$", text, flags=re.M | re.S)
     if len(blocks) != text.count("```blood\n"):
         raise SystemExit(f"Unclosed Blood example in {doc}")

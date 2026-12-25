@@ -1,5 +1,8 @@
 # duckdb.sql
 
+> [!WARNING]
+> **duckdb.sql is experimental and pre-1.0.** Version 0.1.0 is unreleased. This adapter targets Blood 0.0.22 and DuckDB 2.0.1; Blood is in early pre-alpha. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
+
 Follow the [package instructions](https://github.com/crazy-treyn/duckdb-blood#optional-adapters) to grant Clock and install this adapter. Use Blood's [SQL package](https://github.com/anomalyco/blood/tree/v0.0.22/pkg/sql) against an embedded DuckDB 2.0.1 database. This optional package supplies the `sql.Db` capability and `duckdb.sql.Diagnostics`. The native driver remains independent of Blood SQL and Arrow.
 
 ```blood
@@ -23,7 +26,7 @@ test "read typed rows from DuckDB" {
 }
 ```
 
-Replace `duckdb.sql.Memory` with `duckdb.sql.Open("sales.duckdb")` for a persistent database. For a workspace app, depend on `duckdb` and `duckdb.sql` with `allow_ffi: true`, and on `sql` with `source: .Blood`. Grant `caps: [.Clock]` on both `duckdb.sql` and `sql`. Run the [integration tests](adapter_tests.blood) from this repository's root with `./scripts/with-duckdb.sh blood test --release pkg/sql-duckdb`.
+Replace `duckdb.sql.Memory` with `duckdb.sql.Open("sales.duckdb")` for a persistent database. For a workspace app, depend on `duckdb` and `duckdb.sql` with `allow_ffi: true`, and on `sql` with `source: .Blood`. Grant `caps: [.Clock]` on both `duckdb.sql` and `sql`. From a source checkout of the repository (not the installed package), run the [integration tests](adapter_tests.blood) from the repository root with `./scripts/with-duckdb.sh blood test --release pkg/sql-duckdb`.
 
 ## Behavior and limits
 

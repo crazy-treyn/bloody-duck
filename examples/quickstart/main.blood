@@ -1,0 +1,33 @@
+namespace quickstart
+
+priv fn report() -> str needs { duckdb.Engine } fails { duckdb.Error } {
+    let db = duckdb.open_memory()?
+    defer duckdb.Database.close(move db)
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+
+    let version = match conn.scalar("SELECT version()", [])? {
+        .Text(text) => text
+        _ => "unknown"
+    }
+    let _ = conn.exec("CREATE TABLE sales(cents BIGINT)")?
+    let _ = conn.exec_params("INSERT INTO sales VALUES (?), (?)", [.Int(250), .Int(500)])?
+    let total = conn.scalar_i64("SELECT sum(cents)::BIGINT FROM sales")?
+    "DuckDB version: $version\nTotal: $total cents\nduckdb-blood OK\n"
+}
+
+pub fn main() -> u8 {
+    provide { duckdb.Engine, std.sys.Host } {
+        let result = try report()
+        match result {
+            .Ok(text) => {
+                std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
+                0
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("DuckDB: ${e.message}")
+                1
+            }
+        }
+    }
+}

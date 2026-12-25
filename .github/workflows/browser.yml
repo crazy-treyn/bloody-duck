@@ -2,7 +2,7 @@ name: Browser DuckDB for Blood
 on:
   pull_request:
   push:
-    branches: [master, experimental/browser]
+    branches: [master]
     paths: ['web/**', 'pkg/duckdb/**', 'LICENSE', '.github/workflows/browser.yml']
   workflow_dispatch:
     inputs:

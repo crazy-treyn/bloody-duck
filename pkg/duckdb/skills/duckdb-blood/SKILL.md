@@ -5,7 +5,7 @@ description: Embed DuckDB in Blood applications with duckdb-blood. Use for packa
 
 # DuckDB for Blood
 
-Use this skill for the experimental Blood client. This snapshot targets Blood 0.0.22 and DuckDB 2.0.1. The native client uses unstable v2 C functions. The browser client uses a pinned DuckDB-Wasm build. Respect the app’s pinned versions. Both clients check their engine version at startup.
+Use this skill for the experimental Blood client. This snapshot targets Blood 0.0.22 and DuckDB 2.0.1. The native client uses unstable v2 C functions. The browser client uses DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` 1.33.1-dev136.0. Respect the app’s pinned versions. Both clients check their engine version at startup.
 
 ## Browser applications
 
@@ -24,13 +24,18 @@ Use this skill for the experimental Blood client. This snapshot targets Blood 0.
 ## Work from the app package
 
 - Check `blood --version`, `package.blood`, any enclosing `workspace.blood` and its lock. For an installed client, `blood pkg info duckdb --json` gives the exact commit and `cache_path`. Read public definitions in `cache_path/src/` for the native driver. Query `duckdb.arrow` or `duckdb.sql` separately for adapter signatures. Their `.blood` files are directly in the respective `cache_path` directories. Edit application sources outside the package cache.
-- For a new dependency select the host branch and run **one** command from the package directory. Use Git credentials with read access to the repository. The package ships native libraries. No installer, Python, compiler wrapper, environment variables or system DuckDB are needed.
+- For a new dependency select the host branch and run **one** command from the package directory. Use Git credentials with read access to the repository. The package ships native libraries. No installer, Python, compiler wrapper, environment variables or system DuckDB are needed, but the normal platform compiler and linker are still required.
 
 | Build target | Command |
 | --- | --- |
 | Linux x86-64 glibc, AVX2 | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb --allow-ffi` |
 | macOS 15+ Apple Silicon | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/macos-arm64 --path duckdb --allow-ffi` |
 | Windows x64, AVX2 | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path duckdb --allow-ffi` |
+
+- Compiler prerequisites by target:
+  - Linux x86-64: Clang with the WebAssembly target and `wasm-ld`, plus the libstdc++ development files for native builds.
+  - macOS 15+ on Apple Silicon: Xcode Command Line Tools.
+  - Windows x64: LLVM and the Windows SDK, in an x64 Developer PowerShell.
 
 - Blood exposes the `duckdb` namespace directly. Commit `package.blood` and `package.lock`. On a fresh checkout run `blood pkg fetch`. A lockfile selects a platform. Keep the same platform and revision for every adapter. Confirm the requested target before changing an existing pin.
 - For Arrow, repeat the matching command with `--path duckdb.arrow` in place of `--path duckdb`. For SQL, add `blood pkg add sql --caps Clock`, then repeat the driver command with `--path duckdb.sql` and append `--caps Clock`. Keep `--allow-ffi` on DuckDB packages. Leave unrelated grants alone.
