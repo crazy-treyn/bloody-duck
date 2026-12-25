@@ -1,0 +1,65 @@
+namespace duckdb
+
+// The driver tells a connection's tasks apart by their OS thread, so a Blood task
+// must stay on one. Rerun this on every toolchain upgrade. If it fails, the check
+// in bloodduck_enter no longer protects a connection.
+
+// Every hop suspends or runs nested work. A live Statement makes any later
+// Connection call fail if the task has changed OS thread.
+priv fn stay(conn: Connection) needs { Engine } fails { Error } {
+  let _ = conn.is_transaction_control("SELECT 1")?
+}
+priv fn echo(q: std.sync.Channel<i64>, a: std.sync.Channel<i64>) {
+  loop { let x = q.recv() catch { std.sync.ChannelClosed { .. } => return }
+    let _ = a.send(x) }
+}
+priv fn spin(n: i64) -> i64 { let t: i64 = 0
+  for i in 0..n { t = (t + i * i) % 1000003 }
+  t }
+priv fn hop(db: Database, m: std.sync.Mutex<i64>, k: i64) -> i64 needs { Engine, std.tasks.Tasks } fails { Error } {
+  let conn = db.connect()?
+  defer Connection.close(move conn)
+  let s = conn.prepare("SELECT ($1 + 1)::BIGINT")?
+  defer Statement.close(move s)
+  let total: i64 = 0
+  for r in 0..12 {
+    let _ = try std.tasks.sleep(std.time.millis(1))
+    stay(conn)?
+    let (a, b) = all { spin(20000 + k), spin(30000) }
+    stay(conn)?
+    let _ = std.tasks.par_map([1i64, 2, 3, 4, 5, 6, 7, 8], |i: i64| spin(i * 3000))
+    stay(conn)?
+    let _ = m.with { mut x => x += 1 }
+    stay(conn)?
+    let q = std.sync.Channel.new<i64>(1)
+    let ans = std.sync.Channel.new<i64>(1)
+    let got = scope { let t = fork { echo(q, ans) }
+      let _ = q.send(k)
+      let v = ans.recv() catch { std.sync.ChannelClosed { .. } => -1 }
+      std.sync.Channel.close(q)
+      std.tasks.Task.join_ok(move t)
+      v }
+    std.sync.Channel.release(move q)
+    std.sync.Channel.release(move ans)
+    stay(conn)?
+    if got == k { total += s.scalar_i64([.Int(k)])? - k }
+  }
+  total
+}
+
+test "tasks never change thread" { provide { Engine, std.tasks.PoolTasks } {
+  let db = open_with(":memory:", Config { threads: 2 })?
+  defer Database.close(move db)
+  let m = std.sync.Mutex.new<i64>(0)
+  let ks: Vec<i64> = []
+  for i in 0..48 { ks.push(i.to_i64()) }
+  let out = std.tasks.par_map_dynamic(ks.view_of(), 1, |k: i64| try hop(db, m, k))
+  let sum: i64 = 0
+  let bad: i64 = 0
+  for r in move out { match r { .Ok(v) => { sum += v }
+    .Err(_) => { bad += 1 } } }
+  let n = std.sync.Mutex.into_inner(move m)
+  assert bad == 0
+  assert sum == 48 * 12
+  assert n == 48 * 12
+} }

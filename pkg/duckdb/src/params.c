@@ -1,20 +1,43 @@
-#define DUCKDB_V2_API_ALLOW_UNSTABLE 1
-#include "duckdb/duckdb_v2.h"
+#include "bridge.h"
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
 // DuckDB retains the prepared plan's context, but the factory used for
 // its parameters is borrowed from the connection. Keep both alive.
-typedef struct {
+typedef struct connection_owner {
     duckdb_v2_connection_handle handle;
     atomic_size_t refs;
     atomic_bool reserved;
     atomic_bool poisoned;
+    // Live statements, cursors, batches and streams. Blood pins them to their
+    // thread, yet the connection itself can move. While any exist, only their
+    // thread may use the connection. See bloodduck_enter.
+    atomic_size_t children;
+    atomic_uintptr_t home;
+    // Set before the first token is published. A control in mid-call can drop
+    // the last reference, so the owner then holds the environment itself.
+    environment *env;
+    // Guarded by sessions_lock. Zero while unlisted.
+    uint64_t id;
+    struct connection_owner *next;
 } connection_owner;
 
+// Sessions that a Control can find by number. The lock is never held across a
+// DuckDB call or together with the environment lock.
+static mutex sessions_lock = MUTEX_INIT;
+static connection_owner *sessions;
+// Never reused, so a stale number cannot reach a newer session. Zero means exhausted.
+static uint64_t next_id = 1;
+
+// The address of a thread-local is unique among live threads.
+static uintptr_t thread_key(void) {
+    static _Thread_local char key;
+    return (uintptr_t)&key;
+}
+
 int32_t bloodduck_owner_create(duckdb_v2_connection_handle conn, connection_owner **out) {
-    connection_owner *owner = malloc(sizeof(*owner));
+    connection_owner *owner = calloc(1, sizeof(*owner));
     if (!owner) {
         duckdb_v2_connection_destroy(&conn);
         return -1;
@@ -23,6 +46,8 @@ int32_t bloodduck_owner_create(duckdb_v2_connection_handle conn, connection_owne
     atomic_init(&owner->refs, 1);
     atomic_init(&owner->reserved, false);
     atomic_init(&owner->poisoned, false);
+    atomic_init(&owner->children, 0);
+    atomic_init(&owner->home, thread_key());
     *out = owner;
     return 0;
 }
@@ -31,11 +56,78 @@ void bloodduck_owner_retain(connection_owner *owner) {
     atomic_fetch_add_explicit(&owner->refs, 1, memory_order_relaxed);
 }
 
+static void unlist(connection_owner *owner) {
+    lock(&sessions_lock);
+    connection_owner **at = &sessions;
+    while (*at && *at != owner) at = &(*at)->next;
+    if (*at) *at = owner->next;
+    unlock(&sessions_lock);
+}
+
 void bloodduck_owner_release(connection_owner *owner) {
     if (atomic_fetch_sub_explicit(&owner->refs, 1, memory_order_acq_rel) == 1) {
+        environment *env = owner->env;
+        if (env) unlist(owner);
         duckdb_v2_connection_destroy(&owner->handle);
         free(owner);
+        if (env) bloodduck_release(env);
     }
+}
+
+// Only the task using the connection calls this.
+int32_t bloodduck_owner_token(connection_owner *owner, environment *env, uint64_t *id) {
+    if (!owner->env) {
+        bloodduck_retain(env);
+        owner->env = env;
+    }
+    lock(&sessions_lock);
+    if (!owner->id && next_id) {
+        owner->id = next_id++;
+        owner->next = sessions;
+        sessions = owner;
+    }
+    *id = owner->id;
+    unlock(&sessions_lock);
+    return *id ? 0 : -1;
+}
+
+// Take a reference to a live session. An owner is unlisted before it is freed, so
+// refs can be read here even while another thread drops the last one.
+bool bloodduck_owner_find(uint64_t id, connection_owner **out, duckdb_v2_connection_handle *handle) {
+    lock(&sessions_lock);
+    connection_owner *owner = sessions;
+    while (owner && owner->id != id) owner = owner->next;
+    size_t refs = owner ? atomic_load(&owner->refs) : 0;
+    while (refs && !atomic_compare_exchange_weak(&owner->refs, &refs, refs + 1)) {}
+    unlock(&sessions_lock);
+    if (!refs) return false;
+    *out = owner;
+    *handle = owner->handle;
+    return true;
+}
+
+void bloodduck_child_retain(connection_owner *owner) {
+    bloodduck_owner_retain(owner);
+    atomic_fetch_add_explicit(&owner->children, 1, memory_order_release);
+}
+
+// Call after destroying the child's native handles. The release store publishes
+// that work to the next thread that enters.
+void bloodduck_child_release(connection_owner *owner) {
+    atomic_fetch_sub_explicit(&owner->children, 1, memory_order_release);
+    bloodduck_owner_release(owner);
+}
+
+// Claim the connection for this thread, or refuse while another thread holds
+// children. Only the connection's sole user or a thread with a child calls
+// this, so nobody else can read or write home once children is zero. Moving a
+// connection between threads goes through a channel, which orders home too.
+// This needs a Blood task to stay on one thread: see the affinity test.
+bool bloodduck_enter(connection_owner *owner) {
+    if (atomic_load_explicit(&owner->children, memory_order_acquire))
+        return atomic_load_explicit(&owner->home, memory_order_relaxed) == thread_key();
+    atomic_store_explicit(&owner->home, thread_key(), memory_order_relaxed);
+    return true;
 }
 
 int32_t bloodduck_bind_bytes(duckdb_v2_factory_handle factory, bool blob, const uint8_t *bytes,

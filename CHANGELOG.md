@@ -17,3 +17,15 @@ Nothing has been released yet. Version 0.1.0 is unreleased: there is no release 
 - Experimental private S3 reads through presigned GET links and temporary credentials.
 - Grant renewal for private files.
 - Streams closed when a private grant changes.
+- Parallel queries: `fork`, `all` and `par_map` can borrow a `Database`, with one `Connection` per task.
+- `duckdb.Pool` for sharing a database between tasks with a connection limit, a timeout and shutdown.
+- `Error.is_conflict` for deciding when to retry a transaction, and the `CLOSED`, `POOL_TIMEOUT` and `CANCELLED` codes.
+
+### Changed
+
+- `Control` is a copyable reference that never keeps a database file open. Remove calls to `Control.close` and write `conn.control()?`. `interrupt` returns `false` and `progress` returns `.None` once the session has ended.
+- `Statement`, `Cursor`, `ColumnBatch` and `ArrowStream` can no longer move to another thread.
+
+### Fixed
+
+- A `SET` could still be running when the next call used its connection. Only a `SELECT` still streams. `scan` and `arrow_stream` now run any other statement to its end before returning, and report its errors themselves. Closing the result of `INSERT ... RETURNING` unread no longer rolls the insert back.

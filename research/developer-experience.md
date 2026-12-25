@@ -39,10 +39,10 @@ Call `duckdb.enable_json()?` or `duckdb.enable_parquet()?` before opening the fi
 
 ### Lifetimes and concurrency
 
-- Open each database file once and call `db.connect()?` per worker. Connections share committed database state and keep their own settings and temporary tables. The shared engine environment checks duplicate opens through canonical paths. Avoid hard links, bind mounts and other aliases to the same file.
-- Use one active query per connection. Drain or close a cursor or Arrow reader before issuing another query. Serialize operations using that session, including executions through separate prepared handles. A separate control handle can monitor or interrupt an active query.
-- Close each linear handle exactly once. Connections keep their instance alive after `Database.close`. Statements, cursors, Arrow readers, column batches and controls retain the session they need. A file can remain open until the last handle is closed.
-- A failed operation returns an owned `duckdb.Error` with `code` and `message`. Positive codes come from the [pinned v2 API](../pkg/duckdb/src/duckdb/duckdb_v2.h). Negative codes identify local failures, including invalid arguments and unsupported conversions (`-2`).
+- Open each database file once. Tasks can borrow `db`, and each calls `db.connect()?` for itself ([parallel queries](../docs/native-guide.md#run-queries-in-parallel)). Connections share committed database state and keep their own settings and temporary tables. The shared engine environment checks duplicate opens through canonical paths. Avoid hard links, bind mounts and other aliases to the same file.
+- Use one active query per connection. Drain or close a cursor or Arrow reader before issuing another query. Serialize operations using that session, including executions through separate prepared handles. A control in another task can monitor or interrupt an active query.
+- Close each linear handle exactly once. Connections keep their instance alive after `Database.close`. Statements, cursors, Arrow readers and column batches retain the session they need. A file can remain open until the last handle is closed.
+- A failed operation returns an owned `duckdb.Error` with `code` and `message`. Positive codes come from the [pinned v2 API](../pkg/duckdb/src/duckdb/duckdb_v2.h). Negative codes identify local failures, including invalid arguments and unsupported conversions (`-2`), a closed pool (`-6`), a pool timeout (`-7`) and a cancelled wait (`-8`).
 
 ## Choose the result shape
 
@@ -224,6 +224,6 @@ Row and column indices start at zero. `column_count()`, `column_name(i)?` and `c
 - `copy_i64(col, mut buffer)?` fills a caller-owned slice in one call and rejects NULLs or insufficient capacity before writing.
 - `value(row, col)?` copies one cell. `collect()?` advances and consumes the remaining chunks. Call it before the first advance for all rows.
 
-Use `let control = conn.control()` and `defer duckdb.Control.close(move control)` to monitor a long-running query from a separate worker. `control.progress()?` returns `duckdb.Progress { percentage: f64, processed: u64, total: u64 }`; only its `percentage` field is `-1` when unavailable. Enable `enable_progress_bar` for progress tracking. `control.interrupt()?` targets the current operation on the session, returns unit, and fails only on error. Coordinate cancellation before reusing the connection.
+Use `let control = conn.control()?` to monitor a long-running query from another task. The control is copyable, needs no close and does not keep the session open. `control.progress()?` returns `.Some(duckdb.Progress { percentage: f64, processed: u64, total: u64 })`; only its `percentage` field is `-1` when unavailable. Enable `enable_progress_bar` for progress tracking. `control.interrupt()?` targets the current operation on the session and returns `true`. Once the session has ended they return `.None` and `false`. Coordinate cancellation before reusing the connection.
 
 For typed queries see [Blood SQL](../pkg/sql-duckdb/README.md). For columnar interchange see [Arrow](../pkg/arrow/README.md). The native driver has no dependency on either adapter.

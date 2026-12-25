@@ -8,7 +8,7 @@ This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0
 
 | Layer | Type | Code / shape |
 | --- | --- | --- |
-| Native driver (`duckdb`) | `duckdb.Error` | `code: i32`, `message: str`. Local errors use `code = -2`; positive codes come from DuckDB v2 ([duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h)). |
+| Native driver (`duckdb`) | `duckdb.Error` | `code: i32`, `message: str`. Local errors use `-2`, or `CLOSED` (`-6`), `POOL_TIMEOUT` (`-7`) and `CANCELLED` (`-8`) for [pools](#pools-and-parallel-tasks); positive codes come from DuckDB v2 ([duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h)). |
 | SQL adapter (`duckdb.sql`) | `sql.Error` | Mapped variants (`Busy`, `Connection`, `Decode`, `Syntax { at: 0 }`, `Transaction`, `Constraint`, `Usage`, `Internal`). Inspect the last native error with `Diagnostics.last_error()`. |
 | Arrow adapter (`duckdb.arrow`) | `duckdb.Error` or `arrow.Error` | Local driver/layout errors use `duckdb.Error` with `code = -2`. |
 | Browser Blood client (`duckdb.web`) | `duckdb.web.Error` (local) / `.Failed(str)` (host) | Local checks fail before sending; host and DuckDB failures arrive as `.Failed(message)` (truncated to 4,096 characters). |
@@ -49,7 +49,7 @@ test "errors guide: inspect DuckDB and local error codes" {
 
 ## Setup, linking, and extensions
 
-Native validation messages written by the client return `duckdb.Error` with `code = -2`. A call that fails without DuckDB error text keeps its original code and reports `"DuckDB call failed ($code)"`, as described in the next table. Where a quoted message shows a Blood interpolation token such as `$code`, `$arity`, `$expected`, `$supplied`, `$name`, `$col`, `$kind`, `$fmt`, or `${field.name}`, the actual runtime value replaces the token (for example `"Expected 1 bound parameter(s), got 0"`).
+Native validation messages written by the client return `duckdb.Error` with `code = -2`, except the pool codes [below](#pools-and-parallel-tasks). A call that fails without DuckDB error text keeps its original code and reports `"DuckDB call failed ($code)"`, as described in the next table. Where a quoted message shows a Blood interpolation token such as `$code`, `$arity`, `$expected`, `$supplied`, `$name`, `$col`, `$kind`, `$fmt`, or `${field.name}`, the actual runtime value replaces the token (for example `"Expected 1 bound parameter(s), got 0"`).
 
 | Message | Trigger | Fix |
 | --- | --- | --- |
@@ -86,8 +86,24 @@ Native validation messages written by the client return `duckdb.Error` with `cod
 | `"Cannot issue transaction control inside tx"` | Running transaction control, `EXPLAIN`, or a `PRAGMA` wrapper (statement kind 17, such as `IMPORT DATABASE`) inside `tx`. Assignments such as `PRAGMA threads=1` may be classified as settings and allowed. | Let `tx` manage begin/commit/rollback. Run `EXPLAIN` and `PRAGMA` wrappers outside `tx`. |
 | `"Cannot prepare transaction control SQL"` | Passing transaction control, `EXPLAIN`, or a `PRAGMA` wrapper (statement kind 17, such as `IMPORT DATABASE`) to `conn.prepare`. | Execute those statements directly with `conn.exec` outside `tx`. |
 | `"Rollback failed. Close this connection and open another."` | Cleanup rollback inside `tx` failed; the connection is poisoned. | Close the `Connection` and open a new one with `db.connect()?`. |
-| DuckDB code `6002` containing `"Failed to commit"` | Write conflict at commit time (for example duplicate primary key). | The guard rolls back and leaves the connection reusable; retry or report the conflict. |
+| DuckDB code `6002` containing `"Failed to commit"` | Write conflict at commit time (for example duplicate primary key). | The guard rolls back and leaves the connection reusable. Retry if `e.is_conflict()`; otherwise report it. |
 | DuckDB code `6002` containing `"cannot rollback - no transaction is active"` | Manual `ROLLBACK` when no transaction is active. | Use `conn.rollback_if_active()?` to ignore only this condition. |
+
+## Pools and parallel tasks
+
+Codes are `-2` unless shown.
+
+| Code or message | Trigger | Fix |
+| --- | --- | --- |
+| `CLOSED` (`-6`) `"The pool is closed"` | A checkout during or after `Pool.shutdown`. | Stop the worker, or open the database again. |
+| `POOL_TIMEOUT` (`-7`) `"No pooled connection became free in $ms ms"` | Every connection stayed in use. A nested checkout on a full pool also ends here. | Shorten checkouts, raise `max_connections` or `acquire_timeout_ms`, or pass the connection down instead of nesting. |
+| `CANCELLED` (`-8`) `"Cancelled while waiting for a pooled connection"` | The scope was cancelled during the wait. | Let the task end. |
+| `"The checkout body replaced its connection"` | The `Pool.with` body swapped another connection into place. | Use the connection you were given. |
+| `"The checkout ended with an open transaction, which was rolled back"` | The `Pool.with` body ran `BEGIN` and returned without `COMMIT`. | Use `conn.tx`. |
+| `"Expected max_connections in 1..65536"` | `PoolConfig.max_connections` is out of range. | Use a value in the range. The default is 8. |
+| `"Close the statements, cursors, batches and streams of this connection before using it on another thread."` | A connection moved to another task while something made from it stayed open. | Close those handles before moving the connection, or give each task its own. |
+| Compiler error `worker_violation` | A task borrows a `Connection`, `Statement`, `Cursor`, `ColumnBatch` or `ArrowStream`. | Borrow the `Database` or a `Pool` and connect inside the task. |
+| DuckDB code `6002` where `e.is_conflict()` is true | Two transactions changed the same data. | [Run the whole transaction again](native-guide.md#retry-conflicts). |
 
 ## Prepared statements, values, and nested types
 

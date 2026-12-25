@@ -159,14 +159,13 @@ test "interrupt an active stream and reuse its connection" {
         defer Database.close(move db)
         let conn = db.connect()?
         defer Connection.close(move conn)
-        let control = conn.control()
-        defer Control.close(move control)
+        let control = conn.control()?
         {
             let c = conn.scan("SELECT * FROM range(1000000000)")?
             defer Cursor.close(move c)
             assert c.next()?
-            let _ = control.progress()?
-            control.interrupt()?
+            assert control.progress()?.is_some()
+            assert control.interrupt()?
             assert (try c.next()) is .Err(_)
         }
         assert conn.scalar_i64("SELECT 42::BIGINT")? == 42

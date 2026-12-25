@@ -1,12 +1,11 @@
 namespace duckdb
 
-/// Keep this handle outside a running statement for progress and cancellation.
-/// It targets the connection's current query, including any subsequent query.
-pub linear struct Control {
-    priv owner: u64
-    priv env: u64
-    priv handle: u64
-}
+/// Watch or stop a connection from another task. It targets the query running now,
+/// including any later one. It holds a number that is never reused, so copies are
+/// safe and it does not keep the connection or its file open. Once the connection
+/// and everything made from it have closed, the control is stale and does nothing.
+@derive(Copy)
+pub struct Control { priv id: u64 }
 
 @derive(Copy)
 pub struct Progress {
@@ -15,29 +14,35 @@ pub struct Progress {
     pub total: u64
 }
 
-pub fn Connection.control(conn: Connection) -> Control needs { Engine } {
-    Engine.retain(conn.env)
-    Engine.owner_retain(conn.owner)
-    Control { owner: conn.owner, env: conn.env, handle: conn.handle }
-}
-
-pub fn Control.close(move control: Control) needs { Engine } {
-    let Control { owner, env, .. } = move control
-    Engine.owner_release(owner)
-    Engine.release(env)
-}
-
-pub fn Control.interrupt(control: Control) needs { Engine } fails { Error } {
+pub fn Connection.control(conn: Connection) -> Control needs { Engine } fails { Error } {
+    let id: u64 = 0
     let err: u64 = 0
-    checked(Engine.interrupt(control.handle, mut err), mut err)?
+    checked(Engine.owner_token(conn.owner, conn.env, mut id), mut err)?
+    Control { id }
 }
 
-/// A percentage of -1 means progress is unavailable. Enable enable_progress_bar for tracking.
-pub fn Control.progress(control: Control) -> Progress needs { Engine } fails { Error } {
+/// Interrupt the current query, if any. Returns false once stale.
+pub fn Control.interrupt(control: Control) -> bool needs { Engine } fails { Error } {
+    let owner: u64 = 0
+    let handle: u64 = 0
+    if !Engine.owner_find(control.id, mut owner, mut handle) { return false }
+    defer Engine.owner_release(owner)
+    let err: u64 = 0
+    checked(Engine.interrupt(handle, mut err), mut err)?
+    true
+}
+
+/// None once stale. A percentage of -1 means progress is unavailable.
+/// Enable enable_progress_bar for tracking.
+pub fn Control.progress(control: Control) -> Option<Progress> needs { Engine } fails { Error } {
+    let owner: u64 = 0
+    let handle: u64 = 0
+    if !Engine.owner_find(control.id, mut owner, mut handle) { return .None }
+    defer Engine.owner_release(owner)
     let percentage: f64 = 0.0
     let processed: u64 = 0
     let total: u64 = 0
     let err: u64 = 0
-    checked(Engine.progress(control.handle, mut percentage, mut processed, mut total, mut err), mut err)?
-    Progress { percentage, processed, total }
+    checked(Engine.progress(handle, mut percentage, mut processed, mut total, mut err), mut err)?
+    .Some(Progress { percentage, processed, total })
 }

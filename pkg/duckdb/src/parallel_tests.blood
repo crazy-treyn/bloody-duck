@@ -1,0 +1,285 @@
+namespace duckdb
+
+priv fn par_sum(db: Database, remainder: i64) -> i64 needs { Engine } fails { Error } {
+    let conn = db.connect()?
+    defer Connection.close(move conn)
+    conn.scalar_i64_params("SELECT sum(i)::BIGINT FROM nums WHERE i % 2 = ?", [.Int(remainder)])?
+}
+
+test "forks borrow one database" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE nums AS SELECT i FROM range(1000000) t(i)")?
+        let (even, odd) = all { par_sum(db, 0)?, par_sum(db, 1)? }
+        assert even == 249999500000
+        assert odd == 250000000000
+    }
+}
+
+test "par_map runs one connection per input" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE nums AS SELECT i FROM range(1000) t(i)")?
+        let inputs: Vec<i64> = [0, 1, 0, 1, 0, 1, 0, 1]
+        let sums = std.tasks.par_map(inputs.view_of(), |k: i64| try par_sum(db, k))
+        let total: i64 = 0
+        for sum in move sums { total += sum? }
+        assert total == 4 * 499500
+    }
+}
+
+// An interrupt before the query starts has no effect, so repeat it.
+priv fn control_until(control: Control, done: std.sync.Atomic<bool>) needs { Engine, std.tasks.Tasks } fails { Error } {
+    while !done.load(.SeqCst) {
+        let _ = control.progress()?
+        let _ = control.interrupt()?
+        let _ = try std.tasks.sleep(std.time.nanos(100000))
+    }
+}
+
+priv fn stop_long_query(db: Database) -> Control needs { Engine, std.tasks.Tasks } fails { Error } {
+    let conn = db.connect()?
+    defer conn.close()
+    let control = conn.control()?
+    let done = std.sync.Atomic.new<bool>(false)
+    let result: Result<i64, Error> = scope {
+        let watcher = fork { control_until(control, done)? }
+        let result = try conn.scalar_i64("SELECT sum(sqrt(i))::BIGINT FROM range(100000000000) t(i)")
+        done.store(true, .SeqCst)
+        assert std.tasks.Task.join(move watcher).is_ok()
+        result
+    }
+    assert result is .Err(e) && e.message.contains("nterrupt")
+    // The session stays usable, and an idle interrupt does not linger.
+    assert control.interrupt()?
+    assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+    control
+}
+
+test "a control stops a query from another task and then goes stale" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let db = open_memory()?
+        defer db.close()
+        let stale = stop_long_query(db)?
+        assert !stale.interrupt()? && stale.progress()?.is_none()
+        // A new connection may reuse the memory but never the number.
+        let next = db.connect()?
+        defer next.close()
+        let live = next.control()?
+        assert !stale.interrupt()? && live.interrupt()?
+    }
+}
+
+// Follow whichever connection was opened last, for as long as it is live.
+priv fn follow(id: std.sync.Atomic<u64>, done: std.sync.Atomic<bool>) -> u64 needs { Engine } fails { Error } {
+    let reached: u64 = 0
+    while !done.load(.SeqCst) {
+        let control = Control { id: id.load(.SeqCst) }
+        if control.interrupt()? { reached += 1 }
+        let _ = control.progress()?
+    }
+    reached
+}
+
+priv fn reopen(db: Database, id: std.sync.Atomic<u64>) needs { Engine } fails { Error } {
+    for round in 0..200 {
+        let conn = db.connect()?
+        defer conn.close()
+        id.store(conn.control()?.id, .SeqCst)
+        if round % 2 == 0 { continue }
+        match try conn.scalar_i64("SELECT 42::BIGINT") {
+            .Ok(n) => assert n == 42,
+            .Err(e) => assert e.message.contains("nterrupt"),
+        }
+    }
+}
+
+test "controls race with closing connections" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let db = open_memory()?
+        defer db.close()
+        let id = std.sync.Atomic.new<u64>(0)
+        let done = std.sync.Atomic.new<bool>(false)
+        let (result, a, b) = scope {
+            let a = fork { follow(id, done)? }
+            let b = fork { follow(id, done)? }
+            let result = try reopen(db, id)
+            done.store(true, .SeqCst)
+            (result, std.tasks.Task.join(move a), std.tasks.Task.join(move b))
+        }
+        result?
+        // On one worker the forks run only after the last connection closed.
+        assert a? + b? > 0 || std.tasks.Tasks.width() < 3
+        assert !Control { id: id.load(.SeqCst) }.interrupt()?
+    }
+}
+
+priv fn par_worker(db: Database, jobs: std.sync.Channel<i64>, out: std.sync.Channel<i64>) -> u64 needs { Engine } fails { Error } {
+    let conn = db.connect()?
+    defer Connection.close(move conn)
+    let stmt = conn.prepare("SELECT ($1 * $1)::BIGINT")?
+    defer Statement.close(move stmt)
+    let served: u64 = 0
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return served }
+        assert out.send(stmt.scalar_i64([.Int(job)])?).is_ok()
+        served += 1
+    }
+}
+
+test "long-lived workers drain a channel" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let jobs = std.sync.Channel.new<i64>(0)
+        defer std.sync.Channel.release(move jobs)
+        let out = std.sync.Channel.new<i64>(0)
+        defer std.sync.Channel.release(move out)
+        for i in 0..100 { assert jobs.send(i.to_i64()).is_ok() }
+        std.sync.Channel.close(jobs)
+        let (a, b, c) = all { par_worker(db, jobs, out)?, par_worker(db, jobs, out)?, par_worker(db, jobs, out)? }
+        assert a + b + c == 100
+        let total: i64 = 0
+        for _ in 0..100 { total += out.recv()? }
+        assert total == 328350
+    }
+}
+
+// Temporary tables show that the same session arrives.
+priv fn par_connect(db: Database) -> Connection needs { Engine } fails { Error } {
+    let conn = db.connect()?
+    errdefer Connection.close(move conn)
+    let _ = conn.exec("CREATE TEMP TABLE local AS SELECT * FROM range(7)")?
+    conn
+}
+
+priv fn par_move(ch: std.sync.Channel<Connection>, move conn: Connection) needs { Engine } {
+    match ch.send(move conn) {
+        .Ok(_) => ()
+        .Err(.Full { item }) | .Err(.Closed { item }) => Connection.close(move item)
+    }
+}
+
+priv fn par_take(ch: std.sync.Channel<Connection>, back: std.sync.Channel<Connection>) -> i64 needs { Engine } fails { Error } {
+    let conn = ch.recv() catch { std.sync.ChannelClosed { .. } => fail invalid("Closed") }
+    // Either way the connection goes back to the parent.
+    let answer = try conn.scalar_i64("SELECT count(*)::BIGINT FROM local")
+    par_move(back, move conn)
+    answer?
+}
+
+test "a connection moves to a worker and back" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let there = std.sync.Channel.new<Connection>(1)
+        defer std.sync.Channel.close_drain(move there) { move c => Connection.close(move c) }
+        let back = std.sync.Channel.new<Connection>(1)
+        defer std.sync.Channel.close_drain(move back) { move c => Connection.close(move c) }
+
+        par_move(there, par_connect(db)?)
+        let rows = scope {
+            let task = fork { par_take(there, back)? }
+            std.tasks.Task.join(move task)
+        }
+        assert rows? == 7
+        let returned = back.recv()?
+        defer Connection.close(move returned)
+        assert returned.scalar_i64("SELECT count(*)::BIGINT FROM local")? == 7
+    }
+}
+
+priv fn par_wrong_thread(e: Error) -> bool { e.message.contains("on another thread") }
+
+priv fn par_refused(ch: std.sync.Channel<Connection>, back: std.sync.Channel<Connection>, tried: std.sync.Atomic<bool>) -> bool needs { Engine } fails { std.sync.ChannelClosed } {
+    let conn = ch.recv()?
+    let refused: u64 = 0
+    for _ in 0..100 {
+        if (try conn.exec("SELECT 1")) is .Err(e) && par_wrong_thread(e) { refused += 1 }
+        if (try conn.exec_script("SELECT 1")) is .Err(e) && par_wrong_thread(e) { refused += 1 }
+        if (try conn.rollback_if_active()) is .Err(e) && par_wrong_thread(e) { refused += 1 }
+    }
+    par_move(back, move conn)
+    tried.store(true, std.sync.Ordering.Release)
+    refused == 300
+}
+
+test "a connection with an open statement stays on its thread" {
+    provide { Engine, std.tasks.PoolTasks } {
+        // A single worker would run the fork here, on the statement's thread.
+        if std.tasks.Tasks.width() < 2 { return }
+        let db = open_memory()?
+        defer Database.close(move db)
+        let there = std.sync.Channel.new<Connection>(1)
+        defer std.sync.Channel.close_drain(move there) { move c => Connection.close(move c) }
+        let back = std.sync.Channel.new<Connection>(1)
+        defer std.sync.Channel.close_drain(move back) { move c => Connection.close(move c) }
+        let tried = std.sync.Atomic.new<bool>(false)
+        let conn = db.connect()?
+        let stmt = conn.prepare("SELECT 42::BIGINT") catch { Error { code, message } => {
+            Connection.close(move conn)
+            fail Error { code, message }
+        } }
+        par_move(there, move conn)
+        let refused = scope {
+            let task = fork { par_refused(there, back, tried)? }
+            // The statement works here while the worker holds the connection.
+            // Joining only afterwards also keeps the fork off this thread.
+            while !tried.load(std.sync.Ordering.Acquire) { let _ = try stmt.scalar_i64([]) }
+            std.tasks.Task.join(move task)
+        }
+        let answer = try stmt.scalar_i64([])
+        Statement.close(move stmt)
+        assert refused?
+        assert answer? == 42
+        // Closing the last statement releases the connection to any thread.
+        let returned = back.recv()?
+        par_move(there, move returned)
+        let rows = scope {
+            let task = fork { par_moved(there)? }
+            std.tasks.Task.join(move task)
+        }
+        assert rows? == 42
+    }
+}
+
+priv fn par_moved(ch: std.sync.Channel<Connection>) -> i64 needs { Engine } fails { Error } {
+    let conn = ch.recv() catch { std.sync.ChannelClosed { .. } => fail invalid("Closed") }
+    defer Connection.close(move conn)
+    conn.scalar_i64("SELECT 42::BIGINT")?
+}
+
+priv fn par_write(db: Database, worker: i64) -> u64 needs { Engine } fails { Error } {
+    let conn = db.connect()?
+    defer Connection.close(move conn)
+    let written: u64 = 0
+    for round in 0..5 {
+        let n = conn.tx { tx: Connection =>
+            let a = tx.exec_params("INSERT INTO log SELECT $1, i FROM range(100) t(i)", [.Int(worker)])?
+            a + tx.exec_params("UPDATE totals SET n = n + 100 WHERE worker = $1", [.Int(worker)])?
+        }?
+        written += n
+    }
+    written
+}
+
+test "several writers commit their own transactions" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE log(worker BIGINT, i BIGINT)")?
+        let _ = conn.exec("CREATE TABLE totals AS SELECT i AS worker, 0::BIGINT AS n FROM range(4) t(i)")?
+        let (a, b, c, d) = all { par_write(db, 0)?, par_write(db, 1)?, par_write(db, 2)?, par_write(db, 3)? }
+        assert a + b + c + d == 4 * 5 * 101
+        assert conn.scalar_i64("SELECT count(*)::BIGINT FROM log")? == 2000
+        assert conn.scalar_i64("SELECT count(*)::BIGINT FROM totals WHERE n = 500")? == 4
+    }
+}

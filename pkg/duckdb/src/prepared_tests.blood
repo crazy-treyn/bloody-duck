@@ -219,3 +219,90 @@ test "prepared scan retains all storage until the last chunk is consumed" {
         assert total == 4999950000
     }
 }
+
+// ThreadSanitizer reports this when a SET is still running after scan returns.
+test "a scanned SET has finished before the next parse" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        for i in 0..50 {
+            let c = conn.scan("SET preserve_identifier_case = 'true'")?
+            defer Cursor.close(move c)
+            assert !conn.is_transaction_control("SELECT 1")?
+            assert !c.next()?
+            let s = conn.arrow_stream("SET preserve_identifier_case = 'true'", 128)?
+            defer ArrowStream.close(move s)
+            assert !conn.is_transaction_control("SELECT 1")?
+        }
+        let arrow = try conn.arrow_stream("SET search_path = 'missing_schema'", 128)
+        match move arrow {
+            .Ok(s) => { ArrowStream.close(move s); assert false }
+            .Err(e) => { assert e.message.contains("missing_schema") }
+        }
+        let failed = try conn.scan("SET search_path = 'missing_schema'")
+        match move failed {
+            .Ok(c) => { Cursor.close(move c); assert false }
+            .Err(e) => { assert e.message.contains("missing_schema") }
+        }
+        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+    }
+}
+
+// EXPLAIN ANALYZE returns rows and still runs the SET. Before the fix it could
+// still be running here: prepare refused, and ThreadSanitizer reported parse.
+test "a scanned statement that is not a SELECT has finished before the next parse" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        for i in 0..20 {
+            let c = conn.scan("EXPLAIN ANALYZE SET preserve_identifier_case = 'true'")?
+            defer Cursor.close(move c)
+            let stmt = conn.prepare("SELECT 42::BIGINT")?
+            defer Statement.close(move stmt)
+            assert stmt.scalar_i64([])? == 42
+            assert c.next()?
+            assert c.row_count() == 1
+            assert !c.next()?
+            let s = conn.arrow_stream("EXPLAIN ANALYZE SET preserve_identifier_case = 'true'", 0)?
+            defer ArrowStream.close(move s)
+            assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+            assert s.advance()? == 1
+            assert s.advance()? == 0
+        }
+        let failed = try conn.scan("EXPLAIN ANALYZE SET search_path = 'missing_schema'")
+        match move failed {
+            .Ok(c) => { Cursor.close(move c); assert false }
+            .Err(e) => { assert e.message.contains("missing_schema") }
+        }
+        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+    }
+}
+
+// A SELECT keeps streaming. DuckDB allows describe meanwhile and refuses prepare.
+test "a connection can describe while a SELECT cursor is open" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let c = conn.scan("SELECT i FROM range(1000000) t(i)")?
+        defer Cursor.close(move c)
+        let total: u64 = 0
+        while c.next()? {
+            total += c.row_count()
+            if total < 100000 {
+                assert conn.describe("SELECT 1::BIGINT AS n")?.columns[0].name == "n"
+                let refused = try conn.prepare("SELECT 1")
+                match move refused {
+                    .Ok(stmt) => { Statement.close(move stmt); assert false }
+                    .Err(e) => { assert !e.message.is_empty() }
+                }
+            }
+        }
+        assert total == 1000000
+    }
+}

@@ -279,15 +279,14 @@ test "cancellation preserves current borrowed array but stops subsequent reads" 
         defer duckdb.Database.close(move db)
         let conn = db.connect()?
         defer duckdb.Connection.close(move conn)
-        let control = conn.control()
-        defer duckdb.Control.close(move control)
+        let control = conn.control()?
         {
             let reader = query(mut conn, "SELECT * FROM range(1000000000)", 2048)?
             defer Reader.close(move reader)
             let .Some(batch) = reader.next_view()? else { assert false; return }
             let col = batch.column(0)?
             let original = col.sum_i64()?
-            control.interrupt()?
+            assert control.interrupt()?
             assert col.sum_i64()? == original
             assert unable_to_advance(mut reader)
             let failed: Option<Option<arrow.RecordBatch>> = try reader.next_batch()

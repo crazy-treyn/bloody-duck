@@ -35,10 +35,10 @@ REQUIRED = {
     "pkg/duckdb/skills/duckdb-blood": "SKILL.md",
     "pkg/duckdb/skills/duckdb-blood/agents": "openai.yaml",
     "pkg/duckdb/src": (
-        "arrow.c arrow_bridge.blood bridge.c bulk.blood bulk.c client.blood columns.c control.blood "
+        "arrow.c arrow_bridge.blood bridge.c bridge.h bulk.blood bulk.c client.blood columns.c control.blood "
         "describe.blood engine.blood extensions.blood json.c nested.blood nested.c params.c "
-        "parquet.c prepared.blood rows.blood transaction.blood values.blood "
-        "bulk_tests.blood client_tests.blood describe_tests.blood guard_tests.blood nested_tests.blood "
+        "parquet.c pool.blood prepared.blood rows.blood transaction.blood values.blood "
+        "affinity_tests.blood bulk_tests.blood client_tests.blood describe_tests.blood guard_tests.blood nested_tests.blood parallel_tests.blood pool_tests.blood "
         "prepared_tests.blood rows_tests.blood transaction_tests.blood values_tests.blood vector_tests.blood"
     ),
     "pkg/duckdb/src/duckdb": "LICENSE duckdb_static_extension.h duckdb_v2.h",
@@ -51,7 +51,7 @@ REQUIRED = {
         "test-consumer.sh test-docs.sh test-engine-tsan.sh test-native.sh test-ownership.sh test.sh verify-release.sh "
         "shared-clang static-clang windows-clang.c with-duckdb.ps1 with-duckdb.sh"
     ),
-    "tests": "arrow_layout.c bulk.c installation.py native_bundle.py native_stress.c vector_views.c windows-install.ps1",
+    "tests": "arrow_layout.c bulk.c control.c installation.py native_bundle.py native_stress.c vector_views.c windows-install.ps1",
     "tests/consumer": "main.blood package.blood.in",
     "web": "README.md package.json package-lock.json package.lock workspace.blood",
     "web/checks": (

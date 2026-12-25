@@ -3,6 +3,7 @@ namespace duckdb
 /// A reusable statement retains its session until closed. Bind every distinct
 /// parameter on each execution. Missing values never read session variables.
 pub linear struct Statement {
+    priv pin: std.Pinned = std.Pinned {}
     priv handle: u64
     priv owner: u64
     priv env: u64
@@ -23,14 +24,14 @@ pub fn Connection.prepare(conn: Connection, sql: str) -> Statement needs { Engin
     checked(Engine.factory(conn.handle, mut factory, mut err), mut err)?
     checked(Engine.prepare(conn.handle, parsed, false, mut handle, mut err), mut err)?
     Engine.retain(conn.env)
-    Engine.owner_retain(conn.owner)
+    Engine.child_retain(conn.owner)
     Statement { handle, owner: conn.owner, env: conn.env, factory, arity }
 }
 
 pub fn Statement.close(move stmt: Statement) needs { Engine } {
     let Statement { handle, owner, env, .. } = move stmt
     let _ = Engine.free_prepared(mut handle)
-    Engine.owner_release(owner)
+    Engine.child_release(owner)
     Engine.release(env)
 }
 

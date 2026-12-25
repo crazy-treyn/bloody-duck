@@ -2,7 +2,7 @@
 
 An experimental embedded client for Blood 0.0.22 using DuckDB 2.0.1’s v2 C API, including unstable functions. The [platform packages](https://github.com/crazy-treyn/duckdb-blood#install-in-your-application) include the compiled DuckDB engine. Add the package with `blood pkg add` and `--allow-ffi`, then use ordinary `blood run`, `blood test` and `blood build --release` commands.
 
-Provide `duckdb.Engine` and use `duckdb.open_memory()?` or `duckdb.open(path)?`. Create a connection per concurrent worker with `db.connect()?` and close each linear handle with `defer`. Use prepared parameters for application data.
+Provide `duckdb.Engine` and use `duckdb.open_memory()?` or `duckdb.open(path)?`. Close each linear handle with `defer`. For parallel queries let tasks borrow `db` and give each its own `db.connect()?`, or share a `duckdb.Pool`. Use prepared parameters for application data.
 
 The [agent skill](skills/duckdb-blood/SKILL.md) travels with the package. Find it under `skills/duckdb-blood/SKILL.md` in the `cache_path` printed by `blood pkg info duckdb --json`.
 

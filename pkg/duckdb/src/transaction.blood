@@ -1,6 +1,9 @@
 namespace duckdb
 
 priv fn ensure_session(owner: u64) needs { Engine } fails { Error } {
+    if !Engine.enter(owner) {
+        fail invalid("Close the statements, cursors, batches and streams of this connection before using it on another thread.")
+    }
     if Engine.poisoned(owner) { fail invalid("Rollback failed. Close this connection and open another.") }
 }
 
@@ -13,20 +16,26 @@ priv fn reserve_session(owner: u64) needs { Engine } fails { Error } {
 
 /// Roll back a manually started transaction if one is still active. After
 /// a failed COMMIT, DuckDB may already have rolled back the transaction.
-/// v2 has no autocommit getter or distinct status for this one diagnostic.
 pub fn Connection.rollback_if_active(conn: Connection) needs { Engine } fails { Error } {
-    let _ = conn.exec("ROLLBACK") catch {
-        Error { code, message } => {
-            if code == 6002 && message.contains("cannot rollback - no transaction is active") { return }
-            fail Error { code, message: move message }
-        }
-    }
+    let _ = end_transaction(conn)?
+}
+
+// True if there was a transaction to roll back. v2 has no autocommit getter or
+// distinct status for this one diagnostic.
+priv fn end_transaction(conn: Connection) -> bool needs { Engine } fails { Error } {
+    let active = try conn.exec("ROLLBACK")
+    if active is .Err(e) && !no_transaction(e) { fail e.clone() }
+    conn.touched.set(false)
+    active is .Ok(_)
+}
+
+priv fn no_transaction(e: Error) -> bool {
+    e.code == 6002 && e.message.contains("cannot rollback - no transaction is active")
 }
 
 priv fn rollback_guard(mut conn: Connection) needs { Engine } {
     conn.in_tx = false
-    let result = try conn.rollback_if_active()
-    if result is .Err(_) { Engine.poison(conn.owner) }
+    if (try conn.rollback_if_active()) is .Err(_) { Engine.poison(conn.owner) }
 }
 
 /// Commit on normal return. Roll back on propagated errors while preserving
@@ -48,5 +57,6 @@ pub fn Connection.tx<T>(
     let _ = conn.exec("SELECT 1")?
     conn.in_tx = false
     let _ = conn.exec("COMMIT")?
+    conn.touched.set(false)
     value
 }

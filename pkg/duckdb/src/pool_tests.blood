@@ -1,0 +1,370 @@
+namespace duckdb
+
+@derive(Copy, Show)
+priv struct Refused { id: u64 }
+
+priv struct Gauge {
+    now: std.sync.Atomic<u64>
+    peak: std.sync.Atomic<u64>
+}
+
+priv fn Gauge.new() -> Gauge { Gauge { now: std.sync.Atomic.new(0), peak: std.sync.Atomic.new(0) } }
+
+priv fn Gauge.enter(g: Gauge) {
+    let n = g.now.fetch_add(1, .SeqCst) + 1
+    loop (seen: u64 = g.peak.load(.SeqCst)) {
+        if n <= seen { return }
+        let (prev, won) = g.peak.compare_exchange(seen, n, .SeqCst, .SeqCst)
+        if won { return }
+        continue(prev)
+    }
+}
+
+priv fn Gauge.leave(g: Gauge) { let _ = g.now.fetch_sub(1, .SeqCst) }
+
+priv fn memory_pool(connections: u64, timeout_ms: u64) -> Pool needs { Engine } fails { Error } {
+    Pool.open(":memory:", PoolConfig { max_connections: connections, acquire_timeout_ms: timeout_ms })?
+}
+
+// Odd ids fail after writing, so half the checkouts leave through an error.
+priv fn insert_or_refuse(pool: Pool, g: Gauge, id: u64) -> u64 needs { Engine } fails { Error, Refused } {
+    pool.with { mut c: Connection =>
+        g.enter()
+        defer g.leave()
+        c.tx { tx: Connection =>
+            let _ = tx.exec_params("INSERT INTO t VALUES (?)", [.UInt(id)])?
+            if id % 2 == 1 { fail Refused { id } }
+            id
+        }?
+    }?
+}
+
+priv fn outcome(pool: Pool, g: Gauge, id: u64) -> i64 needs { Engine } {
+    try { insert_or_refuse(pool, g, id)?.to_i64() } catch {
+        Refused { id: n } => -n.to_i64(),
+        Error { .. } => std.i64.MIN,
+    }
+}
+
+test "many tasks share three slots" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let pool = memory_pool(3, 60000)?
+        defer pool.close()
+        pool.with { mut c: Connection => let _ = c.exec("CREATE TABLE t(i UBIGINT)")? }?
+        let g = Gauge.new()
+        let ids = Vec.new<u64>()
+        for i in 0..400 { ids.push(i) }
+        let got = std.tasks.par_map(ids) { id => outcome(pool, g, id) }
+        for i in 0..400 { assert got[i] == (if i % 2 == 1 { -i.to_i64() } else { i.to_i64() }) }
+        assert g.peak.load(.SeqCst) <= 3
+        assert pool.with { mut c: Connection => c.scalar_i64("SELECT sum(i)::BIGINT FROM t")? }? == 39800
+        assert pool.stats().in_use == 0 && pool.stats().opened == 402
+    }
+}
+
+test "every checkout gets a new session" {
+    provide { Engine } {
+        let pool = memory_pool(1, 0)?
+        defer pool.close()
+        pool.with { mut c: Connection => c.exec_script("CREATE TEMP TABLE secret(i INT); SET VARIABLE who = 7")? }?
+        assert pool.with { mut c: Connection =>
+            assert pool.stats().in_use == 1
+            c.scalar_i64("SELECT count(*)::BIGINT + coalesce(getvariable('who'), 0)::BIGINT FROM duckdb_tables() WHERE temporary")?
+        }? == 0
+    }
+}
+
+test "returning with an open transaction rolls back and fails" {
+    provide { Engine } {
+        let pool = memory_pool(1, 0)?
+        defer pool.close()
+        pool.with { mut c: Connection => let _ = c.exec("CREATE TABLE t(i INT)")? }?
+        let left = try pool.with { mut c: Connection => c.exec_script("BEGIN; INSERT INTO t VALUES (1)")? }
+        assert left is .Err(e) && e.message.contains("open transaction")
+        let empty = try pool.with { mut c: Connection => c.exec("BEGIN")? }
+        assert empty is .Err(e) && e.message.contains("open transaction")
+        // A failure from the body wins.
+        let failed = try pool.with { mut c: Connection =>
+            let _ = c.exec("BEGIN")?
+            fail Error { code: 77, message: "mine" }
+        }
+        assert failed is .Err(e) && e.code == 77
+        assert pool.with { mut c: Connection => c.scalar_i64("SELECT count(*)::BIGINT FROM t")? }? == 0
+        // Transactions the body finishes itself are fine.
+        pool.with { mut c: Connection => c.exec_script("BEGIN; INSERT INTO t VALUES (1); COMMIT")? }?
+        assert pool.with { mut c: Connection => c.scalar_i64("SELECT count(*)::BIGINT FROM t")? }? == 1
+    }
+}
+
+test "a failed checkout rolls back even while a statement and control outlive it" {
+    provide { Engine } {
+        let pool = memory_pool(1, 0)?
+        defer pool.close()
+        pool.with { mut c: Connection => c.exec_script("CREATE TABLE t(id INT, v INT); INSERT INTO t VALUES (1, 10)")? }?
+        let kept: Option<Statement> = .None
+        let control: Option<Control> = .None
+        let failed = try pool.with { mut c: Connection =>
+            c.exec_script("BEGIN; UPDATE t SET v = 20 WHERE id = 1")?
+            control = .Some(c.control()?)
+            let old = std.mem.replace(mut kept, .Some(c.prepare("SELECT v::BIGINT FROM t")?))
+            if move old is .Some(stmt) { stmt.close() }
+            fail Error { code: 99, message: "mine" }
+        }
+        let .Some(stmt) = move kept else { fail invalid("Expected a statement") }
+        defer stmt.close()
+        assert failed is .Err(e) && e.code == 99
+        // An abandoned transaction would make this a write conflict.
+        pool.with { mut c: Connection => let _ = c.exec("UPDATE t SET v = v + 1 WHERE id = 1")? }?
+        assert stmt.scalar_i64([])? == 11
+        let .Some(live) = control else { fail invalid("Expected a control") }
+        assert live.interrupt()?
+    }
+}
+
+test "a substituted connection keeps its transaction" {
+    provide { Engine } {
+        let pool = memory_pool(1, 0)?
+        defer pool.close()
+        let other = open_memory()?
+        defer other.close()
+        let mine = other.connect()?
+        defer mine.close()
+        mine.exec_script("CREATE TABLE there(i INT); BEGIN; INSERT INTO there VALUES (1)")?
+        // The statement keeps the session open after the pool closes the connection.
+        let there = mine.prepare("SELECT count(*)::BIGINT FROM there")?
+        defer there.close()
+        let swapped = try pool.with { mut c: Connection =>
+            let _ = c.exec("CREATE TABLE here(i INT)")?
+            std.mem.swap(mut c, mut mine)
+        }
+        assert swapped is .Err(e) && e.message.contains("replaced its connection")
+        assert there.scalar_i64([])? == 1
+        // The pool still serves its own database.
+        assert pool.with { mut c: Connection => c.scalar_i64("SELECT count(*)::BIGINT FROM here")? }? == 0
+        assert mine.scalar_i64("SELECT count(*)::BIGINT FROM here")? == 0
+    }
+}
+
+test "a control never reaches the next checkout" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let pool = memory_pool(1, 0)?
+        defer pool.close()
+        for _ in 0..50 {
+            let old = pool.with { mut c: Connection => c.control()? }?
+            let done = std.sync.Atomic.new<bool>(false)
+            let sum = scope {
+                let t = fork { control_until(old, done)? }
+                let sum = try pool.with { mut c: Connection =>
+                    let _ = c.control()?
+                    c.scalar_i64("SELECT sum(i)::BIGINT FROM range(100000) t(i)")?
+                }
+                done.store(true, .SeqCst)
+                assert std.tasks.Task.join(move t).is_ok()
+                sum
+            }
+            assert sum? == 4999950000
+            assert !old.interrupt()?
+        }
+    }
+}
+
+test "a nested checkout times out instead of deadlocking" {
+    provide { Engine } {
+        let pool = memory_pool(1, 20)?
+        defer pool.close()
+        let code = pool.with { mut _c: Connection =>
+            let inner = try pool.with { mut c: Connection => c.scalar_i64("SELECT 1::BIGINT")? }
+            match inner { .Ok(_) => 0, .Err(e) => e.code }
+        }?
+        assert code == POOL_TIMEOUT
+        assert pool.with { mut c: Connection => c.scalar_i64("SELECT 1::BIGINT")? }? == 1
+    }
+}
+
+test "invalid bounds are refused" {
+    provide { Engine } {
+        for n in [0u64, 65537] {
+            let r = try memory_pool(n, 0)
+            match move r {
+                .Ok(p) => { p.close(); assert false }
+                .Err(e) => assert e.code == -2,
+            }
+        }
+    }
+}
+
+priv fn wait_code(pool: Pool) -> i32 needs { Engine } {
+    let r = try { pool.with { mut c: Connection => c.scalar_i64("SELECT 1::BIGINT")? }? }
+    match r { .Ok(_) => 0, .Err(e) => e.code }
+}
+
+priv fn pause(ms: i64) needs { std.tasks.Tasks } { let _ = try std.tasks.sleep(std.time.millis(ms)) }
+
+priv fn hold_then_shutdown(pool: Pool) -> i64 needs { Engine, std.tasks.Tasks } fails { Error } {
+    pool.with { mut c: Connection =>
+        pause(50)
+        pool.shutdown()
+        // The database outlives shutdown for a checkout already in progress.
+        c.scalar_i64("SELECT 42::BIGINT")?
+    }?
+}
+
+test "shutdown wakes waiters and lets the running checkout finish" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let pool = memory_pool(1, 60000)?
+        defer pool.close()
+        let (held, a, b) = all { hold_then_shutdown(pool)?, { pause(10); wait_code(pool) }, { pause(10); wait_code(pool) } }
+        assert held == 42 && a == CLOSED && b == CLOSED
+        assert wait_code(pool) == CLOSED
+        assert pool.stats().in_use == 0
+        pool.shutdown()
+    }
+}
+
+priv fn use_own_handle(move pool: Pool) -> i64 needs { Engine } fails { Error } {
+    defer pool.close()
+    pool.with { mut c: Connection => c.scalar_i64("SELECT 3::BIGINT")? }?
+}
+
+test "a shared handle keeps the pool open" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let pool = memory_pool(2, 60000)?
+        let second = pool.share()
+        pool.close()
+        defer second.close()
+        let (a, b) = all { use_own_handle(second.share())?, use_own_handle(second.share())? }
+        assert a + b == 6
+        assert wait_code(second) == 0
+    }
+}
+
+test "cancelling a scope wakes a waiting checkout" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let pool = memory_pool(1, 60000)?
+        defer pool.close()
+        let seen = std.sync.Atomic.new<i32>(0)
+        pool.with { mut _c: Connection => cancel_wait(pool, seen) }?
+        assert seen.load(.SeqCst) == CANCELLED
+        assert wait_code(pool) == 0
+    }
+}
+
+priv fn cancel_wait(pool: Pool, seen: std.sync.Atomic<i32>) needs { Engine, std.tasks.Tasks } {
+    let r = try { with_timeout(std.time.nanos(30000000)) { seen.store(wait_code(pool), .SeqCst) } }
+    assert r is .Err(_)
+}
+
+test "shutdown closes the file while a handle remains" {
+    provide { Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("duckdb-pool")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("shop.duckdb")?
+        let pool = Pool.open(path, PoolConfig {})?
+        defer pool.close()
+        pool.with { mut c: Connection => c.exec_script("CREATE TABLE t(i INT); INSERT INTO t VALUES (1)")? }?
+        assert (try open_and_close(path)) is .Err(_)
+        pool.shutdown()
+        open_and_close(path)?
+    }
+}
+
+// Count checkouts made before the shutdown. Any error but CLOSED is a failure.
+priv fn work_until_closed(pool: Pool, started: std.sync.Atomic<u64>) -> bool needs { Engine } {
+    loop {
+        let code = wait_code(pool)
+        if code != 0 { return code == CLOSED }
+        let _ = started.fetch_add(1, .SeqCst)
+    }
+}
+
+priv fn await_count(n: std.sync.Atomic<u64>, target: u64) needs { std.tasks.Tasks } {
+    while n.load(.SeqCst) < target { let _ = try std.tasks.sleep(std.time.nanos(20000)) }
+}
+
+test "shutdown races with checkouts" {
+    provide { Engine, std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("duckdb-pool")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("shop.duckdb")?
+        // Opening a file is slow under ThreadSanitizer. tests/control.c races many more.
+        for round in 0..10 {
+            let pool = Pool.open(path, PoolConfig { max_connections: 2, acquire_timeout_ms: 60000 })?
+            defer pool.close()
+            let started = std.sync.Atomic.new<u64>(0)
+            let (a, b, c) = scope {
+                let a = fork { work_until_closed(pool, started) }
+                let b = fork { work_until_closed(pool, started) }
+                let c = fork { work_until_closed(pool, started) }
+                await_count(started, round % 5)
+                pool.shutdown()
+                (std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b), std.tasks.Task.join_ok(move c))
+            }
+            assert a && b && c
+            assert pool.stats().in_use == 0 && pool.stats().opened == started.load(.SeqCst)
+            // Whoever held the database last has closed it.
+            open_and_close(path)?
+        }
+    }
+}
+
+test "a pool can limit its engine" {
+    provide { Engine } {
+        let pool = Pool.new(open_with(":memory:", Config { threads: 1 })?, PoolConfig { max_connections: 1 })?
+        defer pool.close()
+        assert pool.with { mut c: Connection => c.scalar_i64("SELECT current_setting('threads')::BIGINT")? }? == 1
+    }
+}
+
+priv fn bump(pool: Pool) needs { Engine } fails { Error } {
+    pool.with { mut c: Connection =>
+        c.tx { tx: Connection => let _ = tx.exec("UPDATE counter SET n = n + 1")? }?
+    }?
+}
+
+// Retry conflicts only. Returns how many there were, or -1 for another error.
+priv fn bump_often(pool: Pool, times: u64) -> i64 needs { Engine } {
+    let conflicts: i64 = 0
+    for _ in 0..times {
+        loop {
+            match try bump(pool) {
+                .Ok(_) => break,
+                .Err(e) => {
+                    if !e.is_conflict() { return -1 }
+                    conflicts += 1
+                }
+            }
+        }
+    }
+    conflicts
+}
+
+test "conflicting writers retry to an exact total" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let pool = memory_pool(4, 60000)?
+        defer pool.close()
+        pool.with { mut c: Connection => c.exec_script("CREATE TABLE counter(n BIGINT); INSERT INTO counter VALUES (0)")? }?
+        let ids: Vec<u64> = [0, 1, 2, 3]
+        let conflicts: i64 = 0
+        for n in std.tasks.par_map(ids, |_: u64| bump_often(pool, 25)) {
+            assert n >= 0
+            conflicts += n
+        }
+        assert conflicts > 0 || std.tasks.Tasks.width() < 2
+        assert pool.with { mut c: Connection => c.scalar_i64("SELECT n FROM counter")? }? == 100
+    }
+}
+
+test "every checkout after shutdown reports the pool closed" {
+    provide { Engine } {
+        let pool = memory_pool(3, 0)?
+        defer pool.close()
+        assert wait_code(pool) == 0
+        pool.shutdown()
+        // More than the permits left in the closed channel.
+        for _ in 0..5 {
+            let r = try pool.with { mut c: Connection => c.scalar_i64("SELECT 1::BIGINT")? }
+            assert r is .Err(e) && e.code == CLOSED && e.message == "The pool is closed"
+        }
+        assert pool.stats().in_use == 0 && pool.stats().opened == 1
+    }
+}
