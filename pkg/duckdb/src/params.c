@@ -1,21 +1,53 @@
-#define DUCKDB_V2_API_ALLOW_UNSTABLE 1
-#include "duckdb/duckdb_v2.h"
+#include "bridge.h"
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
 // DuckDB retains the prepared plan's context, but the factory used for
 // its parameters is borrowed from the connection. Keep both alive.
-typedef struct {
+typedef struct connection_owner {
     duckdb_v2_connection_handle handle;
     atomic_size_t refs;
     atomic_bool reserved;
     atomic_bool poisoned;
+    // Live statements, cursors, batches and streams. Blood pins them to their
+    // thread, yet the connection itself can move. While any exist, only their
+    // thread may use the connection. See bloodduck_enter.
+    atomic_size_t children;
+    atomic_uintptr_t home;
+    // Set before the first token is published. A control in mid-call can drop
+    // the last reference, so the owner then holds the environment itself.
+    environment *env;
+    // While shielded, interrupts do nothing. Both are guarded by this lock.
+    mutex cancel;
+    bool shielded;
+    // The newest open SELECT, borrowed from its cursor or stream. DuckDB starts no
+    // statement while an older one is unfinished. Other statements finish before
+    // their result is returned, so they hold no lock. Only the home thread uses these.
+    duckdb_v2_result_handle result;
+    duckdb_v2_arrow_result_handle arrow;
+    // Guarded by sessions_lock. Zero while unlisted.
+    uint64_t id;
+    struct connection_owner *next;
 } connection_owner;
 
+// Sessions that a Control can find by number. The lock is never held across a
+// DuckDB call or together with the environment lock.
+static mutex sessions_lock = MUTEX_INIT;
+static connection_owner *sessions;
+// Never reused, so a stale number cannot reach a newer session. Zero means exhausted.
+static uint64_t next_id = 1;
+
+// The address of a thread-local is unique among live threads.
+static uintptr_t thread_key(void) {
+    static _Thread_local char key;
+    return (uintptr_t)&key;
+}
+
 int32_t bloodduck_owner_create(duckdb_v2_connection_handle conn, connection_owner **out) {
-    connection_owner *owner = malloc(sizeof(*owner));
-    if (!owner) {
+    connection_owner *owner = calloc(1, sizeof(*owner));
+    if (!owner || mutex_init(&owner->cancel)) {
+        free(owner);
         duckdb_v2_connection_destroy(&conn);
         return -1;
     }
@@ -23,6 +55,8 @@ int32_t bloodduck_owner_create(duckdb_v2_connection_handle conn, connection_owne
     atomic_init(&owner->refs, 1);
     atomic_init(&owner->reserved, false);
     atomic_init(&owner->poisoned, false);
+    atomic_init(&owner->children, 0);
+    atomic_init(&owner->home, thread_key());
     *out = owner;
     return 0;
 }
@@ -31,11 +65,189 @@ void bloodduck_owner_retain(connection_owner *owner) {
     atomic_fetch_add_explicit(&owner->refs, 1, memory_order_relaxed);
 }
 
+static void unlist(connection_owner *owner) {
+    lock(&sessions_lock);
+    connection_owner **at = &sessions;
+    while (*at && *at != owner) at = &(*at)->next;
+    if (*at) *at = owner->next;
+    unlock(&sessions_lock);
+}
+
 void bloodduck_owner_release(connection_owner *owner) {
     if (atomic_fetch_sub_explicit(&owner->refs, 1, memory_order_acq_rel) == 1) {
+        environment *env = owner->env;
+        if (env) unlist(owner);
         duckdb_v2_connection_destroy(&owner->handle);
+        mutex_destroy(&owner->cancel);
         free(owner);
+        if (env) bloodduck_release(env);
     }
+}
+
+// Only the task using the connection calls this.
+int32_t bloodduck_owner_token(connection_owner *owner, environment *env, uint64_t *id) {
+    if (!owner->env) {
+        bloodduck_retain(env);
+        owner->env = env;
+    }
+    lock(&sessions_lock);
+    if (!owner->id && next_id) {
+        owner->id = next_id++;
+        owner->next = sessions;
+        sessions = owner;
+    }
+    *id = owner->id;
+    unlock(&sessions_lock);
+    return *id ? 0 : -1;
+}
+
+// Take a reference to a live session. An owner is unlisted before it is freed, so
+// refs can be read here even while another thread drops the last one.
+bool bloodduck_owner_find(uint64_t id, connection_owner **out, duckdb_v2_connection_handle *handle) {
+    lock(&sessions_lock);
+    connection_owner *owner = sessions;
+    while (owner && owner->id != id) owner = owner->next;
+    size_t refs = owner ? atomic_load(&owner->refs) : 0;
+    while (refs && !atomic_compare_exchange_weak(&owner->refs, &refs, refs + 1)) {}
+    unlock(&sessions_lock);
+    if (!refs) return false;
+    *out = owner;
+    *handle = owner->handle;
+    return true;
+}
+
+void bloodduck_child_retain(connection_owner *owner) {
+    bloodduck_owner_retain(owner);
+    atomic_fetch_add_explicit(&owner->children, 1, memory_order_release);
+}
+
+// Call after destroying the child's native handles. The release store publishes
+// that work to the next thread that enters.
+void bloodduck_child_release(connection_owner *owner) {
+    atomic_fetch_sub_explicit(&owner->children, 1, memory_order_release);
+    bloodduck_owner_release(owner);
+}
+
+// Claim the connection for this thread, or refuse while another thread holds
+// children. Only the connection's sole user or a thread with a child calls
+// this, so nobody else can read or write home once children is zero. Moving a
+// connection between threads goes through a channel, which orders home too.
+// This needs a Blood task to stay on one thread: see the affinity test.
+bool bloodduck_enter(connection_owner *owner) {
+    if (atomic_load_explicit(&owner->children, memory_order_acquire))
+        return atomic_load_explicit(&owner->home, memory_order_relaxed) == thread_key();
+    atomic_store_explicit(&owner->home, thread_key(), memory_order_relaxed);
+    return true;
+}
+
+int32_t bloodduck_interrupt(connection_owner *owner, duckdb_v2_error_info_handle *err) {
+    lock(&owner->cancel);
+    int32_t code = owner->shielded ? 0 : duckdb_v2_connection_interrupt(owner->handle, err);
+    unlock(&owner->cancel);
+    return code;
+}
+
+// An interrupt during BEGIN, COMMIT or ROLLBACK would report failure although the
+// statement took effect, or leave the transaction open. Shield them until they
+// finish. Returns whether this statement needs bloodduck_unshield.
+bool bloodduck_shield(connection_owner *owner, duckdb_v2_sql_statement_handle stmt) {
+    DUCKDB_V2_STATEMENT_TYPE type;
+    if (duckdb_v2_sql_statement_get_type(stmt, &type, NULL) || type != DUCKDB_V2_STATEMENT_TYPE_TRANSACTION)
+        return false;
+    lock(&owner->cancel);
+    owner->shielded = true;
+    unlock(&owner->cancel);
+    return true;
+}
+
+void bloodduck_unshield(connection_owner *owner) {
+    lock(&owner->cancel);
+    owner->shielded = false;
+    unlock(&owner->cancel);
+}
+
+void bloodduck_result_opened(connection_owner *owner, duckdb_v2_result_handle result) {
+    DUCKDB_V2_STATEMENT_TYPE type;
+    if (!duckdb_v2_result_get_statement_type(result, &type, NULL) && type == DUCKDB_V2_STATEMENT_TYPE_SELECT)
+        owner->result = result;
+}
+
+void bloodduck_result_closing(connection_owner *owner, duckdb_v2_result_handle result) {
+    if (owner->result == result) owner->result = NULL;
+}
+
+void bloodduck_arrow_opened(connection_owner *owner, duckdb_v2_arrow_result_handle result) {
+    DUCKDB_V2_STATEMENT_TYPE type;
+    if (!duckdb_v2_arrow_result_get_statement_type(result, &type, NULL) && type == DUCKDB_V2_STATEMENT_TYPE_SELECT)
+        owner->arrow = result;
+}
+
+void bloodduck_arrow_closing(connection_owner *owner, duckdb_v2_arrow_result_handle result) {
+    if (owner->arrow == result) owner->arrow = NULL;
+}
+
+// End a result that a cursor or stream still holds, so that ROLLBACK can run.
+// The holder keeps its handle and reads the sticky interrupt error, or the end.
+// Returns whether anything was left to read.
+bool bloodduck_stop(connection_owner *owner) {
+    // A body can lend its connection to a thread that still holds children. Their
+    // results are that thread's to read and close, so only interrupt them.
+    if (!bloodduck_enter(owner)) {
+        bloodduck_interrupt(owner, NULL);
+        return true;
+    }
+    bool unread = false;
+    if (owner->result || owner->arrow) duckdb_v2_connection_interrupt(owner->handle, NULL);
+    while (owner->result) {
+        duckdb_v2_data_chunk_handle chunk = NULL;
+        int32_t code = duckdb_v2_result_fetch_chunk(owner->result, &chunk, NULL);
+        if (code || chunk) unread = true;
+        if (code || !chunk) owner->result = NULL;
+        duckdb_v2_data_chunk_destroy(&chunk);
+    }
+    while (owner->arrow) {
+        struct ArrowArray batch = {0};
+        int32_t code = duckdb_v2_arrow_result_fetch_array(owner->arrow, &batch, NULL);
+        if (code || batch.release) unread = true;
+        if (code || !batch.release) owner->arrow = NULL;
+        if (batch.release) batch.release(&batch);
+    }
+    return unread;
+}
+
+// Skip whitespace and comments, which DuckDB 2.0.1 keeps in a statement's text.
+static const char *first_token(const char *p, const char *end) {
+    while (p < end) {
+        if (*p == ' ' || (*p >= '\t' && *p <= '\r')) {
+            ++p;
+        } else if (end - p > 1 && p[0] == '-' && p[1] == '-') {
+            while (p < end && *p != '\n' && *p != '\r') ++p;
+        } else if (end - p > 1 && p[0] == '/' && p[1] == '*') {
+            size_t depth = 0;
+            do {
+                bool open = end - p > 1 && p[0] == '/' && p[1] == '*';
+                bool close = end - p > 1 && p[0] == '*' && p[1] == '/';
+                depth += open;
+                depth -= close;
+                p += open || close ? 2 : 1;
+            } while (depth && p < end);
+        } else {
+            break;
+        }
+    }
+    return p;
+}
+
+// Could this statement commit? The kinds are BEGIN, START, COMMIT, END, ROLLBACK
+// and ABORT. Text that starts with anything else counts as a commit.
+bool bloodduck_may_commit(duckdb_v2_sql_statement_handle stmt) {
+    DUCKDB_V2_STATEMENT_TYPE type;
+    duckdb_v2_str text = {0};
+    if (duckdb_v2_sql_statement_get_type(stmt, &type, NULL) || type != DUCKDB_V2_STATEMENT_TYPE_TRANSACTION)
+        return false;
+    if (duckdb_v2_sql_statement_get_text(stmt, &text, NULL) || !text.len) return true;
+    const char *end = text.ptr + text.len, *p = first_token(text.ptr, end);
+    return p == end || !strchr("bsraBSRA", *p);
 }
 
 int32_t bloodduck_bind_bytes(duckdb_v2_factory_handle factory, bool blob, const uint8_t *bytes,

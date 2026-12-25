@@ -1,6 +1,6 @@
 # Native guide
 
-A step-by-step tutorial for Blood developers using the native `duckdb` package. It covers file databases, configuration, SQL execution shapes, prepared statements, transactions, chunked scans, Parquet/CSV/JSON files, progress and cancellation, and error handling.
+A step-by-step tutorial for Blood developers using the native `duckdb` package. It covers file databases, configuration, SQL execution shapes, prepared statements, transactions, chunked scans, Parquet/CSV/JSON files, progress and cancellation, parallel queries, and error handling.
 
 This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.22 and DuckDB 2.0.1.
 
@@ -10,13 +10,13 @@ This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0
 
 Use `duckdb.open_memory()?` for a fresh in-memory database, or `duckdb.open(path)?` to open or create a database file. Call `db.connect()?` to create a connection.
 
-`Database`, `Connection`, `Statement`, `Cursor`, `ColumnBatch`, `Control`, and `ArrowStream` are linear handles. Close each one exactly once with `defer ...close(move handle)` immediately after opening it so cleanup runs on early returns and errors.
+`Database`, `Pool`, `Connection`, `Statement`, `Cursor`, `ColumnBatch`, and `ArrowStream` are linear handles. Close each one exactly once with `defer ...close(move handle)` immediately after opening it so cleanup runs on early returns and errors.
 
 A few lifetime rules apply across your application:
 
-- Open each database file once and create one connection per worker with `db.connect()?`. Multiple connections share committed state and keep separate settings and temporary tables.
+- Open each database file once. Tasks can borrow `db`, and each opens its own connection with `db.connect()?` ([parallel queries](#run-queries-in-parallel)). Multiple connections share committed state and keep separate settings and temporary tables.
 - While any handle to a database file is open, the shared engine environment rejects a second open of the same canonical path. Avoid hard links, bind mounts, and other aliases to the same file.
-- A `Connection` keeps its `Database` alive after `Database.close`. Statements, cursors, Arrow streams, column batches, and controls also retain the session they need until closed.
+- A `Connection` keeps its `Database` alive after `Database.close`. Statements, cursors, Arrow streams, and column batches also retain the session they need until closed. A `Control` retains nothing.
 - A path containing a NUL byte fails with error code `-2` and `"NUL in database path"`.
 
 ```blood
@@ -223,7 +223,7 @@ test "native guide: prepared statements with positional, named, and exec_many" {
 
 Use `conn.tx` to wrap writes and checks in an atomic transaction. It runs `BEGIN TRANSACTION`, commits on normal return (including early `return`), and rolls back on any error propagated with `?` or application error (`fail`), preserving your error type.
 
-Because DuckDB can accept `COMMIT` on an aborted transaction and silently roll it back, `tx` probes the session with `SELECT 1` before issuing `COMMIT`. If rollback itself fails during cleanup, `tx` preserves the primary error and poisons the connection: later operations fail with `"Rollback failed. Close this connection and open another."`.
+Because DuckDB can accept `COMMIT` on an aborted transaction and silently roll it back, the driver probes the session with `SELECT 1` before every `COMMIT`, manual or in `tx`, and fails if the transaction is aborted. If rollback itself fails during cleanup, `tx` preserves the primary error and poisons the connection: later operations fail with `"Rollback failed. Close this connection and open another."`.
 
 | Operation inside `conn.tx` | Allowed? | Notes |
 | --- | --- | --- |
@@ -236,7 +236,7 @@ Because DuckDB can accept `COMMIT` on an aborted transaction and silently roll i
 
 Additional rules:
 
-- An already-open `Cursor` or `ArrowStream` blocks starting `conn.tx` until it is closed.
+- An already-open `Cursor` or `ArrowStream` of an unfinished `SELECT` blocks starting `conn.tx` until it is closed.
 - DuckDB 2.0.1 has no savepoints. `CHECKPOINT` flushes storage and cannot undo part of a transaction.
 - DuckDB's parser classifies assignments such as `PRAGMA threads=1` as settings rather than `PRAGMA` wrappers.
 - Do not mix manual `BEGIN` / `COMMIT` with `conn.tx`. If a manual transaction is aborted, call `conn.rollback_if_active()?` before reusing the connection. (`rollback_if_active` ignores only code `6002` when the message contains `"cannot rollback - no transaction is active"`.)
@@ -403,38 +403,224 @@ test "native guide: round-trip Parquet, CSV, and JSON files" {
 
 ## Monitor progress and cancel a query
 
-Call `conn.control()` to create a linear `duckdb.Control` handle. Close it with `defer duckdb.Control.close(move control)`. It targets the connection's current query, including any subsequent query.
+Call `conn.control()?` for a `duckdb.Control`. It is a small copyable reference to the session. Pass it to any task and drop it when you are done. It needs no close and never keeps a database file open.
 
-- `control.progress()?` returns `duckdb.Progress { percentage: f64, processed: u64, total: u64 }`. Only its `percentage` field is `-1` when progress is unavailable. Enable `enable_progress_bar` for progress tracking.
-- `control.interrupt()?` cancels the active operation on the connection, returns unit, and fails only on error.
-- Keep the `Control` handle separate when monitoring or cancelling from another worker, and coordinate cancellation before reusing the connection.
-- A `Control` handle retains the database session, so a database file stays locked until you close the `Control` handle too.
+- `control.interrupt()?` asks the current query to stop and returns `true`. The query then fails with an ordinary `duckdb.Error`, and the connection stays usable. An interrupt sent before the query starts, or while `exec`, `exec_script` or `tx` runs `BEGIN`, `COMMIT` or `ROLLBACK`, has no effect.
+- `control.progress()?` returns `.Some(duckdb.Progress { percentage: f64, processed: u64, total: u64 })`. A `percentage` of `-1` means progress is unavailable. Enable `enable_progress_bar` for tracking.
+- The control goes stale once the connection, and every statement, cursor, batch and stream made from it, has closed. From then on `interrupt` returns `false` and `progress` returns `.None`. It can never reach another session.
+- A control follows the connection, not one query, so a late interrupt can hit the next query. Coordinate before reusing the connection.
 
 ```blood
 test "native guide: inspect progress and interrupt an active cursor" {
     provide { duckdb.Engine } {
         let db = duckdb.open_memory()?
         defer duckdb.Database.close(move db)
-        let conn = db.connect()?
-        defer duckdb.Connection.close(move conn)
 
-        let control = conn.control()
-        defer duckdb.Control.close(move control)
-
-        {
-            let cursor = conn.scan("SELECT * FROM range(1000000000)")?
-            defer duckdb.Cursor.close(move cursor)
-            assert cursor.next()?
-            let p = control.progress()?
-            assert p.percentage >= -1.0
-            control.interrupt()?
-            assert (try cursor.next()) is .Err(_)
+        let control = {
+            let conn = db.connect()?
+            defer duckdb.Connection.close(move conn)
+            let control = conn.control()?
+            {
+                let cursor = conn.scan("SELECT * FROM range(1000000000)")?
+                defer duckdb.Cursor.close(move cursor)
+                assert cursor.next()?
+                assert control.progress()? is .Some(p) && p.percentage >= -1.0
+                assert control.interrupt()?
+                assert (try cursor.next()) is .Err(_)
+            }
+            assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+            control
         }
 
-        assert conn.scalar_i64("SELECT 42::BIGINT")? == 42
+        // The connection is closed, so the control is stale.
+        assert !control.interrupt()?
+        assert control.progress()? is .None
     }
 }
 ```
+
+## Run queries in parallel
+
+Open the database once, let each task borrow `db`, and have each task open its own connection. This works with `fork`, `all` and `par_map`.
+
+```blood
+priv fn region_total(db: duckdb.Database, area: i64) -> i64 needs { duckdb.Engine } fails { duckdb.Error } {
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+    conn.scalar_i64_params("SELECT sum(cents)::BIGINT FROM sales WHERE region = ?", [.Int(area)])?
+}
+
+test "native guide: borrow one database in several tasks" {
+    provide { duckdb.Engine, std.tasks.PoolTasks } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE sales AS SELECT i % 4 AS region, 5::BIGINT AS cents FROM range(1000) t(i)")?
+
+        // A fixed set of queries.
+        let (north, south) = all { region_total(db, 0)?, region_total(db, 1)? }
+        assert north == 1250 && south == 1250
+
+        // One task beside other work.
+        let east = scope {
+            let task = fork { region_total(db, 2)? }
+            std.tasks.Task.join(move task)
+        }
+        assert east? == 1250
+
+        // One query per input. The closure cannot fail, so return a Result.
+        let regions: Vec<i64> = [0, 1, 2, 3]
+        let totals = std.tasks.par_map(regions.view_of(), |area: i64| try region_total(db, area))
+        let sum: i64 = 0
+        for total in move totals { sum += total? }
+        assert sum == 5000
+    }
+}
+```
+
+| Situation | Use |
+| --- | --- |
+| A few queries, or one per input | Borrow `db` and connect in each task, as above |
+| Many small jobs that repeat the same statement | [Long-lived workers](#keep-workers-running), each with one connection and its prepared statements |
+| A server or library where any task may need a connection, with a limit and a timeout | A [`Pool`](#share-a-pool) |
+
+Blood and the driver set these limits:
+
+- The compiler refuses to share a `Connection`, `Statement`, `Cursor`, `ColumnBatch` or `ArrowStream` between tasks.
+- `par_map` closures cannot fail. Return `try job(db, x)` and unwrap each result afterwards.
+- A connection can move to another task through a `std.sync.Channel`. Close everything made from it first. Until then, statements on another thread fail with `"Close the statements, cursors, batches and streams of this connection before using it on another thread."`
+- [duckdb.sql](adapters.md#sql-adapter-duckdbsql) runs queries one at a time on a single connection. Parallel tasks need the native driver.
+
+### Keep workers running
+
+Give each worker one connection and feed it jobs through a `Channel`. The connection and its prepared statements last for the whole run.
+
+```blood
+priv fn square_worker(db: duckdb.Database, jobs: std.sync.Channel<i64>, results: std.sync.Channel<i64>) -> u64 needs { duckdb.Engine } fails { duckdb.Error } {
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+    let stmt = conn.prepare("SELECT (?::BIGINT * 2)::BIGINT")?
+    defer duckdb.Statement.close(move stmt)
+    let served: u64 = 0
+    loop {
+        // A closed channel delivers its remaining jobs, then ends the loop.
+        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return served }
+        assert results.send(stmt.scalar_i64([.Int(job)])?).is_ok()
+        served += 1
+    }
+}
+
+test "native guide: feed long-lived workers from a channel" {
+    provide { duckdb.Engine, std.tasks.PoolTasks } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let jobs = std.sync.Channel.new<i64>(0)
+        defer std.sync.Channel.release(move jobs)
+        let results = std.sync.Channel.new<i64>(0)
+        defer std.sync.Channel.release(move results)
+
+        for i in 0..100 { assert jobs.send(i.to_i64()).is_ok() }
+        jobs.close()
+        let (a, b) = all { square_worker(db, jobs, results)?, square_worker(db, jobs, results)? }
+        assert a + b == 100
+
+        let total: i64 = 0
+        for _ in 0..100 { total += results.recv()? }
+        assert total == 9900
+    }
+}
+```
+
+### Share a pool
+
+A `duckdb.Pool` owns a database and limits how many connections run at once. `pool.with` opens a connection, lends it to your code and closes it afterwards. Tasks can borrow the pool. Put the checkout in a named function, because Blood refuses its closure directly inside `all` and `par_map`.
+
+```blood
+priv fn sales_in(pool: duckdb.Pool, area: i64) -> i64 needs { duckdb.Engine } fails { duckdb.Error } {
+    pool.with { mut conn: duckdb.Connection =>
+        conn.scalar_i64_params("SELECT count(*)::BIGINT FROM sales WHERE region = ?", [.Int(area)])?
+    }?
+}
+
+test "native guide: share a pool between tasks" {
+    provide { duckdb.Engine, std.tasks.PoolTasks } {
+        let db = duckdb.open_with(":memory:", duckdb.Config { threads: 2 })?
+        let pool = duckdb.Pool.new(move db, duckdb.PoolConfig { max_connections: 4, acquire_timeout_ms: 2000 })?
+        defer duckdb.Pool.close(move pool)
+        pool.with { mut conn: duckdb.Connection =>
+            let _ = conn.exec("CREATE TABLE sales AS SELECT i % 4 AS region FROM range(1000) t(i)")?
+        }?
+
+        let regions: Vec<i64> = [0, 1, 2, 3]
+        let counts = std.tasks.par_map(regions.view_of(), |area: i64| try sales_in(pool, area))
+        for count in move counts { assert count? == 250 }
+
+        duckdb.Pool.shutdown(pool)
+        assert (try sales_in(pool, 0)) is .Err(e) && e.code == duckdb.CLOSED
+    }
+}
+```
+
+- **Open:** `Pool.open(path, config)?` uses default engine settings. For anything else open the database yourself and pass it to `Pool.new(move db, config)?`. The pool then owns `db` and closes it, even if `Pool.new` fails.
+- **Wait:** `max_connections` defaults to 8 and `acquire_timeout_ms` to 5000. A checkout that waits longer fails with `duckdb.POOL_TIMEOUT`. `0` fails at once. A nested checkout needs a second connection, so pass `conn` down instead.
+- **State:** every checkout is a new session. Temporary tables, `USE` and prepared statements never reach the next one. Run any per-session `SET` inside the checkout. Plain `SET` still reaches everyone for settings that DuckDB keeps globally, such as `default_order`, `threads` and `memory_limit`.
+- **Transactions:** use `conn.tx`. If the body returns with a manual transaction still open, the pool rolls it back and the checkout fails.
+- **Results:** close every cursor and stream inside the body. If a `SELECT` is left that was not read to its end, the pool stops it and the checkout fails.
+- **Stop:** `Pool.shutdown(pool)` refuses new checkouts, fails the waiting ones with `duckdb.CLOSED` and lets running ones finish. It does not wait for them.
+- **Share:** `pool.share()` returns another handle for a task that outlives the scope. Close each handle once.
+- **Cancel:** take `conn.control()?` inside the checkout and hand it to a watcher. It cannot interrupt the next user, because every checkout is a new session.
+
+**A pool does not isolate untrusted SQL.** Global settings, `ATTACH`, secrets and extensions belong to the database, so every checkout sees them. Use separate processes for that.
+
+**Traps behind `@export`:** when a host survives a trap inside a checkout, Blood skips `defer`. That checkout's slot and connection are lost until the process exits, and a database file can stay locked.
+
+### Retry conflicts
+
+Tasks can write at the same time. If two transactions change the same row, one fails. `e.is_conflict()` identifies that case, and `conn.tx` has already rolled back, so run the whole transaction again. Limit the attempts, and keep effects outside the database out of the retried body.
+
+```blood
+priv fn add_visit(pool: duckdb.Pool) needs { duckdb.Engine } fails { duckdb.Error } {
+    pool.with { mut conn: duckdb.Connection =>
+        conn.tx { tx: duckdb.Connection =>
+            let _ = tx.exec("UPDATE visits SET n = n + 1")?
+        }?
+    }?
+}
+
+priv fn add_visit_retrying(pool: duckdb.Pool) needs { duckdb.Engine } fails { duckdb.Error } {
+    for _ in 0..1000 {
+        match try add_visit(pool) {
+            .Ok(_) => return
+            .Err(e) => if !e.is_conflict() { fail e }
+        }
+    }
+    add_visit(pool)?
+}
+
+test "native guide: retry conflicting transactions" {
+    provide { duckdb.Engine, std.tasks.PoolTasks } {
+        let pool = duckdb.Pool.open(":memory:", duckdb.PoolConfig {})?
+        defer duckdb.Pool.close(move pool)
+        pool.with { mut conn: duckdb.Connection =>
+            conn.exec_script("CREATE TABLE visits(n BIGINT); INSERT INTO visits VALUES (0)")?
+        }?
+        let tasks: Vec<i64> = [1, 2, 3, 4]
+        let done = std.tasks.par_map(tasks.view_of(), |_: i64| try add_visit_retrying(pool))
+        for result in move done { result? }
+        let n = pool.with { mut conn: duckdb.Connection => conn.scalar_i64("SELECT n FROM visits")? }?
+        assert n == 4
+    }
+}
+```
+
+### Choose `threads`
+
+DuckDB also splits a single query across engine threads. All connections to one database share those threads, so do not multiply `threads` by the number of tasks.
+
+- For a few large queries keep the default, `0`, which lets DuckDB decide.
+- For many queries at once try a lower number. With `threads: 1` each query runs on the task that called it, and your tasks provide the parallelism.
+- Set it with `duckdb.open_with(path, duckdb.Config { threads: 1 })?` and measure your own workload.
 
 ## Handle duckdb.Error and error codes
 
@@ -442,8 +628,11 @@ Driver calls report failures as `duckdb.Error { code: i32, message: str }`, wher
 
 | Code | Meaning |
 | --- | --- |
-| Positive (`> 0`) | DuckDB error code passed through from [duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h) (for example `2005` when `describe` encounters a dynamic `PIVOT`, or `6002` on a commit conflict or rollback with no active transaction). |
+| Positive (`> 0`) | DuckDB error code passed through from [duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h) (for example `2005` when `describe` encounters a dynamic `PIVOT`, or `6002` on a write conflict or a rollback with no active transaction; `e.is_conflict()` tells them apart). |
 | `-2` | Local driver error: invalid argument, parameter arity mismatch, unsupported column type, nesting limit, transaction guard violation, rollback poison, or failed extension registration. A native DuckDB version mismatch (internal code `-5`) is also mapped to `-2` with message `"Expected DuckDB v2.0.1. Check the linked library."`. |
+| `duckdb.CLOSED` (`-6`) | The pool is shut down. |
+| `duckdb.POOL_TIMEOUT` (`-7`) | No connection became free within `acquire_timeout_ms`. |
+| `duckdb.CANCELLED` (`-8`) | The task was cancelled while waiting for a connection. |
 | Any other nonzero code with no error text | Fallback formatted as `"DuckDB call failed ($code)"` (applies to positive or negative codes when DuckDB did not return error text; `$code` is replaced with the numeric code). |
 
 Use `?` to propagate errors, `try` to inspect `.Ok` / `.Err`, or `catch` to match `duckdb.Error { code, message }`. After normal SQL, bind, or arity failures, the connection remains usable. Only a failed cleanup rollback inside `conn.tx` poisons the connection and requires closing and reopening it.

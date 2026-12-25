@@ -7,12 +7,39 @@ pub struct Error {
     pub message: str
 }
 
-pub linear struct Database {
+/// Error codes for a pool that is closed, one with no free connection, and a scope
+/// cancelled while it waited for one.
+pub const CLOSED: i32 = -6
+pub const POOL_TIMEOUT: i32 = -7
+pub const CANCELLED: i32 = -8
+
+/// Another transaction changed the same row or object first. Run the whole
+/// transaction again. DuckDB uses one code for every transaction error, so this
+/// also checks its message. A duplicate key is not a conflict: a retry can meet it again.
+pub fn Error.is_conflict(e: Error) -> bool {
+    e.code == 6002 && !e.message.contains("constraint violation: duplicate key") &&
+        (e.message.contains("onflict") || e.message.contains("another transaction"))
+}
+
+/// Tasks can borrow a database and open one connection each.
+///
+/// Blood never shares a nominal `linear struct` with a `fork`, only a plain
+/// struct whose fields are all shareable. The `open` mutex is never locked. It
+/// is linear and shareable, so the database still has to be closed exactly once.
+pub struct Database {
+    priv open: std.sync.Mutex<()>
     priv env: u64
     priv handle: u64
 }
 
+/// One task uses a connection at a time. It can move to another task through a
+/// channel once the statements, cursors, batches and streams made from it close.
+///
+/// The cell stops tasks from borrowing it. `linear` alone refuses a `fork`
+/// but not a capture by `par_map` and similar functions.
 pub linear struct Connection {
+    // Set by any statement that could have opened a transaction.
+    priv touched: std.cell.Cell<bool>
     priv in_tx: bool = false
     priv owner: u64
     priv env: u64
@@ -66,7 +93,7 @@ pub fn open_with(path: str, config: Config) -> Database needs { Engine } fails {
         let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail invalid("NUL in database path") }
         checked(Engine.attach(db, name, config.read_only, mut err), mut err)?
     }
-    Database { env, handle: db }
+    Database { env, handle: db, open: std.sync.Mutex.new(()) }
 }
 
 pub fn Database.connect(db: Database) -> Connection needs { Engine } fails { Error } {
@@ -76,11 +103,12 @@ pub fn Database.connect(db: Database) -> Connection needs { Engine } fails { Err
     let owner: u64 = 0
     checked(Engine.owner_create(handle, mut owner), mut err)?
     Engine.retain(db.env)
-    Connection { env: db.env, handle, owner }
+    Connection { env: db.env, handle, owner, touched: std.cell.Cell.new(false) }
 }
 
 pub fn Database.close(move db: Database) needs { Engine } {
-    let Database { env, handle } = move db
+    let Database { env, handle, open } = move db
+    std.sync.Mutex.into_inner(move open)
     let _ = Engine.free_instance(mut handle)
     Engine.release(env)
 }
@@ -115,10 +143,21 @@ priv fn parse_single(conn: Connection, sql: str, execute_sql: bool) -> u64 needs
         let _ = Engine.free_statement(mut extra)
         fail invalid("Multiple SQL statements are not allowed")
     }
-    if execute_sql && conn.in_tx && transaction_statement(stmt)? {
-        fail invalid("Cannot issue transaction control inside tx")
-    }
+    if execute_sql { admit(conn, stmt)? }
     stmt
+}
+
+// Call before executing a statement.
+priv fn admit(conn: Connection, stmt: u64) needs { Engine } fails { Error } {
+    let kind = statement_kind(stmt)?
+    if !controls_transaction(kind) { return }
+    if conn.in_tx { fail invalid("Cannot issue transaction control inside tx") }
+    if conn.touched.get() {
+        // EXPLAIN ANALYZE COMMIT commits too. Any EXPLAIN fails once aborted.
+        if kind == 14 { let _ = conn.exec("SELECT 1")? }
+        if Engine.may_commit(stmt) { probe_commit(conn, stmt)? }
+    }
+    conn.touched.set(true)
 }
 
 priv fn execute(conn: Connection, sql: str) -> u64 needs { Engine } fails { Error } {
@@ -144,10 +183,19 @@ priv fn execute_direct(conn: Connection, sql: str, allow_variables: bool) -> u64
 
 /// Execute exactly one statement to completion and return its changed-row count.
 pub fn Connection.exec(conn: Connection, sql: str) -> u64 needs { Engine } fails { Error } {
-    let result = execute(conn, sql)?
+    let stmt = parse_one(conn, sql)?
+    defer { let _ = Engine.free_statement(mut stmt) }
+    run(conn, stmt)?
+}
+
+priv fn run(conn: Connection, stmt: u64) -> u64 needs { Engine } fails { Error } {
+    let shielded = Engine.shield(conn.owner, stmt)
+    defer { if shielded { Engine.unshield(conn.owner) } }
+    let result: u64 = 0
+    let err: u64 = 0
+    checked(Engine.execute(conn.handle, stmt, 0, 0, 0, mut result, mut err), mut err)?
     defer { let _ = Engine.free_result(mut result) }
     let changed: u64 = 0
-    let err: u64 = 0
     checked(Engine.drain(result, mut changed, mut err), mut err)?
     changed
 }
@@ -210,21 +258,23 @@ pub fn Connection.exec_script(conn: Connection, sql: str) needs { Engine } fails
         checked(Engine.next(it, mut stmt, mut err), mut err)?
         if stmt == 0 { break }
         defer { let _ = Engine.free_statement(mut stmt) }
-        if conn.in_tx && transaction_statement(stmt)? {
-            fail invalid("Cannot issue transaction control inside tx")
-        }
-        let result: u64 = 0
-        checked(Engine.execute(conn.handle, stmt, 0, 0, 0, mut result, mut err), mut err)?
-        defer { let _ = Engine.free_result(mut result) }
-        let changed: u64 = 0
-        checked(Engine.drain(result, mut changed, mut err), mut err)?
+        admit(conn, stmt)?
+        let _ = run(conn, stmt)?
     }
 }
 
-priv fn transaction_statement(stmt: u64) -> bool needs { Engine } fails { Error } {
+priv fn statement_kind(stmt: u64) -> i32 needs { Engine } fails { Error } {
     let err: u64 = 0
     let kind: i32 = 0
     checked(Engine.statement_kind(stmt, mut kind, mut err), mut err)?
+    kind
+}
+
+priv fn transaction_statement(stmt: u64) -> bool needs { Engine } fails { Error } {
+    controls_transaction(statement_kind(stmt)?)
+}
+
+priv fn controls_transaction(kind: i32) -> bool {
     // EXPLAIN ANALYZE can execute COMMIT. IMPORT DATABASE is a PRAGMA that
     // can expand into arbitrary statements from schema.sql. The v2 parser
     // exposes only the outer kind, so reject these wrappers in guarded calls.

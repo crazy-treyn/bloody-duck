@@ -262,3 +262,116 @@ test "early stop and error in scoped prepared scans release the execution slot" 
         assert conn.scalar_i64("SELECT 2::BIGINT")? == 2
     }
 }
+
+test "a manual commit reports an aborted transaction and ends it" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE t(i INT PRIMARY KEY)")?
+        for commit in ["COMMIT", "/* a /* b */ rollback */ -- c\n commit;", "END TRANSACTION"] {
+            conn.exec_script("BEGIN; INSERT INTO t VALUES (1)")?
+            assert (try conn.exec("INSERT INTO t VALUES (1)")) is .Err(_)
+            assert (try conn.exec(commit)) is .Err(e) && e.message.contains("aborted")
+            assert conn.scalar_i64("SELECT count(*)::BIGINT FROM t")? == 0
+            conn.exec_script("BEGIN; INSERT INTO t VALUES (1)")?
+            assert (try conn.exec("INSERT INTO t VALUES (1)")) is .Err(_)
+            assert (try conn.exec_script(commit)) is .Err(e) && e.message.contains("aborted")
+        }
+        conn.exec_script("BEGIN; INSERT INTO t VALUES (1)")?
+        assert (try conn.exec("INSERT INTO t VALUES (1)")) is .Err(_)
+        let _ = conn.exec("-- undo\n ROLLBACK")?
+        conn.exec_script("BEGIN; INSERT INTO t VALUES (1); COMMIT; BEGIN; INSERT INTO t VALUES (2); COMMIT")?
+        assert conn.scalar_i64("SELECT count(*)::BIGINT FROM t")? == 2
+    }
+}
+
+priv fn storm(control: Control, done: std.sync.Atomic<bool>) needs { Engine } fails { Error } {
+    while !done.load(.SeqCst) { let _ = control.interrupt()? }
+}
+
+test "repeated interrupts never make a connection unusable" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let main = db.connect()?
+        defer Connection.close(move main)
+        let _ = main.exec("CREATE TABLE t(i INT)")?
+        let written: i64 = 0
+        for _ in 0..300 {
+            let conn = db.connect()?
+            defer Connection.close(move conn)
+            let control = conn.control()?
+            let done = std.sync.Atomic.new<bool>(false)
+            let committed = scope {
+                let t = fork { storm(control, done)? }
+                let got = try conn.tx { tx: Connection => tx.exec("INSERT INTO t VALUES (1)")? }
+                done.store(true, .SeqCst)
+                assert std.tasks.Task.join(move t).is_ok()
+                got is .Ok(_)
+            }
+            if committed { written += 1 }
+            assert conn.scalar_i64("SELECT 1::BIGINT")? == 1
+        }
+        assert main.scalar_i64("SELECT count(*)::BIGINT FROM t")? == written
+        // COMMIT includes a probe query, which an interrupt must not stop either.
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let control = conn.control()?
+        let done = std.sync.Atomic.new<bool>(false)
+        let commits = scope {
+            let t = fork { storm(control, done)? }
+            let n: i64 = 0
+            for _ in 0..300 {
+                conn.exec_script("BEGIN; COMMIT") catch { Error { .. } => continue }
+                n += 1
+            }
+            done.store(true, .SeqCst)
+            assert std.tasks.Task.join(move t).is_ok()
+            n
+        }
+        assert commits == 300
+    }
+}
+
+test "only errors worth retrying are conflicts" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let a = db.connect()?
+        defer Connection.close(move a)
+        let b = db.connect()?
+        defer Connection.close(move b)
+        a.exec_script("CREATE TABLE k(s VARCHAR PRIMARY KEY); CREATE TABLE dropped(i INT)")?
+        a.exec_script("BEGIN; INSERT INTO k VALUES ('conflict!')")?
+        let _ = b.exec("INSERT INTO k VALUES ('conflict!')")?
+        assert (try a.exec("COMMIT")) is .Err(e) && e.message.contains("duplicate key") && !e.is_conflict()
+        b.exec_script("BEGIN; FROM dropped")?
+        a.exec_script("BEGIN; INSERT INTO dropped VALUES (1)")?
+        let _ = b.exec("DROP TABLE dropped")?
+        assert (try a.exec("COMMIT")) is .Err(e) && e.message.contains("another transaction") && e.is_conflict()
+        let _ = b.exec("ROLLBACK")?
+        a.exec_script("BEGIN; UPDATE k SET s = 'x'")?
+        assert (try b.exec("UPDATE k SET s = 'y'")) is .Err(e) && e.is_conflict()
+        let _ = a.exec("ROLLBACK")?
+    }
+}
+
+test "explain analyze cannot hide a lost commit" {
+    provide { Engine } {
+        let db = open_memory()?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE t(i INT PRIMARY KEY)")?
+        conn.exec_script("BEGIN; INSERT INTO t VALUES (1)")?
+        assert (try conn.exec("INSERT INTO t VALUES (1)")) is .Err(_)
+        assert (try conn.exec("EXPLAIN ANALYZE COMMIT")) is .Err(e) && e.message.contains("aborted")
+        conn.rollback_if_active()?
+        conn.exec_script("BEGIN; INSERT INTO t VALUES (1)")?
+        let _ = conn.exec("EXPLAIN ANALYZE COMMIT")?
+        conn.rollback_if_active()?
+        assert conn.scalar_i64("SELECT count(*)::BIGINT FROM t")? == 1
+    }
+}

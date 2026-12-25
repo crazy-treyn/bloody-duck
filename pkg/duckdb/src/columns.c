@@ -42,16 +42,19 @@ static int32_t decimal_param(duckdb_v2_logical_type_handle type, idx_t index, ui
 }
 
 static int32_t init_schema(batch *b, duckdb_v2_result_handle result, duckdb_v2_error_info_handle *err) {
-    // A dynamic PIVOT binds its output columns during execution. Keep the
-    // first chunk owned here so that next_batch still exposes every row.
-    int32_t status = duckdb_v2_result_get_schema(result, &b->schema, err);
-    if (status == DUCKDB_V2_ERROR_INPUT_METADATA_DEFERRED) {
-        if (err && *err) duckdb_v2_error_info_destroy(err);
+    // DuckDB 2.0.1 returns from execute while a SET still runs on an engine
+    // thread, writing settings that parsing, binding and type creation read
+    // without a lock. Only a SELECT streams. DuckDB runs anything else to its end
+    // before the first chunk, so fetch that chunk here to leave nothing in flight.
+    // Callers without a cursor drain the result in the same call. A dynamic PIVOT
+    // also binds its columns here. Keep the chunk so that next_batch exposes it.
+    DUCKDB_V2_STATEMENT_TYPE type;
+    CHECK(duckdb_v2_result_get_statement_type(result, &type, err));
+    if (type != DUCKDB_V2_STATEMENT_TYPE_SELECT) {
         CHECK(duckdb_v2_result_fetch_chunk(result, &b->chunk, err));
         b->prefetched = true;
-        status = duckdb_v2_result_get_schema(result, &b->schema, err);
     }
-    if (status) return status;
+    CHECK(duckdb_v2_result_get_schema(result, &b->schema, err));
     CHECK(duckdb_v2_schema_get_count(b->schema, &b->width, err));
     b->columns = calloc(b->width, sizeof(column));
     if (!b->columns && b->width) return -1;

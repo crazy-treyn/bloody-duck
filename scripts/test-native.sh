@@ -25,7 +25,7 @@ done
 ./scripts/with-duckdb.sh bash -eu -c '
     work=$1
     shift
-    for test in native_stress bulk; do
+    for test in native_stress control bulk; do
         "$BLOOD_CC" "$@" -pthread "tests/$test.c" -lduckdb_static \
             -lcore_functions_extension -lstdc++ -ldl -lm -o "$work/$test"
         readelf -Wld "$work/$test" > "$work/elf"

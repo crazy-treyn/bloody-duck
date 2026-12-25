@@ -1,6 +1,6 @@
 ---
 name: duckdb-blood
-description: Embed DuckDB in Blood applications. Use for duckdb, duckdb.sql, duckdb.arrow or duckdb.web setup, static linking, parameter binding, transactions, streaming, bulk writes, CSV/JSON/Parquet, browser Wasm, S3 and integration tests.
+description: Embed DuckDB in Blood applications. Use for duckdb, duckdb.sql, duckdb.arrow or duckdb.web setup, static linking, parameter binding, transactions, streaming, parallel queries, connection pools, bulk writes, CSV/JSON/Parquet, browser Wasm, S3 and integration tests.
 ---
 
 # DuckDB for Blood
@@ -62,7 +62,7 @@ test "bind an order and read it back" {
 }
 ```
 
-In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `try` on a fallible helper. Return 0 on success and report the error before returning 1 on failure. See the [sales executable](https://github.com/crazy-treyn/duckdb-blood/blob/master/examples/sales/main.blood). A `duckdb.Error` carries `code` (positive for DuckDB, −2 for driver checks) and `message`.
+In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `try` on a fallible helper. Return 0 on success and report the error before returning 1 on failure. See the [sales executable](https://github.com/crazy-treyn/duckdb-blood/blob/master/examples/sales/main.blood). A `duckdb.Error` carries `message` and `code`: positive for DuckDB, −2 for driver checks, or `duckdb.CLOSED`, `duckdb.POOL_TIMEOUT` and `duckdb.CANCELLED` from a pool.
 
 ## Choose a native operation
 
@@ -77,7 +77,8 @@ In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `t
 
 - Bind data with `?` and `.Int`, `.Text`, `.Bool`, `.Null`, etc. Clone borrowed strings for `.Text`. Allowlist dynamic identifiers. Keep SQL trusted. Only `exec_script` accepts multiple statements.
 - `sum(BIGINT)` returns HUGEINT. Use `scalar` to preserve it, or `coalesce(sum(cents), 0)::BIGINT` if zero is appropriate for empty input and the total fits.
-- Open a file once with `duckdb.open(path)?` and call `db.connect()?` per worker. Close cursors and Arrow readers before reusing the connection. For cancellation use `conn.control()` and close the control too.
+- Open a file once with `duckdb.open(path)?`. For parallel work see [below](#run-queries-in-parallel). Close cursors and Arrow readers before reusing the connection.
+- To cancel, pass `let control = conn.control()?` to another task and call `control.interrupt()?`. A control is copyable and needs no close. Once the session has ended, `interrupt` returns `false` and `progress` returns `.None`.
 - Call `duckdb.enable_parquet()?` or `duckdb.enable_json()?` before the first open. CSV needs no registration. Bind paths as in `conn.scalar_i64_params("SELECT count(*) FROM read_parquet(?)", [.Text(path.clone())])?`.
 - Even in memory, the engine can access host files. For apps without file imports or exports, consider `duckdb.open_with(path, duckdb.Config { external_access: false })?`. Read-only mode alone still allows exports.
 
@@ -112,6 +113,40 @@ test "write atomically and scan scoped chunks" {
 
 For named parameters, exact types, vector writes and progress see the [native guide](https://github.com/crazy-treyn/duckdb-blood/blob/master/docs/native-guide.md) and [API reference](https://github.com/crazy-treyn/duckdb-blood/blob/master/docs/native-api.md).
 
+## Run queries in parallel
+
+Tasks borrow `db`, and each opens its own connection. Never share a `Connection`; the compiler refuses it.
+
+```blood
+priv fn count_region(db: duckdb.Database, area: i64) -> i64 needs { duckdb.Engine } fails { duckdb.Error } {
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+    conn.scalar_i64_params("SELECT count(*) FROM orders WHERE region = ?", [.Int(area)])?
+}
+
+test "count each region in parallel" {
+    provide { duckdb.Engine, std.tasks.PoolTasks } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE orders AS SELECT i % 2 AS region FROM range(100) t(i)")?
+        let regions: Vec<i64> = [0, 1]
+        let counts = std.tasks.par_map(regions.view_of(), |area: i64| try count_region(db, area))
+        for count in move counts { assert count? == 50 }
+    }
+}
+```
+
+- `fork { f(db)? }`, `all { f(db, 0)?, f(db, 1)? }` and `par_map` all work. `par_map` closures cannot fail, so return `try f(db, k)` and unwrap afterwards.
+- Use a `Pool` when many tasks need a connection with a limit and a timeout. Call `pool.with { mut conn: duckdb.Connection => … }?` from a named function. Blood refuses it directly inside `all` and `par_map`. For many repeated small queries keep a few workers, each with one connection and prepared statement, fed by a `std.sync.Channel`.
+- `Pool.open(path, config)?` uses default engine settings. `Pool.new(duckdb.open_with(path, db_config)?, config)?` sets them. Each checkout is a new session. Use `conn.tx`, since a checkout that returns with an open transaction fails.
+- A pool does not isolate untrusted SQL: global settings, `ATTACH`, secrets and extensions are shared. Plain `SET` changes a setting for everyone if DuckDB keeps it globally, such as `default_order` or `threads`.
+- Close every cursor and stream before `pool.with` returns. A checkout that leaves a `SELECT` not read to its end stops it and fails.
+- A `SELECT` with a writing CTE (`WITH x AS (UPDATE … RETURNING …) SELECT …`) commits only when read to the end. Use `exec` or `query`.
+- If `e.is_conflict()`, run the whole transaction again, a limited number of times.
+- All connections share the engine's threads. With many queries at once try `duckdb.Config { threads: 1 }` and measure.
+
 ## Optional native adapters
 
 Repeat the driver command with `--path duckdb.arrow` for Arrow. For typed SQL first run `blood pkg add sql --caps Clock`, then use the driver command with `--path duckdb.sql` and append `--caps Clock`. Keep `--allow-ffi` on each DuckDB package.
@@ -138,7 +173,7 @@ test "read a typed order summary" {
 }
 ```
 
-Use `duckdb.sql.Open(path)` in place of `duckdb.sql.Memory` for persistence. The SQL layer owns its connection and materializes rows. Use `sql.tx` and the transaction handle it supplies when grouping SQL operations. A separate native in-memory database has its own tables.
+Use `duckdb.sql.Open(path)` in place of `duckdb.sql.Memory` for persistence. The SQL layer owns one connection, runs queries one at a time and materializes rows. For parallel queries use the native driver. Use `sql.tx` and the transaction handle it supplies when grouping SQL operations. A separate native in-memory database has its own tables.
 
 ### Arrow views and owned batches
 

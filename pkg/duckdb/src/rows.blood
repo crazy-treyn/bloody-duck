@@ -7,6 +7,7 @@ pub struct Rows {
 
 /// Owns the active result and at most one chunk. Close even on early stop.
 pub linear struct Cursor {
+    priv pin: std.Pinned = std.Pinned {}
     priv env: u64
     priv owner: u64
     priv result: u64
@@ -23,15 +24,17 @@ priv fn cursor(env: u64, owner: u64, result: u64) -> Cursor needs { Engine } fai
     errdefer { let _ = Engine.free_result(mut handle) }
     checked(Engine.batch_create(result, mut batch, mut width, mut err), mut err)?
     Engine.retain(env)
-    Engine.owner_retain(owner)
+    Engine.child_retain(owner)
+    Engine.result_opened(owner, result)
     Cursor { env, owner, result, batch, width, n: 0 }
 }
 
 pub fn Cursor.close(move c: Cursor) needs { Engine } {
     let Cursor { env, owner, batch, result, .. } = move c
     Engine.batch_free(batch)
+    Engine.result_closing(owner, result)
     let _ = Engine.free_result(mut result)
-    Engine.owner_release(owner)
+    Engine.child_release(owner)
     Engine.release(env)
 }
 

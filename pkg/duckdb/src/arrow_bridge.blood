@@ -2,6 +2,7 @@ namespace duckdb
 
 /// Driver side of the Arrow bridge. All native pointers stay behind Engine.
 pub linear struct ArrowStream {
+    priv pin: std.Pinned = std.Pinned {}
     priv owner: u64
     priv env: u64
     priv handle: u64
@@ -19,7 +20,8 @@ pub fn Connection.arrow_stream(conn: Connection, sql: str, batch_size: u64) -> A
     let columns: u64 = 0
     checked(Engine.arrow_open(conn.handle, stmt, batch_size, mut handle, mut columns, mut err), mut err)?
     Engine.retain(conn.env)
-    Engine.owner_retain(conn.owner)
+    Engine.child_retain(conn.owner)
+    Engine.arrow_opened(conn.owner, Engine.arrow_result(handle))
     ArrowStream { env: conn.env, owner: conn.owner, handle, columns }
 }
 
@@ -39,14 +41,16 @@ pub fn Statement.arrow_stream(mut stmt: Statement, params: [Value], batch_size: 
     let columns: u64 = 0
     checked(Engine.arrow_prepared(stmt.handle, handles.view_of(), batch_size, mut handle, mut columns, mut err), mut err)?
     Engine.retain(stmt.env)
-    Engine.owner_retain(stmt.owner)
+    Engine.child_retain(stmt.owner)
+    Engine.arrow_opened(stmt.owner, Engine.arrow_result(handle))
     ArrowStream { env: stmt.env, owner: stmt.owner, handle, columns }
 }
 
 pub fn ArrowStream.close(move s: ArrowStream) needs { Engine } {
     let ArrowStream { env, owner, handle, .. } = move s
+    Engine.arrow_closing(owner, Engine.arrow_result(handle))
     Engine.arrow_close(handle)
-    Engine.owner_release(owner)
+    Engine.child_release(owner)
     Engine.release(env)
 }
 

@@ -2,7 +2,7 @@ Package {
     name: "duckdb"
     version: "0.1.0"
     src: "src"
-    test_caps: [.Fs, .Env, .Clock]
+    test_caps: [.Fs, .Env, .Clock, .Scheduler]
     ffi: Ffi {
         symbols: ["duckdb_v2_*", "bloodduck_*"]
         common: Link {

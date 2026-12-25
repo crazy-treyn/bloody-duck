@@ -12,6 +12,8 @@ typedef struct {
     bool prefetched;
 } arrow_reader;
 
+duckdb_v2_arrow_result_handle bloodduck_arrow_result(arrow_reader *r) { return r->result; }
+
 void bloodduck_arrow_close(arrow_reader *r) {
     if (r->batch.release)
         r->batch.release(&r->batch);
@@ -23,18 +25,14 @@ void bloodduck_arrow_close(arrow_reader *r) {
 
 static int32_t start_reader(arrow_reader *r, int32_t status, arrow_reader **out, idx_t *count,
                             duckdb_v2_error_info_handle *err) {
-    if (!status) {
-        status = duckdb_v2_arrow_result_get_schema(r->result, &r->schema, err);
-        // Expanding statements bind their schema on the first fetch.
-        if (status == DUCKDB_V2_ERROR_INPUT_METADATA_DEFERRED) {
-            if (err && *err) duckdb_v2_error_info_destroy(err);
-            status = duckdb_v2_arrow_result_fetch_array(r->result, &r->batch, err);
-            if (!status) {
-                r->prefetched = true;
-                status = duckdb_v2_arrow_result_get_schema(r->result, &r->schema, err);
-            }
-        }
+    // Anything but a SELECT runs to its end here. See init_schema in columns.c.
+    DUCKDB_V2_STATEMENT_TYPE type;
+    if (!status) status = duckdb_v2_arrow_result_get_statement_type(r->result, &type, err);
+    if (!status && type != DUCKDB_V2_STATEMENT_TYPE_SELECT) {
+        status = duckdb_v2_arrow_result_fetch_array(r->result, &r->batch, err);
+        r->prefetched = true;
     }
+    if (!status) status = duckdb_v2_arrow_result_get_schema(r->result, &r->schema, err);
     const struct ArrowSchema *s = &r->schema;
     if (!status && (!s->release || !s->format || strcmp(s->format, "+s") || s->dictionary ||
                     s->n_children < 0 || (s->n_children && !s->children)))

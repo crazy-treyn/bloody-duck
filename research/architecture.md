@@ -20,9 +20,9 @@ The C helpers own pointers, C structs, thread synchronization, length-delimited 
 
 ## Resource ownership
 
-Each database is a separate instance. A POSIX mutex or exclusive Windows SRW lock protects the shared DuckDB environment and its reference count. This lets DuckDB detect repeated opens of the same canonical database path while any descendant handle is alive. Connections retain the engine instance. Statements, controls, cursors, column batches and Arrow readers also retain the connection owner and environment. The last close releases the underlying state. Blood linear handles express consuming close operations, and [compiler rejection tests](../scripts/test-ownership.sh) check double-close, escaped mutable access and private ABI calls.
+Each database is a separate instance. A POSIX mutex or exclusive Windows SRW lock protects the shared DuckDB environment and its reference count. This lets DuckDB detect repeated opens of the same canonical database path while any descendant handle is alive. Connections retain the engine instance. Statements, cursors, column batches and Arrow readers also retain the connection owner and environment. A control holds only a session ID that is never reused, so it keeps nothing open and fails safely once stale. The last close releases the underlying state. Blood linear handles express consuming close operations, and [compiler rejection tests](../scripts/test-ownership.sh) check double-close, escaped mutable access and private ABI calls.
 
-An active result occupies the connection's execution slot. The driver permits separate workers to use separate connections to the same instance. A control handle can interrupt the current query. Errors are copied into owned Blood diagnostics before native resources are destroyed. Use the [native guide](developer-experience.md) for ownership and configuration details.
+An active result occupies the connection's execution slot. Tasks can borrow a `Database` or `Pool` and use separate connections to the same instance. The compiler refuses to share a connection. A connection can move between tasks, but not while a statement, cursor, batch or stream made from it is open. A C check enforces that last rule and relies on a Blood 0.0.22 task staying on one OS thread. A control can interrupt the current query from another task. Errors are copied into owned Blood diagnostics before native resources are destroyed. Use the [native guide](developer-experience.md) for ownership and configuration details.
 
 ## Reads and writes
 
@@ -38,7 +38,7 @@ The native bulk path writes fixed-width and variable-width column buffers into a
 
 Transaction control is checked by the engine's parser. `EXPLAIN ANALYZE` and an expanding `PRAGMA` such as `IMPORT DATABASE` can run commands hidden behind the outer kind. The prepared, guarded and SQL adapter paths reject these wrappers. A raw native connection can execute trusted administrative statements outside a guard.
 
-The [Blood SQL adapter](../pkg/sql-duckdb/README.md) serializes access to one connection per layer. A mutex protects each operation and is released before user code runs. Transaction identifiers are unique across layers. Portable SQL values use exact checked conversions. The adapter has a separate diagnostics service for native error details and materializes results for [Blood SQL](https://github.com/anomalyco/blood/blob/v0.0.22/pkg/sql/README.md).
+The [Blood SQL adapter](../pkg/sql-duckdb/README.md) runs queries one at a time on one connection per layer. A mutex protects each operation and is released before user code runs. Transaction identifiers are unique across layers. Portable SQL values use exact checked conversions. The adapter has a separate diagnostics service for native error details and materializes results for [Blood SQL](https://github.com/anomalyco/blood/blob/v0.0.22/pkg/sql/README.md).
 
 [DuckDB 2.0.1's transaction grammar](https://github.com/duckdb/duckdb/blob/v2.0.1/src/parser/peg/grammar/statements/transaction.gram) lacks savepoints. SQL savepoint calls fail locally with `sql.Error.Usage` before the engine sees invalid SQL. A storage checkpoint cannot roll back a portion of a transaction.
 
@@ -50,7 +50,7 @@ The reader uses v2 Arrow execution and fetch. It releases the top-level schema a
 
 The writer takes an owned record batch. It maps nested inputs onto a tree of typed DuckDB vectors, preserves independent validity and value offsets and follows dictionary keys before conversion. Variable-width values use DuckDB’s inline representation or an allocation in the vector’s arena. The writer checks UTF-8, decimal bounds and temporal conversions before executing one insert. Wrap multiple appends in a transaction for atomicity. The [Arrow guide](../pkg/arrow/README.md) describes the type mappings and limits.
 
-Writes still copy into DuckDB-owned storage. Taking ownership of a caller’s live Blood buffers would require a lifetime and release protocol across engine threads. This version also omits custom functions, connection pooling and asynchronous scheduling.
+Writes still copy into DuckDB-owned storage. Taking ownership of a caller’s live Blood buffers would require a lifetime and release protocol across engine threads. This version also omits custom functions and asynchronous scheduling.
 
 ## Native linkage
 

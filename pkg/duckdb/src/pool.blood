@@ -1,0 +1,195 @@
+namespace duckdb
+
+@derive(Copy)
+pub struct PoolConfig {
+    /// Checkouts that can run at once, from 1 to 65536. DuckDB already runs one
+    /// query on several threads, so this is a concurrency limit, not a speed dial.
+    pub max_connections: u64 = 8
+    /// How long a checkout waits for its turn. Zero fails at once.
+    pub acquire_timeout_ms: u64 = 5000
+}
+
+@derive(Copy)
+pub struct PoolStats {
+    /// Checkouts running now.
+    pub in_use: u64
+    /// Connections opened so far, one for each checkout.
+    pub opened: u64
+}
+
+priv struct PoolCore {
+    // One token per free slot. Closing the channel wakes every waiter.
+    priv permits: std.sync.Channel<bool>
+    // Emptied by shutdown. A checkout holds its own reference while it connects,
+    // so the last one to let go closes the database.
+    priv database: std.sync.Mutex<Option<std.sync.Shared<Database>>>
+    priv in_use: std.sync.Atomic<u64>
+    priv opened: std.sync.Atomic<u64>
+    priv timeout_ms: u64
+}
+
+/// A limit on concurrent connections to one database. Every checkout gets a new
+/// session, so temporary tables, USE and PREPARE never reach the next user.
+/// State of the database itself is shared: ATTACH, secrets, extensions, and every
+/// global setting. Plain SET changes those too, such as default_order or threads.
+///
+/// Tasks may borrow a pool, or call share for a handle that outlives the scope.
+// Linear through its field. Declaring it linear would stop tasks borrowing it.
+pub struct Pool { priv core: std.sync.Shared<PoolCore> }
+
+pub fn Pool.open(path: str, config: PoolConfig) -> Pool needs { Engine } fails { Error } {
+    Pool.new(open(path)?, config)?
+}
+
+/// Take ownership of the database. The pool closes it, also if this call fails.
+pub fn Pool.new(move db: Database, config: PoolConfig) -> Pool needs { Engine } fails { Error } {
+    let n = config.max_connections
+    if n == 0 || n > 65536 {
+        db.close()
+        fail invalid("Expected max_connections in 1..65536")
+    }
+    let permits = std.sync.Channel.new<bool>(n)
+    for _ in 0..n { let _ = permits.try_send(true) }
+    Pool { core: std.sync.Shared.new(PoolCore {
+        permits: move permits,
+        database: std.sync.Mutex.new(Option<std.sync.Shared<Database>>.Some(std.sync.Shared.new(move db))),
+        in_use: std.sync.Atomic.new(0),
+        opened: std.sync.Atomic.new(0),
+        timeout_ms: config.acquire_timeout_ms,
+    }) }
+}
+
+/// Another handle to the same pool. Close each handle once.
+pub fn Pool.share(pool: Pool) -> Pool { Pool { core: pool.core.share() } }
+
+pub fn Pool.stats(pool: Pool) -> PoolStats {
+    std.sync.Shared.with(pool.core) { core: PoolCore =>
+        PoolStats { in_use: core.in_use.load(.SeqCst), opened: core.opened.load(.SeqCst) }
+    }
+}
+
+/// Run body with a connection of its own, waiting while too many are in use.
+/// The connection closes on return and on failure. Returning with an open
+/// transaction rolls it back and fails. So does returning while a cursor or stream
+/// kept by the caller is not read to its end: the checkout stops it.
+/// A nested checkout needs a second connection and can time out waiting for it.
+@inline
+pub fn Pool.with<T>(pool: Pool, body: |mut Connection| -> T from { body } fails E) -> T
+    needs { Engine } fails { Error, E } {
+    let conn = pool_acquire(pool)?
+    let owner = conn.owner
+    // While held, no other connection can get the same owner.
+    Engine.owner_retain(owner)
+    errdefer {
+        pool_abort(conn, owner)
+        Engine.owner_release(owner)
+        pool_release(pool, move conn)
+    }
+    let value = body(mut conn)?
+    // Check before settling: a substitute's transaction belongs to the caller.
+    if conn.owner != owner { fail invalid("The checkout body replaced its connection") }
+    pool_settle(conn)?
+    // Before pool_release, which lets go of the slot and the environment.
+    Engine.owner_release(owner)
+    pool_release(pool, move conn)
+    value
+}
+
+/// Refuse new checkouts and fail the ones waiting. Running checkouts finish
+/// normally, and the database closes after the last. Does not wait for them.
+pub fn Pool.shutdown(pool: Pool) needs { Engine } {
+    std.sync.Shared.with(pool.core) { core: PoolCore => core_shutdown(core) }
+}
+
+/// Release this handle. The last one shuts the pool down.
+pub fn Pool.close(move pool: Pool) needs { Engine } {
+    let Pool { core } = move pool
+    std.sync.Shared.release_with(move core) { move c: PoolCore => core_free(move c) }
+}
+
+priv fn pool_acquire(pool: Pool) -> Connection needs { Engine } fails { Error } {
+    let got = std.sync.Shared.with(pool.core) { core: PoolCore => try core_acquire(core) }
+    move got?
+}
+
+priv fn pool_release(pool: Pool, move conn: Connection) needs { Engine } {
+    conn.close()
+    std.sync.Shared.with(pool.core) { core: PoolCore =>
+        let _ = core.in_use.fetch_sub(1, .SeqCst)
+        let _ = core.permits.try_send(true)
+    }
+}
+
+// Probing for a transaction costs about as much as opening a session, so do it
+// only after a statement that could have started one.
+priv fn pool_settle(conn: Connection) needs { Engine } fails { Error } {
+    // Ask once: the other thread can close its handles at any moment.
+    if !Engine.enter(conn.owner) { fail wrong_thread() }
+    let unread = Engine.stop(conn.owner)
+    if conn.touched.get() && end_transaction(conn)? {
+        fail invalid(if unread { UNREAD } else { "The checkout ended with an open transaction, which was rolled back" })
+    }
+    if unread { fail invalid(UNREAD) }
+}
+
+priv const UNREAD: str = "The checkout ended with an open cursor or stream, which was stopped"
+
+// Closing is not enough to end a failed body's work: a statement or result kept
+// by the caller would hold the session, and its locks, open.
+priv fn pool_abort(conn: Connection, owner: u64) needs { Engine } {
+    if conn.owner != owner { return }
+    let _ = Engine.stop(owner)
+    if !conn.touched.get() { return }
+    if (try conn.rollback_if_active()) is .Err(_) { Engine.poison(owner) }
+}
+
+priv fn core_acquire(core: PoolCore) -> Connection needs { Engine } fails { Error } {
+    let ms = core.timeout_ms
+    let ns = if ms > std.u64.MAX / 1000000 { std.u64.MAX } else { ms * 1000000 }
+    match core.permits.recv_timeout(ns) {
+        .Ok(_) => (),
+        .Err(.Timeout) => fail Error { code: POOL_TIMEOUT, message: "No pooled connection became free in $ms ms" },
+        .Err(.Closed) => {
+            // A cancelled scope also reads as closed.
+            if core.permits.is_closed() { fail pool_closed() }
+            fail Error { code: CANCELLED, message: "Cancelled while waiting for a pooled connection" }
+        }
+    }
+    errdefer { let _ = core.permits.try_send(true) }
+    let conn = core_connect(core)?
+    let _ = core.in_use.fetch_add(1, .SeqCst)
+    let _ = core.opened.fetch_add(1, .SeqCst)
+    conn
+}
+
+priv fn core_connect(core: PoolCore) -> Connection needs { Engine } fails { Error } {
+    let slot = core.database.with { mut s: Option<std.sync.Shared<Database>> => share_open(s) }
+    // A closed channel still delivers its last permits, so shutdown shows here too.
+    let .Some(db) = move slot else { fail pool_closed() }
+    defer database_release(move db)
+    let got = std.sync.Shared.with(db) { d: Database => try d.connect() }
+    move got?
+}
+
+priv fn share_open(slot: Option<std.sync.Shared<Database>>) -> Option<std.sync.Shared<Database>> {
+    if slot is .Some(db) { .Some(db.share()) } else { .None }
+}
+
+priv fn pool_closed() -> Error { Error { code: CLOSED, message: "The pool is closed" } }
+
+priv fn database_release(move db: std.sync.Shared<Database>) needs { Engine } {
+    std.sync.Shared.release_with(move db) { move d: Database => d.close() }
+}
+
+// Close the database outside the lock.
+priv fn core_shutdown(core: PoolCore) needs { Engine } {
+    core.permits.close()
+    let slot = core.database.with { mut s: Option<std.sync.Shared<Database>> => std.mem.replace(mut s, .None) }
+    if move slot is .Some(db) { database_release(move db) }
+}
+
+priv fn core_free(move core: PoolCore) needs { Engine } {
+    let PoolCore { permits, database, .. } = move core
+    std.sync.Channel.release(move permits)
+    if move std.sync.Mutex.into_inner(move database) is .Some(db) { database_release(move db) }
+}

@@ -8,7 +8,7 @@ For a step-by-step walkthrough, see the [native guide](native-guide.md).
 
 ## Service, errors, and conventions
 
-All native operations run inside `provide { duckdb.Engine }`. Raw FFI methods on `pub extern service Engine` are private.
+All native operations run inside `provide { duckdb.Engine }`. Raw FFI methods on `pub shareable extern service Engine` are private.
 
 ```blood
 test "native api: minimal smoke query" {
@@ -26,8 +26,17 @@ test "native api: minimal smoke query" {
 
 | Type | Definition | Notes |
 | --- | --- | --- |
-| `duckdb.Engine` | `pub extern service Engine` | Capability required by all native functions; all methods private. |
-| `duckdb.Error` | `@derive(Show) pub struct Error { pub code: i32, pub message: str }` | Positive codes come from DuckDB ([duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h)); negative codes indicate local failures (`-2`). `message` is an owned Blood string. |
+| `duckdb.Engine` | `pub shareable extern service Engine` | Capability required by all native functions; all methods private. |
+| `duckdb.Error` | `@derive(Show) pub struct Error { pub code: i32, pub message: str }` | Positive codes come from DuckDB ([duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h)); negative codes indicate local failures. `message` is an owned Blood string. |
+
+| Local code | Meaning |
+| --- | --- |
+| `-2` | Invalid argument, unsupported conversion or driver guard. |
+| `duckdb.CLOSED` (`-6`) | The pool is shut down. |
+| `duckdb.POOL_TIMEOUT` (`-7`) | No connection became free in time. |
+| `duckdb.CANCELLED` (`-8`) | The task was cancelled while waiting for a connection. |
+
+`Error.is_conflict(e: Error) -> bool` is true when another transaction changed the same data first. Run the whole transaction again ([example](native-guide.md#retry-conflicts)). It is false for a duplicate key.
 
 Local error mapping in `checked()`:
 - Internal code `-5` with no native error (version mismatch at startup; must equal `v2.0.1`) maps to `code = -2`, `"Expected DuckDB v2.0.1. Check the linked library."`.
@@ -40,7 +49,7 @@ Local error mapping in `checked()`:
 
 | Type | Definition |
 | --- | --- |
-| `duckdb.Database` | `pub linear struct Database` — owns an engine instance. Close exactly once. |
+| `duckdb.Database` | `pub struct Database` — owns an engine instance. Tasks can borrow it and connect. Close exactly once. |
 | `duckdb.Connection` | `pub linear struct Connection` — owns one session; retains its database after `Database.close`. |
 | `duckdb.Config` | `pub struct Config { pub threads: u64 = 0, pub memory_limit: str = "", pub read_only: bool = false, pub external_access: bool = true, pub autoinstall_extensions: bool = false }` |
 
@@ -172,7 +181,7 @@ Composite reads and binds support up to 64 nesting levels. Elements of lists/arr
 
 | Signature | Needs / Fails | Behavior and exact errors |
 | --- | --- | --- |
-| `Connection.scan(conn: Connection, sql: str) -> Cursor` | `Engine` / `Error` | Executes one statement and returns a linear cursor (reserves the session; blocked inside `tx`). |
+| `Connection.scan(conn: Connection, sql: str) -> Cursor` | `Engine` / `Error` | Executes one statement and returns a linear cursor (reserves the session; blocked inside `tx`). Only a `SELECT` streams. Any other statement finishes before `scan` returns. A `SELECT` with a writing CTE commits only when read to the end; closing it early rolls the write back. |
 | `Connection.each_chunk(conn: Connection, sql: str, body: \|Cursor\| -> bool from { body } fails E)` | `Engine` / `Error, E` | Borrows one chunk at a time; `false` stops early; closes cursor on every exit. Usable inside `tx`. |
 | `Cursor.next(mut c: Cursor) -> bool` | `Engine` / `Error` | Replaces current chunk; returns `false` at end. |
 | `Cursor.row_count(c: Cursor) -> u64` | none | Rows in current chunk. |
@@ -190,8 +199,10 @@ Composite reads and binds support up to 64 nesting levels. Elements of lists/arr
 
 | Signature | Needs / Fails | Behavior and exact errors |
 | --- | --- | --- |
-| `Connection.tx<T>(mut conn: Connection, body: \|Connection\| -> T from { body } fails E) -> T` | `Engine` / `Error, E` | Starts `BEGIN TRANSACTION`, reserves session, runs `body(conn)`, probes `SELECT 1`, and commits. Rolls back on propagated error (preserving caller's error type). Poisons connection if cleanup rollback fails. Errors: `"DuckDB does not support nested transactions"`, `"Cannot start a transaction or return a live stream inside tx. Use each_chunk for scoped reads."`, `"Rollback failed. Close this connection and open another."`. |
+| `Connection.tx<T>(mut conn: Connection, body: \|Connection\| -> T from { body } fails E) -> T` | `Engine` / `Error, E` | Starts `BEGIN TRANSACTION`, reserves session, runs `body(conn)`, and commits. Rolls back on propagated error (preserving caller's error type). Poisons connection if cleanup rollback fails. Errors: `"DuckDB does not support nested transactions"`, `"Cannot start a transaction or return a live stream inside tx. Use each_chunk for scoped reads."`, `"Rollback failed. Close this connection and open another."`. |
 | `Connection.rollback_if_active(conn: Connection)` | `Engine` / `Error` | Executes `ROLLBACK` and ignores only DuckDB code `6002` with message containing `"cannot rollback - no transaction is active"`. |
+
+DuckDB accepts `COMMIT` on an aborted transaction and silently rolls it back. The driver therefore runs `SELECT 1` before every `COMMIT`, manual or in `tx`. If that fails, the call fails and the transaction is rolled back. An `EXPLAIN ANALYZE COMMIT` also fails then, but leaves the rollback to you. End an aborted transaction with a plain `ROLLBACK`, because `EXPLAIN ANALYZE ROLLBACK` fails too.
 
 DuckDB 2.0.1 has no savepoints. Commit conflicts report code `6002` with message containing `"Failed to commit"` and leave the connection reusable. Scoped `each_chunk`, `query`, and `scalar` (including on `Statement`) work inside `tx`; live cursors and Arrow streams cannot be opened or returned inside `tx`.
 
@@ -203,7 +214,7 @@ DuckDB 2.0.1 has no savepoints. Commit conflicts report code `6002` with message
 | --- | --- |
 | `duckdb.Field` | `pub struct Field { pub name: str, pub sql_type: str }` |
 | `duckdb.Description` | `pub struct Description { pub columns: Vec<Field>, pub parameters: Vec<Field> }` |
-| `duckdb.Control` | `pub linear struct Control` — retains connection owner and environment; targets the connection's current or next query. |
+| `duckdb.Control` | `@derive(Copy) pub struct Control` — refers to a session without keeping it, or its file, open. Needs no close. |
 | `duckdb.Progress` | `@derive(Copy) pub struct Progress { pub percentage: f64, pub processed: u64, pub total: u64 }` |
 
 ### Functions
@@ -211,12 +222,13 @@ DuckDB 2.0.1 has no savepoints. Commit conflicts report code `6002` with message
 | Signature | Needs / Fails | Behavior and exact errors |
 | --- | --- | --- |
 | `Connection.describe(conn: Connection, sql: str) -> Description` | `Engine` / `Error` | Binds one statement without executing. Errors: `"Cannot describe transaction control or expanding statements"`, `"Metadata field is too long"`, `"Invalid UTF-8 in schema"`, or DuckDB code `2005` on dynamic `PIVOT`. |
-| `Connection.control(conn: Connection) -> Control` | `Engine` | Creates a monitoring/cancellation handle for `conn`. |
-| `Control.progress(control: Control) -> Progress` | `Engine` / `Error` | Returns `Progress`; only `percentage` is `-1` when unavailable. Enable `enable_progress_bar` for tracking. |
-| `Control.interrupt(control: Control)` | `Engine` / `Error` | Interrupts the active query; returns unit and fails only on error. |
-| `Control.close(move control: Control)` | `Engine` | Releases the control handle and retained session. |
+| `Connection.control(conn: Connection) -> Control` | `Engine` / `Error` | Creates a monitoring and cancellation reference to `conn`. Any task can use it. |
+| `Control.progress(control: Control) -> Option<Progress>` | `Engine` / `Error` | Returns `.None` once stale, otherwise `.Some(Progress)`; only `percentage` is `-1` when unavailable. Enable `enable_progress_bar` for tracking. |
+| `Control.interrupt(control: Control) -> bool` | `Engine` / `Error` | Interrupts the connection's current query and returns `true`, or returns `false` once stale. `BEGIN`, `COMMIT` and `ROLLBACK` run by `exec`, `exec_script` or `tx` always finish. `true` does not mean a query was running. |
 | `enable_json()` | `Engine` / `Error` | Registers the statically linked JSON extension process-wide before opening the first database. Error: `"Could not register JSON"`. |
 | `enable_parquet()` | `Engine` / `Error` | Registers the statically linked Parquet extension process-wide before opening the first database. Error: `"Could not register Parquet"`. |
+
+A `Control` goes stale once its connection, and every statement, cursor, batch and stream made from that connection, has closed.
 
 ## Bulk column writes (`ColumnBatch` and `column_tree`)
 
@@ -274,15 +286,40 @@ For most Arrow workflows, use the [Arrow adapter](adapters.md) (`duckdb.arrow`).
 | `ArrowStream.copy_path(s: ArrowStream, path: [u64], part: ArrowPart) -> std.bytes.Bytes` | `Engine` / `Error` | Copies one part at `path` into owned `Bytes`. Errors: `"Unsupported Arrow layout"`, `"Arrow buffer size changed"`. |
 | `ArrowStream.close(move s: ArrowStream)` | `Engine` | Releases the native stream and session owner. |
 
+## Pools
+
+Task guide: [share a pool](native-guide.md#share-a-pool).
+
+| Type | Definition |
+| --- | --- |
+| `duckdb.Pool` | `pub struct Pool` — owns a database and limits its connections. Tasks can borrow it. Close each handle exactly once. |
+| `duckdb.PoolConfig` | `pub struct PoolConfig { pub max_connections: u64 = 8, pub acquire_timeout_ms: u64 = 5000 }` — checkouts that can run at once (`1..65536`), and the longest wait for one (`0` fails at once). |
+| `duckdb.PoolStats` | `@derive(Copy) pub struct PoolStats { pub in_use: u64, pub opened: u64 }` — checkouts holding an open connection now, and connections opened successfully so far. |
+
+| Signature | Needs / Fails | Behavior and exact errors |
+| --- | --- | --- |
+| `Pool.open(path: str, config: PoolConfig) -> Pool` | `Engine` / `Error` | Opens `path` with the default `Config`. |
+| `Pool.new(move db: Database, config: PoolConfig) -> Pool` | `Engine` / `Error` | Takes over an open database, for example `Pool.new(duckdb.open_with(path, db_config)?, config)?`. Closes it even on failure. Error: `"Expected max_connections in 1..65536"`. |
+| `Pool.with<T>(pool: Pool, body: \|mut Connection\| -> T from { body } fails E) -> T` | `Engine` / `Error, E` | Runs `body` with a new session, closes it and forwards failures. `T` cannot be linear. Errors: `POOL_TIMEOUT`, `CLOSED`, `CANCELLED`, `"The checkout body replaced its connection"`, `"The checkout ended with an open transaction, which was rolled back"`, `"The checkout ended with an open cursor or stream, which was stopped"`, `"Close the statements, cursors, batches and streams of this connection before using it on another thread."` |
+| `Pool.share(pool: Pool) -> Pool` | none | Another handle, for a task that outlives the scope. |
+| `Pool.stats(pool: Pool) -> PoolStats` | none | Current counts. |
+| `Pool.shutdown(pool: Pool)` | `Engine` | Refuses new checkouts, fails waiting ones and lets running ones finish. Does not wait. |
+| `Pool.close(move pool: Pool)` | `Engine` | Releases a handle. The last one shuts the pool down. |
+
+Checkouts share database-wide state: `ATTACH`, secrets, extensions and global settings. Plain `SET` changes a setting for everyone if DuckDB keeps it globally: `default_order`, `default_null_order`, `threads`, `memory_limit`, `preserve_insertion_order`, `temp_directory` and others. A pool does not isolate untrusted SQL. A `SELECT` cursor or stream kept past its checkout is stopped, and its transaction ends with the checkout. Later reads fail or report the end early. If another thread holds it, the transaction and its locks last until that thread closes it. Like a kept statement or batch, it still holds that session open beyond `max_connections` until closed. A trap that a host survives behind an `@export` boundary loses the checkout's slot and connection until the process exits, and can keep a database file locked.
+
 ## Ownership and concurrency matrix
 
 | Rule | Guarantee |
 | --- | --- |
-| Linear handles | `Database`, `Connection`, `Statement`, `Cursor`, `ColumnBatch`, `Control`, and `ArrowStream` must each be closed exactly once. |
-| Session retention | `Connection` keeps `Database` alive. `Statement`, `Cursor`, `ColumnBatch`, `Control`, and `ArrowStream` retain connection owner and environment until closed. A file remains open/locked until the last handle closes. |
+| Linear handles | `Database`, `Pool`, `Connection`, `Statement`, `Cursor`, `ColumnBatch`, and `ArrowStream` must each be closed exactly once. |
+| Session retention | `Connection` keeps `Database` alive. `Statement`, `Cursor`, `ColumnBatch`, and `ArrowStream` retain connection owner and environment until closed. A file remains open/locked until the last of these handles closes. A `Control` retains nothing. |
 | Duplicate opens | Canonical-path duplicate opens of the same file fail while any handle is alive. |
-| Concurrency | One active result per connection; serialize calls per connection. Use one `Connection` per concurrent worker. A separate `Control` handle can monitor or interrupt an active query. |
-| Not provided | No connection pooling, async scheduling, custom SQL functions, or savepoints. |
+| Parallel tasks | `fork`, `all` and `par_map` can borrow a `Database` or a `Pool`, and copy a `Control`. Give each task its own `Connection`. The compiler refuses to share any other handle. |
+| Moving a connection | A `Connection` can move to another task through a `std.sync.Channel`. Close the statements, cursors, batches and streams made from it first. Until then running, preparing or parsing SQL on another thread fails with `"Close the statements, cursors, batches and streams of this connection before using it on another thread."` Those four handles never leave the thread that created them. |
+| Concurrency | One active result per connection. A `Control` in another task can monitor or interrupt it. |
+| Profiling switches | Use `CALL disable_profiling()`, not `SELECT * FROM disable_profiling()`. DuckDB can still be running the `SELECT` form when the next call reads that setting. |
+| Not provided | No async scheduling, custom SQL functions, or savepoints. |
 
 ## Next
 

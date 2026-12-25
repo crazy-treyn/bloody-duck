@@ -41,6 +41,7 @@ priv fn column_id(t: ColumnType) -> i32 {
 /// Stages a sequence of chunks for one INSERT. The collection owns all copied
 /// values. No input slices survive a write call.
 pub linear struct ColumnBatch {
+    priv pin: std.Pinned = std.Pinned {}
     priv env: u64
     priv owner: u64
     priv handle: u64
@@ -69,7 +70,7 @@ pub fn Connection.column_batch(conn: Connection, types: [ColumnType]) -> ColumnB
     checked(Engine.factory(conn.handle, mut factory, mut err), mut err)?
     checked(Engine.bulk_create(factory, ids.view_of(), mut handle, mut capacity, mut err), mut err)?
     Engine.retain(conn.env)
-    Engine.owner_retain(conn.owner)
+    Engine.child_retain(conn.owner)
     ColumnBatch { env: conn.env, owner: conn.owner, handle, width: types.len, capacity }
 }
 
@@ -131,7 +132,7 @@ pub fn Connection.column_tree(conn: Connection, width: u64, nodes: [ColumnNode])
     }
     checked(code, mut err)?
     Engine.retain(conn.env)
-    Engine.owner_retain(conn.owner)
+    Engine.child_retain(conn.owner)
     ColumnBatch { env: conn.env, owner: conn.owner, handle, width, capacity, nested: true }
 }
 
@@ -149,7 +150,7 @@ pub fn ColumnBatch.write_group(mut batch: ColumnBatch, slot: u64, count: u64, le
 pub fn ColumnBatch.close(move batch: ColumnBatch) needs { Engine } {
     let ColumnBatch { env, owner, handle, .. } = move batch
     Engine.bulk_close(handle)
-    Engine.owner_release(owner)
+    Engine.child_release(owner)
     Engine.release(env)
 }
 

@@ -11,8 +11,8 @@ Embed DuckDB in a Blood application. Ship a single native executable or [run SQL
 
 | Package | Use it for |
 | --- | --- |
-| [duckdb](pkg/duckdb/README.md) | Prepared statements, transactions, exact values, chunk scans, columnar writes and cancellation |
-| [duckdb.sql](pkg/sql-duckdb/README.md) | Blood SQL literals, derived rows and transaction scopes |
+| [duckdb](pkg/duckdb/README.md) | Prepared statements, transactions, exact values, chunk scans, columnar writes, parallel queries, pools and cancellation |
+| [duckdb.sql](pkg/sql-duckdb/README.md) | Blood SQL literals, derived rows and transaction scopes, one query at a time |
 | [duckdb.arrow](pkg/arrow/README.md) | Borrowing Arrow buffers, owned batches and nested appends |
 | [duckdb.web](web/README.md) | Browser workers, Arrow IPC streams, local files and remote Parquet on S3 |
 
@@ -96,7 +96,7 @@ blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duck
 
 **Adding an adapter later** requires the same Git commit as the driver. If the branch has advanced, `blood pkg update` refreshes all branch dependencies together. Review the resulting lockfile before adding the adapter. To keep the installed version, get `source.commit` from `blood pkg info duckdb --json`. Use that same full SHA in `rev: "…"` in place of each DuckDB `branch` in `package.blood`, run `blood pkg lock`, and replace `--branch pkg/linux-x64` with `--rev <SHA>` in the commands above.
 
-The [external application](tests/consumer/main.blood) uses all three packages with a Parquet round trip. See the [native guide](docs/native-guide.md) for files, config, prepared statements, transactions, chunked scans, formats, cancellation and errors.
+The [external application](tests/consumer/main.blood) uses all three packages with a Parquet round trip. See the [native guide](docs/native-guide.md) for files, config, prepared statements, transactions, chunked scans, formats, cancellation, [parallel queries](docs/native-guide.md#run-queries-in-parallel) and errors.
 
 ### Using multiple targets
 
@@ -111,7 +111,9 @@ To migrate from the old launcher, change each DuckDB dependency's Git `rev` to `
 ## Known limits and security
 
 - DuckDB 2.0.1 has no savepoints; keep transactions flat ([transactions](docs/native-guide.md#group-writes-in-transactions)).
-- Native has no custom SQL functions, pooling or async scheduling; use one connection per worker ([architecture](research/architecture.md#reads-and-writes), maintainer notes).
+- Native has no custom SQL functions or async scheduling. Run queries in parallel with [one connection per task or a `Pool`](docs/native-guide.md#run-queries-in-parallel).
+- `duckdb.sql` runs queries one at a time on one connection.
+- A `Pool` does not isolate untrusted SQL: global settings, `ATTACH`, secrets and extensions are shared. Plain `SET` changes a setting for everyone if DuckDB keeps it globally, such as `default_order` or `threads`.
 - Browser has no persistent storage, native callbacks or native SQL adapters ([browser guide](docs/browser.md)).
 - Keep SQL trusted and bind parameters; both hosts allow file access within configured scope ([SECURITY.md](SECURITY.md)).
 - Private S3 reads are experimental, read-only aliases with short-lived presigned GET URLs or temporary credentials ([remote data](docs/remote-data.md)).

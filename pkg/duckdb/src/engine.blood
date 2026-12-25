@@ -1,14 +1,28 @@
 namespace duckdb
 
 /// Provide this service at the application boundary. The raw ABI stays private.
-pub extern service Engine {
+/// Worker tasks can reach it. The handle types decide what those tasks may share:
+/// see `Database` and `Connection` before adding a handle.
+pub shareable extern service Engine {
+    priv fn owner_token(owner: u64, env: u64, mut id: u64) -> i32 = "bloodduck_owner_token"
+    priv fn owner_find(id: u64, mut owner: u64, mut conn: u64) -> bool = "bloodduck_owner_find"
     priv fn reserve(owner: u64) -> bool = "bloodduck_reserve"
     priv fn unreserve(owner: u64) = "bloodduck_unreserve"
+    priv fn enter(owner: u64) -> bool = "bloodduck_enter"
     priv fn poisoned(owner: u64) -> bool = "bloodduck_poisoned"
     priv fn poison(owner: u64) = "bloodduck_poison"
+    priv fn result_opened(owner: u64, result: u64) = "bloodduck_result_opened"
+    priv fn result_closing(owner: u64, result: u64) = "bloodduck_result_closing"
+    priv fn arrow_result(stream: u64) -> u64 = "bloodduck_arrow_result"
+    priv fn arrow_opened(owner: u64, result: u64) = "bloodduck_arrow_opened"
+    priv fn arrow_closing(owner: u64, result: u64) = "bloodduck_arrow_closing"
+    priv fn stop(owner: u64) -> bool = "bloodduck_stop"
+    priv fn may_commit(stmt: u64) -> bool = "bloodduck_may_commit"
     priv fn param_count(stmt: u64, mut count: u64, mut err: u64) -> i32 = "duckdb_v2_sql_statement_get_parameter_count"
     priv fn copy_i64(batch: u64, col: u64, mut dest: [i64]) -> i32 = "bloodduck_copy_i64"
-    priv fn interrupt(conn: u64, mut err: u64) -> i32 = "duckdb_v2_connection_interrupt"
+    priv fn interrupt(owner: u64, mut err: u64) -> i32 = "bloodduck_interrupt"
+    priv fn shield(owner: u64, stmt: u64) -> bool = "bloodduck_shield"
+    priv fn unshield(owner: u64) = "bloodduck_unshield"
     priv fn progress(conn: u64, mut pct: f64, mut done: u64, mut total: u64, mut err: u64) -> i32 = "duckdb_v2_connection_progress_get"
     priv fn statement_kind(stmt: u64, mut kind: i32, mut err: u64) -> i32 = "duckdb_v2_sql_statement_get_type"
     priv fn run_named(stmt: u64, names: [u8], values: [u64], mut result: u64, mut err: u64) -> i32 = "bloodduck_run_named"
@@ -52,6 +66,8 @@ pub extern service Engine {
     priv fn owner_create(conn: u64, mut owner: u64) -> i32 = "bloodduck_owner_create"
     priv fn owner_retain(owner: u64) = "bloodduck_owner_retain"
     priv fn owner_release(owner: u64) = "bloodduck_owner_release"
+    priv fn child_retain(owner: u64) = "bloodduck_child_retain"
+    priv fn child_release(owner: u64) = "bloodduck_child_release"
     priv fn factory(conn: u64, mut factory: u64, mut err: u64) -> i32 = "duckdb_v2_connection_get_factory"
     priv fn prepare(conn: u64, parsed: u64, strict: bool, mut stmt: u64, mut err: u64) -> i32 = "duckdb_v2_prepared_statement_create"
     priv fn run_prepared(stmt: u64, names: u64, values: [u64], mut result: u64, mut err: u64) -> i32 = "duckdb_v2_prepared_statement_execute"

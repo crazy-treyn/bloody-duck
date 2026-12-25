@@ -59,28 +59,25 @@ test "prepared handles cannot return any active results during transaction" {
     }
 }
 
-priv fn lingering_reader(path: str) -> Control needs { Engine } fails { Error } {
+priv fn closed_control(path: str) -> Control needs { Engine } fails { Error } {
     let db = open_with(path, Config { threads: 1 })?
     defer Database.close(move db)
     let c = db.connect()?
     defer Connection.close(move c)
     let _ = c.exec("CREATE TABLE t(v BIGINT)")?
-    c.control()
+    let control = c.control()?
+    assert control.interrupt()? && control.progress()?.is_some()
+    control
 }
 
-test "control retains file and then releases it" {
+test "a control does not keep the file open" {
     provide { Engine, std.sys.SystemFs, std.sys.SystemEnv } {
         let folder = std.r#test.TempDir.with_prefix("duckdb-linger")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let path = std.path.join(std.r#test.TempDir.path(folder), "db.duckdb")
-        {
-            let control = lingering_reader(path)?
-            defer Control.close(move control)
-            let _ = control.progress()?
-            control.interrupt()?
-            assert (try open_and_close(path)) is .Err(_)
-        }
+        let control = closed_control(path)?
         open_and_close(path)?
+        assert !control.interrupt()? && control.progress()?.is_none()
     }
 }
 

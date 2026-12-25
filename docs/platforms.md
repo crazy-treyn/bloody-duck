@@ -47,7 +47,7 @@ Application packages already include compiled DuckDB archives and do not need Py
 | Area | Limit |
 | --- | --- |
 | Native transactions | No savepoints in DuckDB 2.0.1. Keep `Connection.tx` and `sql.tx` flat. |
-| Native concurrency | No connection pooling, async scheduling, or custom SQL functions. Use one connection per concurrent worker. |
+| Native concurrency | Tasks can borrow a `Database` or `Pool`, with [one connection each](native-guide.md#run-queries-in-parallel). `duckdb.sql` runs queries one at a time. Parallel queries have not been tested on macOS or Windows yet. No async scheduling or custom SQL functions. |
 | Browser storage | No OPFS or persistent storage. |
 | Browser Wasm module | App Wasm module must be a `cdylib` with no imports; `attach`/`exchange` (not `loadApplication`) validates the four functions `blood_alloc`, `blood_free`, `duckdb_next`, `duckdb_receive`, plus `memory` (`WebAssembly.Memory`) and a nonzero `bigint` handle. |
 | Browser adapters | No native callbacks or native `duckdb.sql` adapter in the browser. |

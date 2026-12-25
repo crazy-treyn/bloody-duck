@@ -25,7 +25,7 @@ export BLOOD_DIRECT_LD=0 LIBRARY_PATH="$work/lib" LD_LIBRARY_PATH="$work/lib" BL
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_OBJ_CACHE="$work/objects" TSAN_OPTIONS=halt_on_error=1
 unset BLOOD_TEST_VM BLOOD_DB
 echo "Running TSan with instrumented DuckDB at $lib"
-for test in native_stress bulk; do
+for test in native_stress control bulk; do
     "$BLOOD_CC" -std=c11 -O1 -g -pthread -fsanitize=thread -fno-omit-frame-pointer \
         "tests/$test.c" -lduckdb_static -lcore_functions_extension -lstdc++ -lm -o "$work/$test"
     LD_TRACE_LOADED_OBJECTS=1 "$work/$test" >"$work/loaded"
