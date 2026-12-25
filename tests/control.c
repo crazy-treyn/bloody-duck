@@ -91,6 +91,51 @@ static void *controlling(void *arg) {
     return NULL;
 }
 
+static duckdb_v2_sql_statement_handle parse(session s, const char *sql) {
+    duckdb_v2_statement_iterator_handle it = NULL;
+    duckdb_v2_sql_statement_handle stmt = NULL;
+    OK(duckdb_v2_parse_sql(s.owner->handle, sql, true, &it, NULL));
+    OK(duckdb_v2_statement_iterator_next(it, &stmt, NULL));
+    duckdb_v2_statement_iterator_destroy(&it);
+    assert(stmt);
+    return stmt;
+}
+
+// Interrupt a running query while the shield is up, then after it is down.
+static void check_shield(void) {
+    database db;
+    open_database(&db);
+    session s = connect_to(&db);
+    duckdb_v2_sql_statement_handle query = parse(s, "SELECT * FROM range(100000000)");
+    const char *control[] = {"BEGIN", "COMMIT", "ROLLBACK"};
+    assert(!bloodduck_shield(s.owner, query));
+    for (int i = 0; i < 3; ++i) {
+        duckdb_v2_sql_statement_handle stmt = parse(s, control[i]);
+        duckdb_v2_result_handle result = NULL;
+        duckdb_v2_data_chunk_handle chunk = NULL;
+        OK(duckdb_v2_statement_execute(s.owner->handle, query, NULL, NULL, 0, &result, NULL));
+        assert(bloodduck_shield(s.owner, stmt));
+        OK(bloodduck_interrupt(s.owner, NULL));
+        OK(duckdb_v2_result_fetch_chunk(result, &chunk, NULL));
+        assert(chunk);
+        duckdb_v2_data_chunk_destroy(&chunk);
+        bloodduck_unshield(s.owner);
+        OK(bloodduck_interrupt(s.owner, NULL));
+        int32_t code;
+        do {
+            code = duckdb_v2_result_fetch_chunk(result, &chunk, NULL);
+            assert(code || chunk);
+            duckdb_v2_data_chunk_destroy(&chunk);
+        } while (!code);
+        assert(code == DUCKDB_V2_ERROR_RUNTIME_INTERRUPT);
+        duckdb_v2_result_destroy(&result);
+        duckdb_v2_sql_statement_destroy(&stmt);
+    }
+    duckdb_v2_sql_statement_destroy(&query);
+    disconnect(s);
+    leave(&db);
+}
+
 // Close sessions while other threads use their control. Any of them may drop
 // the last reference.
 static void check_controls(void) {
@@ -160,6 +205,7 @@ static void check_exhaustion(void) {
 }
 
 int main(void) {
+    check_shield();
     check_controls();
     check_shutdown();
     check_exhaustion();
