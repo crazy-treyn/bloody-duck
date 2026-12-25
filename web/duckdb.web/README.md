@@ -1,7 +1,7 @@
 # duckdb.web
 
 > [!WARNING]
-> Experimental and pre-1.0. Built for Blood 0.0.22 and the DuckDB-Wasm 2.0.1 engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. Pin the package and serve the matching runtime files together.
+> Experimental and pre-1.0. Built for Blood 0.0.23 and the DuckDB-Wasm 2.0.1 engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. Pin the package and serve the matching runtime files together.
 
 Run SQL in a browser worker and read Arrow IPC in Blood. Install in the package that builds your Wasm application.
 

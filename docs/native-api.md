@@ -2,7 +2,7 @@
 
 Complete public API reference for the native `duckdb` package (`pkg/duckdb`). Every type, function, parameter, return type, capability, default, and error string below matches the package source.
 
-This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.22 and DuckDB 2.0.1. The native client targets DuckDB's unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`).
+This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.23 and DuckDB 2.0.1. The native client targets DuckDB's unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`).
 
 For a step-by-step walkthrough, see the [native guide](native-guide.md).
 
@@ -281,7 +281,7 @@ For most Arrow workflows, use the [Arrow adapter](adapters.md) (`duckdb.arrow`).
 | `ArrowStream.advance(mut s: ArrowStream) -> u64` | `Engine` / `Error` | Fetches next batch; returns row count (`0` means end of stream). |
 | `ArrowStream.field(s: ArrowStream, path: [u64]) -> ArrowField` | `Engine` / `Error` | Schema metadata at `path`. Errors: `"Unsupported Arrow field or extension metadata"`, `"Invalid Arrow field name"`, `"Invalid Arrow format"`. |
 | `ArrowStream.length(s: ArrowStream, path: [u64]) -> u64` | `Engine` / `Error` | Element count at `path`. Error: `"Invalid Arrow child layout or length"`. |
-| `ArrowStream.with_buffers<T>(s: ArrowStream, path: [u64], body: \|[u8], [u8], [u8]\| -> T from { body }) -> T` | `Engine` / `Error` | Borrows `(validity, values, data)` synchronously; return value cannot borrow these slices. Errors: `"Invalid or unsupported Arrow buffer layout"`, `"Missing Arrow buffer callback"`. |
+| `ArrowStream.with_buffers<T>(s: ArrowStream, path: [u64], body: \|[u8], [u8], [u8]\| -> T from {}) -> T` | `Engine` / `Error` | Borrows `(validity, values, data)` synchronously and must return an owned value; the result cannot borrow these slices or the closure's captures. Errors: `"Invalid or unsupported Arrow buffer layout"`, `"Missing Arrow buffer callback"`. |
 | `ArrowStream.copy_part(s: ArrowStream, col: u64, part: ArrowPart) -> std.bytes.Bytes` | `Engine` / `Error` | Copies one part at top-level column `col`. |
 | `ArrowStream.copy_path(s: ArrowStream, path: [u64], part: ArrowPart) -> std.bytes.Bytes` | `Engine` / `Error` | Copies one part at `path` into owned `Bytes`. Errors: `"Unsupported Arrow layout"`, `"Arrow buffer size changed"`. |
 | `ArrowStream.close(move s: ArrowStream)` | `Engine` | Releases the native stream and session owner. |

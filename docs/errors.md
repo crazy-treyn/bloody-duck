@@ -2,7 +2,7 @@
 
 A reference of actual error messages and failure codes across duckdb-blood, grouped by symptom, with triggers and fixes. Use it when debugging native, adapter, or browser failures.
 
-This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.22 and DuckDB 2.0.1.
+This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.23 and DuckDB 2.0.1.
 
 ## Error model at a glance
 
@@ -225,7 +225,7 @@ No. OPFS and persistent storage are disabled in the browser host.
 No. CI exercises Windows on Windows Server only; desktop Windows 10/11 has not yet been verified.
 
 **How do I upgrade or keep a pinned version?**
-Each platform branch is pinned to Blood 0.0.22 and DuckDB 2.0.1. To keep your current commit, replace `branch` with the `source.commit` SHA from `blood pkg info duckdb --json` across all DuckDB dependencies and run `blood pkg lock`. To upgrade intentionally, run `blood pkg update` and review the lockfile.
+Each platform branch is pinned to Blood 0.0.23 and DuckDB 2.0.1. To keep your current commit, replace `branch` with the `source.commit` SHA from `blood pkg info duckdb --json` across all DuckDB dependencies and run `blood pkg lock`. To upgrade intentionally, run `blood pkg update` and review the lockfile.
 
 ## Next
 

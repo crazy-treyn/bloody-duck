@@ -19,7 +19,7 @@ Package {
 BLOOD
 cd "$work"
 unset BLOOD_DB
-echo 'Workspace { toolchain: "0.0.22", members: ["pkg/duckdb", "pkg/arrow", "pkg/sql-duckdb", "fixture"] }' >workspace.blood
+echo 'Workspace { toolchain: "0.0.23", members: ["pkg/duckdb", "pkg/arrow", "pkg/sql-duckdb", "fixture"] }' >workspace.blood
 
 # Check a valid consumer first. A broken package is never a passing rejection.
 cat >fixture/lib.blood <<'BLOOD'
