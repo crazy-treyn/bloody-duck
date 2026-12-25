@@ -9,6 +9,26 @@ Use `duckdb` for native apps. For browser Wasm, [skip to duckdb.web](#browser-wa
 
 Start in the app package. Check `blood --version`, `package.blood`, the enclosing `workspace.blood` if present, and `package.lock`. On a fresh checkout run `blood pkg fetch`. To inspect installed APIs use `blood pkg info duckdb --json` (substitute the adapter name as needed). Read the README and public definitions under `cache_path` (`src/` for native and web, package root for SQL and Arrow). Keep edits outside the cache.
 
+## Setup and tutorials
+
+**If asked to set up**, do only this:
+
+1. If `blood` is missing, point the user to [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22). Create an app only if the directory has none.
+2. Add the package for the target using the [native](#native-quickstart) or [browser](#browser-wasm) steps. Default to native.
+3. Verify it. For native, run the quickstart test with `blood test`. In an existing app, remove the test afterward unless the user wants it.
+4. Report the result. Mention that tutorials are available and offer to install this skill in the project.
+
+To install the skill, copy `skills/duckdb-blood/` from the package's `cache_path` into `.agents/skills/` (Codex) or `.claude/skills/` (Claude Code) and make the copy writable. Blood's language skill is in `~/.blood/default/share/skill`.
+
+**If asked for a tutorial**, offer these choices, then load only the one picked and build it with the user step by step:
+
+| Tutorial | Builds |
+| --- | --- |
+| [Quickstart](https://github.com/crazy-treyn/duckdb-blood/blob/master/examples/quickstart/README.md) | A CLI that binds parameters and prints a total |
+| [Transactions and cursors](https://github.com/crazy-treyn/duckdb-blood/blob/master/examples/sales/example_tests.blood) | An atomic batch insert and a streaming read, with tests |
+| [Files](https://github.com/crazy-treyn/duckdb-blood/blob/master/docs/native-guide.md#read-and-write-parquet-csv-and-json) | Parquet, CSV and JSON reads and writes |
+| [Browser app](https://github.com/crazy-treyn/duckdb-blood/blob/master/web/README.md) | A Wasm page that runs SQL locally |
+
 ## Native quickstart
 
 For a new app run `blood new my_app` then `cd my_app`. If the driver is missing, run one command for the target. The package includes DuckDB’s static libraries. Use Git with repository access. No system DuckDB or compiler wrapper is needed.

@@ -16,6 +16,18 @@ Embed DuckDB in a Blood application. Ship a single native executable or [run SQL
 | [duckdb.arrow](pkg/arrow/README.md) | Borrowing Arrow buffers, owned batches and nested appends |
 | [duckdb.web](web/README.md) | Browser workers, Arrow IPC streams, local files and remote Parquet on S3 |
 
+<a id="ai-agents"></a>
+
+## Getting started with an AI agent
+
+Paste this into your agent from a new or existing project:
+
+```text
+Read https://raw.githubusercontent.com/crazy-treyn/duckdb-blood/master/pkg/duckdb/skills/duckdb-blood/SKILL.md and set up duckdb-blood in this project.
+```
+
+That installs the package and checks that a query runs. To learn by building, add "then show me the tutorials". To set it up by hand, continue below.
+
 ## Install in your application
 
 For [browser applications](#browser-wasm), use `duckdb.web`. For native applications, start in a [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) project with Git access to this repository and the usual native compiler for your platform. For a new project, run `blood new my_app` and `cd my_app`. **Run one command for your target.** The package includes the compiled DuckDB engine. No installer, Python, environment setup or separate DuckDB download is needed.
@@ -114,10 +126,6 @@ blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/wasm32 --path duckdb.
 The package includes DuckDB 2.0.1, both workers, a JavaScript host, signed JSON and Parquet extensions, and a working Blood demo. Run `blood pkg info duckdb.web --json` and serve the `browser/` folder under `cache_path` from a static web host. Try **Local sales**, **Stream 1M rows** or **Amazon S3**. Only the last example fetches remote data. It reads a public Parquet file without an AWS key.
 
 Blood sends SQL and consumes Arrow batches. DuckDB runs locally in a worker. For [private S3 reads](web/README.md#read-a-private-s3-object-experimental), give the host a short-lived presigned GET URL or a temporary credential provider. Blood queries a name like `remote/sales.parquet`. Only apps that configure private files load the private worker. Both [public](web/README.md#query-a-public-s3-object) and private objects require CORS and byte ranges. When a private grant changes, close streams opened under an earlier grant and run a new query; see [streams and grant changes](web/README.md#streams-and-grant-changes). See the [browser guide](web/README.md) for a [minimal app](web/example/app.blood), deployment and benchmarks.
-
-## AI agents
-
-Point an agent at the [DuckDB for Blood skill](pkg/duckdb/skills/duckdb-blood/SKILL.md) or install the containing `duckdb-blood` directory in a skill manager. In Codex, invoke it with `$duckdb-blood`. For the exact version in your app, run `blood pkg info duckdb --json` and open `skills/duckdb-blood/SKILL.md` under the reported `cache_path`. The package leaves your agent configuration untouched.
 
 ## Run the example
 
