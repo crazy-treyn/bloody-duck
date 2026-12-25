@@ -32,7 +32,7 @@ The optional `files: true` grant exposes a `files/` directory to SQL. Register s
 
 ## Rebuilding the assets
 
-[fetch.mjs](fetch.mjs) is a maintainer build step. It accepts unmodified, decompressed artifacts under `assets/v2.0.1/wasm_eh/` or retrieves missing files from the official repository over HTTPS. It verifies the SHA-256 digest of each WebAssembly file before writing it to the site. DuckDB separately checks metadata and signatures when loading them. See [DuckDB-Wasm extension loading](https://duckdb.org/docs/2.0/clients/wasm/extensions) and the [pinned provider source](https://github.com/duckdb/duckdb-wasm/blob/d30fb3ae0e99ccbb86d4da22876110580a44d10d/lib/src/extension_provider.cc).
+[fetch.mjs](fetch.mjs) is a maintainer build step. It accepts unmodified, decompressed artifacts under `web/extensions/assets/v2.0.1/wasm_eh/` (relative to `fetch.mjs`; excluded by `.gitignore`) or retrieves missing files from the official repository over HTTPS. It verifies the SHA-256 digest of each WebAssembly file before writing it to the site. DuckDB separately checks metadata and signatures when loading them. See [DuckDB-Wasm extension loading](https://duckdb.org/docs/2.0/clients/wasm/extensions) and the [pinned provider source](https://github.com/duckdb/duckdb-wasm/blob/d30fb3ae0e99ccbb86d4da22876110580a44d10d/lib/src/extension_provider.cc).
 
 | Official file | Bytes | SHA-256 |
 | --- | ---: | --- |

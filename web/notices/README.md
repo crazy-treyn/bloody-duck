@@ -1,9 +1,12 @@
 # Browser component notices
 
-Keep [JavaScript.txt](JavaScript.txt) and [WebAssembly.txt](WebAssembly.txt) with
-the browser assets and the separate client, Blood and DuckDB notices. The two
-files collect upstream texts with section headings and normalized line endings
-and trailing whitespace.
+The browser build (`web/host/build.mjs`) concatenates the client `LICENSE`,
+the DuckDB `LICENSE`, the DuckDB third-party notices, the Blood license and
+notices, and `web/notices/{README.md,JavaScript.txt,WebAssembly.txt}` into a
+single `NOTICE.txt`. The published `pkg/wasm32` site ships that file as
+`duckdb.web/browser/NOTICE.txt`; keep it with the browser assets. The two
+source files below collect upstream texts with section headings and normalized
+line endings and trailing whitespace.
 
 ## JavaScript
 
