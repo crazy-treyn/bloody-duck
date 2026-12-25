@@ -1,4 +1,292 @@
-<!-- placeholder: to be written in a later step -->
 # Native API reference
 
-This page is not written yet. See [developer-experience.md](../research/developer-experience.md) for current native API details.
+Complete public API reference for the native `duckdb` package (`pkg/duckdb`). Every type, function, parameter, return type, capability, default, and error string below matches the package source.
+
+This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.22 and DuckDB 2.0.1. The native client targets DuckDB's unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`).
+
+For a step-by-step walkthrough, see the [native guide](native-guide.md).
+
+## Service, errors, and conventions
+
+All native operations run inside `provide { duckdb.Engine }`. Raw FFI methods on `pub extern service Engine` are private.
+
+```blood
+test "native api: minimal smoke query" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE sales(cents BIGINT)")?
+        let _ = conn.exec_params("INSERT INTO sales VALUES (?), (?)", [.Int(250), .Int(500)])?
+        assert conn.scalar_i64("SELECT sum(cents)::BIGINT FROM sales")? == 750
+    }
+}
+```
+
+| Type | Definition | Notes |
+| --- | --- | --- |
+| `duckdb.Engine` | `pub extern service Engine` | Capability required by all native functions; all methods private. |
+| `duckdb.Error` | `@derive(Show) pub struct Error { pub code: i32, pub message: str }` | Positive codes come from DuckDB ([duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h)); negative codes indicate local failures (`-2`). `message` is an owned Blood string. |
+
+Local error mapping in `checked()`:
+- Internal code `-5` with no native error (version mismatch at startup; must equal `v2.0.1`) maps to `code = -2`, `"Expected DuckDB v2.0.1. Check the linked library."`.
+- Any other non-zero code with no native error maps to `Error { code, message: "DuckDB call failed ($code)" }`.
+- Otherwise, DuckDB's error text is copied into `message`.
+
+## Open, configure, connect, and close
+
+### Types
+
+| Type | Definition |
+| --- | --- |
+| `duckdb.Database` | `pub linear struct Database` — owns an engine instance. Close exactly once. |
+| `duckdb.Connection` | `pub linear struct Connection` — owns one session; retains its database after `Database.close`. |
+| `duckdb.Config` | `pub struct Config { pub threads: u64 = 0, pub memory_limit: str = "", pub read_only: bool = false, pub external_access: bool = true, pub autoinstall_extensions: bool = false }` |
+
+`Config` mapping to DuckDB options: `threads` is set only when nonzero; `memory_limit` is set only when nonempty; `enable_external_access` and `autoinstall_known_extensions` are always set; `read_only: true` passes the `read_only=true` attach option.
+
+### Functions
+
+| Signature | Needs / Fails | Behavior and exact errors |
+| --- | --- | --- |
+| `open_memory() -> Database` | `Engine` / `Error` | Equivalent to `open(":memory:")`. |
+| `open(path: str) -> Database` | `Engine` / `Error` | Equivalent to `open_with(path, Config {})`. |
+| `open_with(path: str, config: Config) -> Database` | `Engine` / `Error` | Opens or creates `path` with `config`. Errors: `"NUL in memory limit"`, `"NUL in database path"`, duplicate open of the same canonical path while any handle is alive, or read-only in-memory rejection from DuckDB. |
+| `Database.connect(db: Database) -> Connection` | `Engine` / `Error` | Opens a session sharing committed state with other connections on `db`; settings and temp tables are per-connection. |
+| `Database.close(move db: Database)` | `Engine` | Consumes and closes the database handle. Live connections keep the instance alive. |
+| `Connection.close(move conn: Connection)` | `Engine` | Consumes and releases the connection. |
+
+## SQL execution and result shapes
+
+Only `exec_script` executes multiple statements. Single-statement functions validate the full statement iterator before executing anything.
+
+| Signature | Needs / Fails | Behavior and exact errors |
+| --- | --- | --- |
+| `Connection.exec(conn: Connection, sql: str) -> u64` | `Engine` / `Error` | Executes one statement, drains results, returns changed-row count. Errors: `"NUL in SQL"`, `"Expected one SQL statement"`, `"Multiple SQL statements are not allowed"`, `"Cannot issue transaction control inside tx"`. |
+| `Connection.exec_params(conn: Connection, sql: str, params: [Value]) -> u64` | `Engine` / `Error` | Prepares, executes once with positional `params`, closes statement, returns changed-row count. |
+| `Connection.exec_script(conn: Connection, sql: str)` | `Engine` / `Error` | Executes multiple statements sequentially with no implicit transaction. Inside `tx`, rejects transaction control wrappers before execution (`"Cannot issue transaction control inside tx"`). |
+| `Connection.scalar_i64(conn: Connection, sql: str) -> i64` | `Engine` / `Error` | Requires 1 row, 1 column, non-null `BIGINT` (no implicit cast). Errors: `"Expected one row, got none"`, `"Expected exactly one row"`, `"Expected exactly one column"`, `"Expected BIGINT"`. |
+| `Connection.scalar_i64_params(conn: Connection, sql: str, params: [Value]) -> i64` | `Engine` / `Error` | Parameterized `scalar_i64`. Empty `params` still requires 0 distinct keys (`"Expected $arity bound parameter(s), got 0"`). |
+| `Connection.scalar(conn: Connection, sql: str, params: [Value]) -> Value` | `Engine` / `Error` | Requires 1 row and 1 column of any supported type (`NULL` returns `.Null`). Errors: `"Expected exactly one column"`, `"Expected exactly one row"`. |
+| `Connection.query(conn: Connection, sql: str, params: [Value]) -> Rows` | `Engine` / `Error` | Materializes all owned rows into `Rows { names: Vec<str>, rows: Vec<Vec<Value>> }`. |
+| `Connection.is_transaction_control(conn: Connection, sql: str) -> bool` | `Engine` / `Error` | Uses DuckDB's parser without executing or invalidating an active transaction. Returns `true` for statement kind IDs `9`, `14`, or `17` (transaction control, `EXPLAIN`, `PRAGMA` wrappers). |
+| `Connection.script_has_transaction_control(conn: Connection, sql: str) -> bool` | `Engine` / `Error` | Side-effect-free inspection across all statements in a script. |
+
+Raw SQL calls without a parameter slice can refer to DuckDB session variables. Calls with a parameter slice (including `[]`) require every distinct binding key.
+
+## Prepared statements and parameters
+
+### Types
+
+| Type | Definition |
+| --- | --- |
+| `duckdb.Statement` | `pub linear struct Statement` — retains its connection owner, environment, and parameter factory until closed. |
+| `duckdb.NamedValue` | `pub struct NamedValue { pub name: str, pub value: Value }` — `name` omits the leading `$`; matching uses DuckDB ASCII case folding. |
+
+### Functions
+
+| Signature | Needs / Fails | Behavior and exact errors |
+| --- | --- | --- |
+| `Connection.prepare(conn: Connection, sql: str) -> Statement` | `Engine` / `Error` | Parses one statement and prepares it. Rejects transaction control/expanding wrappers with `"Cannot prepare transaction control SQL"`. |
+| `Statement.close(move stmt: Statement)` | `Engine` | Consumes and frees the prepared statement. |
+| `Statement.parameter_count(stmt: Statement) -> u64` | none | Distinct binding keys: each `?` is new; repeated `$1`/`$name` count once. |
+| `Statement.reuses_plan(stmt: Statement) -> bool` | `Engine` / `Error` | Reports whether DuckDB caches the execution plan. |
+| `Statement.exec(mut stmt: Statement, params: [Value]) -> u64` | `Engine` / `Error` | Executes once with positional parameters and returns changed-row count. |
+| `Statement.exec_many(mut stmt: Statement, rows: [Vec<Value>]) -> u64` | `Engine` / `Error` | Executes once per parameter set; stops on first failure (wrap in `conn.tx` for atomicity). Error: `"Changed row count overflow"`. |
+| `Statement.scalar_i64(mut stmt: Statement, params: [Value]) -> i64` | `Engine` / `Error` | Single non-null `BIGINT` cell. |
+| `Statement.scalar(mut stmt: Statement, params: [Value]) -> Value` | `Engine` / `Error` | Single cell of any supported type (including `.Null`). |
+| `Statement.query(mut stmt: Statement, params: [Value]) -> Rows` | `Engine` / `Error` | Materializes all owned rows. |
+| `Statement.scan(mut stmt: Statement, params: [Value]) -> Cursor` | `Engine` / `Error` | Opens a live cursor (reserves the session; blocked inside `tx`). |
+| `Statement.each_chunk<E>(mut stmt: Statement, params: [Value], body: \|Cursor\| -> bool fails E)` | `Engine` / `Error, E` | Scoped chunk loop (usable inside `tx`). Returning `false` stops early; closes cursor on every exit. |
+| `Statement.arrow_stream(mut stmt: Statement, params: [Value], batch_size: u64) -> ArrowStream` | `Engine` / `Error` | Opens a low-level Arrow stream (reserves the session; blocked inside `tx`). |
+| `Statement.exec_named(mut stmt: Statement, params: [NamedValue]) -> u64` | `Engine` / `Error` | Named-parameter `exec`. |
+| `Statement.scalar_i64_named(mut stmt: Statement, params: [NamedValue]) -> i64` | `Engine` / `Error` | Named-parameter `scalar_i64`. |
+| `Statement.scalar_named(mut stmt: Statement, params: [NamedValue]) -> Value` | `Engine` / `Error` | Named-parameter `scalar`. |
+| `Statement.query_named(mut stmt: Statement, params: [NamedValue]) -> Rows` | `Engine` / `Error` | Named-parameter `query`. |
+| `Statement.scan_named(mut stmt: Statement, params: [NamedValue]) -> Cursor` | `Engine` / `Error` | Named-parameter `scan` (reserves the session; blocked inside `tx`). |
+
+Binding validation errors (`code = -2`):
+- `"Expected $expected bound parameter(s), got $supplied"`
+- `"Expected a nonempty parameter name without a prefix or NUL"`
+- `"Duplicate parameter name"`
+- `"Parameter nesting exceeds 64 levels"`
+- `"Bind the active member and explicitly construct the UNION in SQL"`
+- `"Expected one or more bits"`, `"Expected a sequence of zeros and ones"`
+- `"Decimal value, precision or scale out of range"`
+- `"DATE outside DuckDB range"` (`i32.MIN`)
+- `"Time outside 00:00 to 24:00"` (`Time` outside `0..86400000000`, `TimeNs` outside `0..86400000000000`)
+- `"Time or UTC offset out of range"`
+- `"Timestamp outside DuckDB's microsecond range"` (`TimestampS` outside `±9223372036854` or `TimestampMs` outside `±9223372036854775`, except `±i64.MAX` infinity sentinels)
+
+For gapped numeric parameters such as `$1` and `$3`, bind `"1"` and `"3"` via the `*_named` methods.
+
+## Exact values (`Value`, `HugeInt`, `MapEntry`)
+
+### Helpers
+
+| Type / Signature | Description |
+| --- | --- |
+| `duckdb.HugeInt` | `@derive(Copy, Eq, Show) pub struct HugeInt { pub lower: u64, pub upper: i64 }` — signed two's-complement 128-bit integer (returned by `sum(BIGINT)`). |
+| `HugeInt.from_i64(x: i64) -> HugeInt` | Sign-extends `i64` to `HugeInt`. |
+| `HugeInt.to_i64(x: HugeInt) -> Option<i64>` | Returns `.Some(i64)` when in range, else `.None`. |
+| `HugeInt.to_bigint(x: HugeInt) -> std.bigint.BigInt` | Converts to arbitrary-precision `BigInt`. |
+| `duckdb.MapEntry` | `pub struct MapEntry { pub key: Value, pub value: Value }`. |
+
+### `duckdb.Value` variants
+
+| Variant | DuckDB mapping / notes |
+| --- | --- |
+| `Null` | SQL `NULL`. Untyped bound `NULL` defaults to `INTEGER`; cast explicitly when needed. |
+| `Bool(bool)` | `BOOLEAN`. |
+| `Int(i64)` | Signed integers up to 64 bits (binds as `BIGINT`). |
+| `UInt(u64)` | Unsigned integers up to 64 bits (binds as `UBIGINT`). |
+| `Real(f64)` | `FLOAT`, `DOUBLE` (binds as `DOUBLE`). |
+| `Text(str)` | `VARCHAR` (preserves embedded NUL bytes). `ENUM` reads as `.Text` label. |
+| `Bytes(Vec<u8>)` | `BLOB` (preserves embedded NUL bytes). |
+| `Bit(str)` | `BIT` — literal nonempty sequence of `'0'` and `'1'`, including leading zeros. |
+| `BigNum { negative: bool, magnitude: Vec<u8> }` | `BIGNUM` — canonical big-endian unsigned magnitude without leading zeros; zero is `[0]` with `negative: false`. |
+| `HugeInt(HugeInt)` | `HUGEINT`. |
+| `UHugeInt { upper: u64, lower: u64 }` | `UHUGEINT`. |
+| `Decimal { unscaled: HugeInt, precision: u8, scale: u8 }` | `DECIMAL(precision, scale)` up to 38 digits (`unscaled * 10^(-scale)`). |
+| `Uuid { upper: u64, lower: u64 }` | `UUID` in canonical display word order. |
+| `Date(i32)` | Days since `1970-01-01` (retains infinity sentinels). |
+| `Time(i64)` / `TimeNs(i64)` | Microseconds / nanoseconds from midnight (up to `24:00:00`). |
+| `TimeTz { micros: i64, offset_seconds: i32 }` | `TIMETZ`. |
+| `TimestampS(i64)` / `TimestampMs(i64)` / `Timestamp(i64)` / `TimestampNs(i64)` | Seconds / milliseconds / microseconds / nanoseconds from the Unix epoch (retains infinity sentinels). |
+| `TimestampTz(i64)` / `TimestampTzNs(i64)` | Instant in microseconds / nanoseconds. |
+| `Interval { months: i32, days: i32, micros: i64 }` | `INTERVAL`. |
+| `List(Vec<Value>)` / `Array(Vec<Value>)` / `Tuple(Vec<Value>)` | `LIST`, fixed-size `ARRAY`, `TUPLE`. |
+| `Struct(Vec<NamedValue>)` | `STRUCT`. |
+| `Map(Vec<MapEntry>)` | `MAP`. |
+| `Union(std.Box<NamedValue>)` | `UNION` (read-only on bind; bind active member and construct in SQL). |
+
+Composite reads and binds support up to 64 nesting levels. Elements of lists/arrays and keys/values of maps must each have one exact type (including decimal precision and scale). Unsupported result types (such as `GEOMETRY` or `VARIANT`) fail with `"Unsupported column type $name at index $col. Use an explicit SQL cast."` or `"Unsupported DuckDB type id $kind. Use an explicit SQL cast."`. Nested validation errors include `"Result nesting exceeds 64 levels"`, `"List or array elements, map keys and map values must each have one exact type, including decimal precision and scale"`, `"Empty or NUL-containing field name"`, `"Duplicate struct field name"`, `"Expected at least one struct field"`, `"Expected at least one fixed array element"`, and `"Map keys cannot be NULL"`.
+
+## Cursors and chunk scanning
+
+| Type | Definition |
+| --- | --- |
+| `duckdb.Rows` | `pub struct Rows { pub names: Vec<str>, pub rows: Vec<Vec<Value>> }` |
+| `duckdb.Cursor` | `pub linear struct Cursor` — owns the active result and at most one chunk. |
+
+| Signature | Needs / Fails | Behavior and exact errors |
+| --- | --- | --- |
+| `Connection.scan(conn: Connection, sql: str) -> Cursor` | `Engine` / `Error` | Executes one statement and returns a linear cursor (reserves the session; blocked inside `tx`). |
+| `Connection.each_chunk<E>(conn: Connection, sql: str, body: \|Cursor\| -> bool fails E)` | `Engine` / `Error, E` | Borrows one chunk at a time; `false` stops early; closes cursor on every exit. Usable inside `tx`. |
+| `Cursor.next(mut c: Cursor) -> bool` | `Engine` / `Error` | Replaces current chunk; returns `false` at end. |
+| `Cursor.row_count(c: Cursor) -> u64` | none | Rows in current chunk. |
+| `Cursor.column_count(c: Cursor) -> u64` | none | Number of columns (available before first `next()?`). |
+| `Cursor.column_name(c: Cursor, col: u64) -> str` | `Engine` / `Error` | Zero-based column name (available before `next()?` and on empty results). Errors: `"Column out of bounds"`, `"Invalid column name"`. |
+| `Cursor.column_type(c: Cursor, col: u64) -> str` | `Engine` / `Error` | Full SQL type string (available before `next()?` and on empty results). Errors: `"Column out of bounds"`, `"Column type is too long"`, `"Invalid column type"`. |
+| `Cursor.index_of(c: Cursor, name: str) -> u64` | `Engine` / `Error` | Case-sensitive lookup. Errors: `"Ambiguous column $name"`, `"Unknown column $name"`. |
+| `Cursor.sum_i64(c: Cursor, col: u64) -> i64` | `Engine` / `Error` | Sums non-null `BIGINT` values in current chunk (`0` for all-null). Errors: `"BIGINT sum overflow"`, `"Expected a BIGINT column in an active chunk"`. |
+| `Cursor.copy_i64(c: Cursor, col: u64, mut dest: [i64]) -> u64` | `Engine` / `Error` | Copies one non-null `BIGINT` column in one FFI call; returns `c.row_count()`. Errors: `"Destination is shorter than the chunk"`, `"Column contains NULL"`, `"Expected a BIGINT column in an active chunk"`. |
+| `Cursor.value(c: Cursor, row: u64, col: u64) -> Value` | `Engine` / `Error` | Copies one cell as owned `Value`. Errors: `"Cell out of bounds"`, `"Invalid UTF-8"`. |
+| `Cursor.collect(mut c: Cursor) -> Rows` | `Engine` / `Error` | Consumes remaining chunks into owned `Rows`. |
+| `Cursor.close(move c: Cursor)` | `Engine` | Releases the active result and session owner. |
+
+## Transactions
+
+| Signature | Needs / Fails | Behavior and exact errors |
+| --- | --- | --- |
+| `Connection.tx<T, E>(mut conn: Connection, body: \|Connection\| -> T fails E) -> T` | `Engine` / `Error, E` | Starts `BEGIN TRANSACTION`, reserves session, runs `body(conn)`, probes `SELECT 1`, and commits. Rolls back on propagated error (preserving caller's error type). Poisons connection if cleanup rollback fails. Errors: `"DuckDB does not support nested transactions"`, `"Cannot start a transaction or return a live stream inside tx. Use each_chunk for scoped reads."`, `"Rollback failed. Close this connection and open another."`. |
+| `Connection.rollback_if_active(conn: Connection)` | `Engine` / `Error` | Executes `ROLLBACK` and ignores only DuckDB code `6002` with message containing `"cannot rollback - no transaction is active"`. |
+
+DuckDB 2.0.1 has no savepoints. Commit conflicts report code `6002` with message containing `"Failed to commit"` and leave the connection reusable. Scoped `each_chunk`, `query`, and `scalar` (including on `Statement`) work inside `tx`; live cursors and Arrow streams cannot be opened or returned inside `tx`.
+
+## Describe, control, and extensions
+
+### Types
+
+| Type | Definition |
+| --- | --- |
+| `duckdb.Field` | `pub struct Field { pub name: str, pub sql_type: str }` |
+| `duckdb.Description` | `pub struct Description { pub columns: Vec<Field>, pub parameters: Vec<Field> }` |
+| `duckdb.Control` | `pub linear struct Control` — retains connection owner and environment; targets the connection's current or next query. |
+| `duckdb.Progress` | `@derive(Copy) pub struct Progress { pub percentage: f64, pub processed: u64, pub total: u64 }` |
+
+### Functions
+
+| Signature | Needs / Fails | Behavior and exact errors |
+| --- | --- | --- |
+| `Connection.describe(conn: Connection, sql: str) -> Description` | `Engine` / `Error` | Binds one statement without executing. Errors: `"Cannot describe transaction control or expanding statements"`, `"Metadata field is too long"`, `"Invalid UTF-8 in schema"`, or DuckDB code `2005` on dynamic `PIVOT`. |
+| `Connection.control(conn: Connection) -> Control` | `Engine` | Creates a monitoring/cancellation handle for `conn`. |
+| `Control.progress(control: Control) -> Progress` | `Engine` / `Error` | Returns `Progress`; only `percentage` is `-1` when unavailable. Enable `enable_progress_bar` for tracking. |
+| `Control.interrupt(control: Control)` | `Engine` / `Error` | Interrupts the active query; returns unit and fails only on error. |
+| `Control.close(move control: Control)` | `Engine` | Releases the control handle and retained session. |
+| `enable_json()` | `Engine` / `Error` | Registers the statically linked JSON extension process-wide before opening the first database. Error: `"Could not register JSON"`. |
+| `enable_parquet()` | `Engine` / `Error` | Registers the statically linked Parquet extension process-wide before opening the first database. Error: `"Could not register Parquet"`. |
+
+## Bulk column writes (`ColumnBatch` and `column_tree`)
+
+### Types
+
+| Type | Definition |
+| --- | --- |
+| `duckdb.ColumnType` | `@derive(Copy, Eq) pub enum ColumnType { Boolean, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float32, Float64, Text, Bytes, Date, Time, TimeNs, TimestampS, TimestampMs, Timestamp, TimestampNs, TimestampTz, TimestampTzNs, Decimal { precision: u8, scale: u8 } }` |
+| `duckdb.ColumnNode` | `pub enum ColumnNode { Scalar(ColumnType), List, Array(u64), Struct(Vec<str>) }` — depth-first, parent-before-children layout. |
+| `duckdb.ColumnBatch` | `pub linear struct ColumnBatch` — owns copied staged chunks; no input slices survive writes. |
+
+### Functions
+
+| Signature | Needs / Fails | Behavior and exact errors |
+| --- | --- | --- |
+| `Connection.column_batch(conn: Connection, types: [ColumnType]) -> ColumnBatch` | `Engine` / `Error` | Flat schema of `1..65535` columns. Errors: `"Expected 1 to 65535 columns"`, `"Expected decimal precision in 1..38 and scale within precision"`. |
+| `Connection.column_tree(conn: Connection, width: u64, nodes: [ColumnNode]) -> ColumnBatch` | `Engine` / `Error` | Nested schema (`width` = top-level columns, `1..65535` total nodes). C limits: depth ≤64, fixed-array width product ≤16,384, expanded slots ≤65,535, child positions ≤33,554,432. Errors: `"Expected 1 to 65535 column nodes including all children"`, `"Invalid column tree. Check the slot order, field counts, array widths and nesting depth."`. |
+| `ColumnBatch.capacity(batch: ColumnBatch) -> u64` | none | Max rows per chunk. |
+| `ColumnBatch.write_group(mut batch: ColumnBatch, slot: u64, count: u64, lengths: [u64], validity: [u8])` | `Engine` / `Error` | Writes parent slot before children. Lists supply one length per row (`0` for nulls); arrays/structs pass empty lengths. Validity is LSB-first. |
+| `ColumnBatch.write_i64(mut batch: ColumnBatch, col: u64, values: [i64])` | `Engine` / `Error` | Copies non-null `Int64` column. |
+| `ColumnBatch.write_f64(mut batch: ColumnBatch, col: u64, values: [f64])` | `Engine` / `Error` | Copies non-null `Float64` column. |
+| `ColumnBatch.write_text(mut batch: ColumnBatch, col: u64, values: [str])` | `Engine` / `Error` | Copies non-null `Text` column. Errors: `"Invalid text column length"`, `"Text value exceeds DuckDB's size limit"`. |
+| `ColumnBatch.write_buffers(mut batch: ColumnBatch, col: u64, kind: ColumnType, count: u64, values: [u8], offset: u64, validity: [u8], bit_offset: u64)` | `Engine` / `Error` | Copies little-endian scalar/temporal/decimal/boolean buffers. Empty `validity` marks all valid. |
+| `ColumnBatch.write_binary(mut batch: ColumnBatch, col: u64, kind: ColumnType, count: u64, offsets: [u8], large: bool, offset: u64, data: [u8], validity: [u8], bit_offset: u64)` | `Engine` / `Error` | Copies `.Text` or `.Bytes` from signed 32-bit (`large = false`) or 64-bit (`large = true`) little-endian offsets (`count + 1` offsets) plus payload and validity. |
+| `Connection.insert_columns(conn: Connection, table: str, names: [str], mut batch: ColumnBatch) -> u64` | `Engine` / `Error` | Executes one `INSERT INTO "table" (...) SELECT * FROM __blood_input` and seals `batch` (even on failure). Errors: `"Column batch belongs to a different connection"`, `"Column names must match the batch width"`, `"Column batch incomplete or already inserted"`, `"Expected a nonempty identifier without NUL"`. |
+| `ColumnBatch.close(move batch: ColumnBatch)` | `Engine` | Frees staged buffers and releases session owner. |
+
+Generic write failure message: `"Invalid write to column $col. Check values, type, order, length, offsets and batch state."`.
+
+## Low-level `ArrowStream`
+
+For most Arrow workflows, use the [Arrow adapter](adapters.md) (`duckdb.arrow`).
+
+### Types
+
+| Type | Definition |
+| --- | --- |
+| `duckdb.ArrowStream` | `pub linear struct ArrowStream` — reserves the session until closed. |
+| `duckdb.ArrowPart` | `@derive(Copy) pub enum ArrowPart { Name, Format, Validity, Values, Data }` |
+| `duckdb.ARROW_DICTIONARY` | `pub const ARROW_DICTIONARY: u64 = std.u64.MAX` — path segment for dictionary values. |
+| `duckdb.ArrowField` | `pub struct ArrowField { pub name: str, pub format: str, pub children: u64, pub dictionary: bool, pub ordered: bool }` |
+
+### Functions
+
+| Signature | Needs / Fails | Behavior and exact errors |
+| --- | --- | --- |
+| `Connection.arrow_stream(conn: Connection, sql: str, batch_size: u64) -> ArrowStream` | `Engine` / `Error` | Opens a stream (`batch_size = 0` uses DuckDB's default of 131,072 rows). Blocked inside `tx`. |
+| `Statement.arrow_stream(mut stmt: Statement, params: [Value], batch_size: u64) -> ArrowStream` | `Engine` / `Error` | Prepared stream. Blocked inside `tx`. |
+| `ArrowStream.column_count(s: ArrowStream) -> u64` | none | Number of top-level columns. |
+| `ArrowStream.advance(mut s: ArrowStream) -> u64` | `Engine` / `Error` | Fetches next batch; returns row count (`0` means end of stream). |
+| `ArrowStream.field(s: ArrowStream, path: [u64]) -> ArrowField` | `Engine` / `Error` | Schema metadata at `path`. Errors: `"Unsupported Arrow field or extension metadata"`, `"Invalid Arrow field name"`, `"Invalid Arrow format"`. |
+| `ArrowStream.length(s: ArrowStream, path: [u64]) -> u64` | `Engine` / `Error` | Element count at `path`. Error: `"Invalid Arrow child layout or length"`. |
+| `ArrowStream.with_buffers<T>(s: ArrowStream, path: [u64], body: \|[u8], [u8], [u8]\| -> T) -> T` | `Engine` / `Error` | Borrows `(validity, values, data)` synchronously; return value cannot borrow these slices. Errors: `"Invalid or unsupported Arrow buffer layout"`, `"Missing Arrow buffer callback"`. |
+| `ArrowStream.copy_part(s: ArrowStream, col: u64, part: ArrowPart) -> std.bytes.Bytes` | `Engine` / `Error` | Copies one part at top-level column `col`. |
+| `ArrowStream.copy_path(s: ArrowStream, path: [u64], part: ArrowPart) -> std.bytes.Bytes` | `Engine` / `Error` | Copies one part at `path` into owned `Bytes`. Errors: `"Unsupported Arrow layout"`, `"Arrow buffer size changed"`. |
+| `ArrowStream.close(move s: ArrowStream)` | `Engine` | Releases the native stream and session owner. |
+
+## Ownership and concurrency matrix
+
+| Rule | Guarantee |
+| --- | --- |
+| Linear handles | `Database`, `Connection`, `Statement`, `Cursor`, `ColumnBatch`, `Control`, and `ArrowStream` must each be closed exactly once. |
+| Session retention | `Connection` keeps `Database` alive. `Statement`, `Cursor`, `ColumnBatch`, `Control`, and `ArrowStream` retain connection owner and environment until closed. A file remains open/locked until the last handle closes. |
+| Duplicate opens | Canonical-path duplicate opens of the same file fail while any handle is alive. |
+| Concurrency | One active result per connection; serialize calls per connection. Use one `Connection` per concurrent worker. A separate `Control` handle can monitor or interrupt an active query. |
+| Not provided | No connection pooling, async scheduling, custom SQL functions, or savepoints. |
+
+## Next
+
+- [Native guide](native-guide.md)
+- [Adapters: Blood SQL and Arrow](adapters.md)
+- [Errors and troubleshooting](errors.md)
+- [Platform support](platforms.md)
