@@ -64,7 +64,7 @@ default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; sty
 | Private auth timeout | `5,000` ms | `PRIVATE_TIMEOUT`; `"Private file authentication timed out"`. |
 | Private grant refresh margin | `min(60_000, (expiresAt - now) / 4)` ms | Reuses grant until refresh is due. |
 | Protocol error message cap | `4,096` characters | Status `1` failure messages are truncated in `failure()`. |
-| File name grammar | `/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/` | Simple ASCII name, max 255 bytes; SQL sees `files/<name>`. |
+| File name grammar | `/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/` | Simple ASCII name, max 255 bytes. Local buffers are exposed in SQL as `files/<name>`; remote and private aliases are exposed as `remote/<name>`. |
 
 ## Notices and packaging
 

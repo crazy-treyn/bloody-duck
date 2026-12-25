@@ -10,7 +10,7 @@ This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0
 
 Pass `remoteFiles: { alias: publicHttpsUrl }` to `attach` or `openEngine`, then query `read_parquet('remote/<alias>')` in SQL.
 
-- Public URLs must be canonical HTTPS URLs without user information or fragments.
+- Public URLs accept WHATWG HTTPS URLs (including uppercase, Unicode, and raw spaces) without user information or fragments, and are canonicalized through `url.href`. Strict canonical equality is required only for private presigned URLs and S3 endpoints.
 - Aliases must match `/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/` and be distinct across `remoteFiles` and `presignedFiles` (`TypeError('File aliases must be distinct')`).
 - Public reads require CORS for the page origin, `HEAD` and `GET`, single byte ranges, readable `Content-Length`, and direct responses without redirects.
 - The host sets `forceFullHTTPReads: false` and `allowFullHTTPReads: allowFullReads` (default `false`). `allowFullReads` applies **only** to public files and can still download the whole object if the server ignores `Range`.
@@ -42,7 +42,7 @@ Provider contract and validation rules:
 - `url` must be a canonical HTTPS URL with a valid host and no userinfo, fragment, or port `0`.
 - `expiration` must be a finite JavaScript `Date` in the future. Convert ISO 8601 strings from JSON with `new Date(...)`.
 - Renewals must keep the same origin and pathname.
-- Exact validation errors:
+- Internal validation errors inside `web/host/private.mjs` (visible directly only when importing `private.mjs`, not through `openEngine`/`attach`, which catch all non-timeout, non-stopped authentication errors and surface `'Private file authentication failed'`):
   - `'Presigned URL expiration must be a valid Date'`
   - `'Presigned URL expiration must be a finite Date'`
   - `'Presigned URL expiration is not in the future'`
@@ -71,10 +71,11 @@ Validation rules:
 | Credentials result | `{ accessKeyId, secretAccessKey, sessionToken, expiration }`. Strings must be printable non-whitespace ASCII (`/^[\x21-\x7e]+$/`); `expiration` must be a future finite `Date`. |
 | `endpoint` (optional) | Canonical HTTPS origin (trailing slash is accepted and stripped). Path, query, fragment, userinfo, or default port throws `TypeError('Invalid S3 endpoint: expected a secure HTTPS origin')`. |
 
-Addressing rules:
+Addressing and credential rules:
+- There is no automatic AWS profile, environment, or instance credential lookup in the browser.
 - Default endpoint is `s3.<region>.<domain>` (`amazonaws.com`, `amazonaws.com.cn` for `cn-*`, `amazonaws.eu` for `eusc-*`).
 - If **any** configured bucket contains a dot (`.`), all of the engine's S3 objects use path-style addressing.
-- An explicit `endpoint` always uses path-style requests.
+- An explicit `endpoint` always uses path-style requests. That service receives signed requests and the session token; use credentials issued for that service and keep endpoint selection under application control.
 
 ## Size probes, range reads, and CORS
 
@@ -84,16 +85,51 @@ Addressing rules:
 | Presigned GET URL | `GET` with `Range: bytes=0-0`, requiring `206`. (Signer only needs to authorize `GET`.) | `206 Partial Content` with exact `Content-Range` and matching length/body. |
 
 - Redirects (`responseURL !== url`), `401`/`403` denials, writes/truncates, and read-write opens are rejected.
-- `allowFullReads` does **not** apply to private files.
+- A response that ignores the `Range` header may still transfer the entire object before the worker rejects it. `allowFullReads` does **not** apply to private files.
 - Configure bucket CORS for the exact page origin, exposing `Content-Range` (and `Content-Length` as needed), allowing `GET` (and `HEAD` plus SigV4 headers for temporary credentials) and `Range`.
 - Query immutable objects or pin a specific object version; size checks cannot detect every in-place overwrite.
 
+For presigned GETs, replace `https://app.example.com` with your app origin in this bucket CORS rule:
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://app.example.com"],
+    "AllowedMethods": ["GET"],
+    "AllowedHeaders": ["Range"],
+    "ExposeHeaders": ["Content-Range"],
+    "MaxAgeSeconds": 300
+  }
+]
+```
+
+For temporary S3 credentials, also allow `HEAD` and the signing headers:
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://app.example.com"],
+    "AllowedMethods": ["GET", "HEAD"],
+    "AllowedHeaders": [
+      "Range",
+      "Authorization",
+      "x-amz-date",
+      "x-amz-content-sha256",
+      "x-amz-security-token"
+    ],
+    "ExposeHeaders": ["Content-Range"],
+    "MaxAgeSeconds": 300
+  }
+]
+```
+
 ## Renewal, timeouts, and stream invalidation
 
+- The engine checks providers on open and before subsequent statements, prepared execution, and stream reads. A request can outlive its grant. Requests and data transfer may incur charges.
 - The host reuses a cached grant while `now < expiresAt && now < refreshAt`, where `refreshAt = expiresAt - min(60_000, (expiresAt - now) / 4)`.
 - Concurrent prepare calls share a single flight.
-- Provider preparation and publication have a fixed `5,000` ms timeout (`PRIVATE_TIMEOUT = 5000`).
-- Provider failures never expose the provider's own error or cause. They fail with generic messages: `'Private file authentication failed'` or `'Private file authentication timed out'`.
+- Preparation and publication are each bounded separately by a `5,000` ms timeout (`PRIVATE_TIMEOUT = 5000`) and run sequentially, so one authentication attempt can take close to `10,000` ms before timing out.
+- Provider and publication acknowledgement failures never expose underlying errors or causes. They fail with generic messages: `'Private file authentication failed'` or `'Private file authentication timed out'`.
 - A later call can retry after a failure. Queries are never automatically replayed. `ROLLBACK` never triggers authentication.
 - When a private grant changes, a new statement starting on **another** connection of the same engine closes streams opened under an earlier grant; their pending and later `next` calls reject with `'DuckDB stream was closed because private file access changed'`. Call `close()` on such a stream and run a new query.
 - A new statement issued on the **same** connection as an open stream is rejected with `'Close the active DuckDB stream first'` before authentication or settlement runs; it does not close that stream.
