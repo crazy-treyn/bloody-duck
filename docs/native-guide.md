@@ -236,7 +236,7 @@ Because DuckDB can accept `COMMIT` on an aborted transaction and silently roll i
 
 Additional rules:
 
-- An already-open `Cursor` or `ArrowStream` blocks starting `conn.tx` until it is closed.
+- An already-open `Cursor` or `ArrowStream` of an unfinished `SELECT` blocks starting `conn.tx` until it is closed.
 - DuckDB 2.0.1 has no savepoints. `CHECKPOINT` flushes storage and cannot undo part of a transaction.
 - DuckDB's parser classifies assignments such as `PRAGMA threads=1` as settings rather than `PRAGMA` wrappers.
 - Do not mix manual `BEGIN` / `COMMIT` with `conn.tx`. If a manual transaction is aborted, call `conn.rollback_if_active()?` before reusing the connection. (`rollback_if_active` ignores only code `6002` when the message contains `"cannot rollback - no transaction is active"`.)
@@ -489,7 +489,7 @@ Blood and the driver set these limits:
 
 - The compiler refuses to share a `Connection`, `Statement`, `Cursor`, `ColumnBatch` or `ArrowStream` between tasks.
 - `par_map` closures cannot fail. Return `try job(db, x)` and unwrap each result afterwards.
-- A connection can move to another task through a `std.sync.Channel`. Close everything made from it first. Until then, calls on another thread fail with `"Close the statements, cursors, batches and streams of this connection before using it on another thread."`
+- A connection can move to another task through a `std.sync.Channel`. Close everything made from it first. Until then, statements on another thread fail with `"Close the statements, cursors, batches and streams of this connection before using it on another thread."`
 - [duckdb.sql](adapters.md#sql-adapter-duckdbsql) runs queries one at a time on a single connection. Parallel tasks need the native driver.
 
 ### Keep workers running

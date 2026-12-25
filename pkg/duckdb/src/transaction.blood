@@ -1,10 +1,12 @@
 namespace duckdb
 
 priv fn ensure_session(owner: u64) needs { Engine } fails { Error } {
-    if !Engine.enter(owner) {
-        fail invalid("Close the statements, cursors, batches and streams of this connection before using it on another thread.")
-    }
+    if !Engine.enter(owner) { fail wrong_thread() }
     if Engine.poisoned(owner) { fail invalid("Rollback failed. Close this connection and open another.") }
+}
+
+priv fn wrong_thread() -> Error {
+    invalid("Close the statements, cursors, batches and streams of this connection before using it on another thread.")
 }
 
 priv fn reserve_session(owner: u64) needs { Engine } fails { Error } {
