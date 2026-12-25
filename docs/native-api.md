@@ -66,8 +66,8 @@ Only `exec_script` executes multiple statements. Single-statement functions vali
 | `Connection.exec(conn: Connection, sql: str) -> u64` | `Engine` / `Error` | Executes one statement, drains results, returns changed-row count. Errors: `"NUL in SQL"`, `"Expected one SQL statement"`, `"Multiple SQL statements are not allowed"`, `"Cannot issue transaction control inside tx"`. |
 | `Connection.exec_params(conn: Connection, sql: str, params: [Value]) -> u64` | `Engine` / `Error` | Prepares, executes once with positional `params`, closes statement, returns changed-row count. |
 | `Connection.exec_script(conn: Connection, sql: str)` | `Engine` / `Error` | Executes multiple statements sequentially with no implicit transaction. Inside `tx`, rejects transaction control wrappers before execution (`"Cannot issue transaction control inside tx"`). |
-| `Connection.scalar_i64(conn: Connection, sql: str) -> i64` | `Engine` / `Error` | Requires 1 row, 1 column, non-null `BIGINT` (no implicit cast). Errors: `"Expected one row, got none"`, `"Expected exactly one row"`, `"Expected exactly one column"`, `"Expected BIGINT"`. |
-| `Connection.scalar_i64_params(conn: Connection, sql: str, params: [Value]) -> i64` | `Engine` / `Error` | Parameterized `scalar_i64`. Empty `params` still requires 0 distinct keys (`"Expected $arity bound parameter(s), got 0"`). |
+| `Connection.scalar_i64(conn: Connection, sql: str) -> i64` | `Engine` / `Error` | Requires 1 row, 1 column, non-null `BIGINT` (no implicit cast). Errors: `"Expected one row, got none"`, `"Expected exactly one row"`, `"Expected exactly one column"`, `"Expected BIGINT"` (non-`BIGINT` type); `NULL::BIGINT` fails with DuckDB error `2001` (`ERROR_INPUT_INVALID`). |
+| `Connection.scalar_i64_params(conn: Connection, sql: str, params: [Value]) -> i64` | `Engine` / `Error` | Parameterized `scalar_i64`. Empty `params` still requires 0 distinct keys (`"Expected $arity bound parameter(s), got 0"`, e.g. `"Expected 1 bound parameter(s), got 0"`). |
 | `Connection.scalar(conn: Connection, sql: str, params: [Value]) -> Value` | `Engine` / `Error` | Requires 1 row and 1 column of any supported type (`NULL` returns `.Null`). Errors: `"Expected exactly one column"`, `"Expected exactly one row"`. |
 | `Connection.query(conn: Connection, sql: str, params: [Value]) -> Rows` | `Engine` / `Error` | Materializes all owned rows into `Rows { names: Vec<str>, rows: Vec<Vec<Value>> }`. |
 | `Connection.is_transaction_control(conn: Connection, sql: str) -> bool` | `Engine` / `Error` | Uses DuckDB's parser without executing or invalidating an active transaction. Returns `true` for statement kind IDs `9`, `14`, or `17` (transaction control, `EXPLAIN`, `PRAGMA` wrappers). |
@@ -98,7 +98,7 @@ Raw SQL calls without a parameter slice can refer to DuckDB session variables. C
 | `Statement.scalar(mut stmt: Statement, params: [Value]) -> Value` | `Engine` / `Error` | Single cell of any supported type (including `.Null`). |
 | `Statement.query(mut stmt: Statement, params: [Value]) -> Rows` | `Engine` / `Error` | Materializes all owned rows. |
 | `Statement.scan(mut stmt: Statement, params: [Value]) -> Cursor` | `Engine` / `Error` | Opens a live cursor (reserves the session; blocked inside `tx`). |
-| `Statement.each_chunk<E>(mut stmt: Statement, params: [Value], body: \|Cursor\| -> bool fails E)` | `Engine` / `Error, E` | Scoped chunk loop (usable inside `tx`). Returning `false` stops early; closes cursor on every exit. |
+| `Statement.each_chunk(mut stmt: Statement, params: [Value], body: \|Cursor\| -> bool from { body } fails E)` | `Engine` / `Error, E` | Scoped chunk loop (usable inside `tx`). Returning `false` stops early; closes cursor on every exit. |
 | `Statement.arrow_stream(mut stmt: Statement, params: [Value], batch_size: u64) -> ArrowStream` | `Engine` / `Error` | Opens a low-level Arrow stream (reserves the session; blocked inside `tx`). |
 | `Statement.exec_named(mut stmt: Statement, params: [NamedValue]) -> u64` | `Engine` / `Error` | Named-parameter `exec`. |
 | `Statement.scalar_i64_named(mut stmt: Statement, params: [NamedValue]) -> i64` | `Engine` / `Error` | Named-parameter `scalar_i64`. |
@@ -106,8 +106,8 @@ Raw SQL calls without a parameter slice can refer to DuckDB session variables. C
 | `Statement.query_named(mut stmt: Statement, params: [NamedValue]) -> Rows` | `Engine` / `Error` | Named-parameter `query`. |
 | `Statement.scan_named(mut stmt: Statement, params: [NamedValue]) -> Cursor` | `Engine` / `Error` | Named-parameter `scan` (reserves the session; blocked inside `tx`). |
 
-Binding validation errors (`code = -2`):
-- `"Expected $expected bound parameter(s), got $supplied"`
+Binding validation errors (`code = -2`; tokens like `$expected`, `$supplied`, `$arity`, `$name`, `$col`, `$kind` are replaced with actual values at runtime—for example `"Expected 2 bound parameter(s), got 1"`):
+- `"Expected $expected bound parameter(s), got $supplied"` (`prepared.blood`; `client.blood` uses `$arity` with `got 0`)
 - `"Expected a nonempty parameter name without a prefix or NUL"`
 - `"Duplicate parameter name"`
 - `"Parameter nesting exceeds 64 levels"`
@@ -115,8 +115,8 @@ Binding validation errors (`code = -2`):
 - `"Expected one or more bits"`, `"Expected a sequence of zeros and ones"`
 - `"Decimal value, precision or scale out of range"`
 - `"DATE outside DuckDB range"` (`i32.MIN`)
-- `"Time outside 00:00 to 24:00"` (`Time` outside `0..86400000000`, `TimeNs` outside `0..86400000000000`)
-- `"Time or UTC offset out of range"`
+- `"Time outside 00:00 to 24:00"` (`Time` outside `0..=86400000000`, `TimeNs` outside `0..=86400000000000`)
+- `"Time or UTC offset out of range"` (`micros` outside `0..=86400000000` or `offset_seconds` outside `-57599..=57599`)
 - `"Timestamp outside DuckDB's microsecond range"` (`TimestampS` outside `±9223372036854` or `TimestampMs` outside `±9223372036854775`, except `±i64.MAX` infinity sentinels)
 
 For gapped numeric parameters such as `$1` and `$3`, bind `"1"` and `"3"` via the `*_named` methods.
@@ -161,7 +161,7 @@ For gapped numeric parameters such as `$1` and `$3`, bind `"1"` and `"3"` via th
 | `Map(Vec<MapEntry>)` | `MAP`. |
 | `Union(std.Box<NamedValue>)` | `UNION` (read-only on bind; bind active member and construct in SQL). |
 
-Composite reads and binds support up to 64 nesting levels. Elements of lists/arrays and keys/values of maps must each have one exact type (including decimal precision and scale). Unsupported result types (such as `GEOMETRY` or `VARIANT`) fail with `"Unsupported column type $name at index $col. Use an explicit SQL cast."` or `"Unsupported DuckDB type id $kind. Use an explicit SQL cast."`. Nested validation errors include `"Result nesting exceeds 64 levels"`, `"List or array elements, map keys and map values must each have one exact type, including decimal precision and scale"`, `"Empty or NUL-containing field name"`, `"Duplicate struct field name"`, `"Expected at least one struct field"`, `"Expected at least one fixed array element"`, and `"Map keys cannot be NULL"`.
+Composite reads and binds support up to 64 nesting levels. Elements of lists/arrays and keys/values of maps must each have one exact type (including decimal precision and scale). Unsupported result types (such as `GEOMETRY` or `VARIANT`) fail with `"Unsupported column type $name at index $col. Use an explicit SQL cast."` or `"Unsupported DuckDB type id $kind. Use an explicit SQL cast."` (with runtime placeholders replaced, e.g. `"Unsupported column type GEOMETRY at index 0. Use an explicit SQL cast."`). Nested validation errors include `"Result nesting exceeds 64 levels"`, `"Unsupported nested type id $kind. Use an explicit SQL cast."`, `"Unsupported nested scalar type id $kind. Use an explicit SQL cast."`, `"Expected paired map children"`, `"Expected a union tag and value"`, `"Invalid union tag"`, `"Invalid UTF-8 in field name"`, `"Invalid UTF-8 in nested value"`, `"Expected a text representation"`, `"List or array elements, map keys and map values must each have one exact type, including decimal precision and scale"`, `"Empty or NUL-containing field name"`, `"Duplicate struct field name"`, `"Expected at least one struct field"`, `"Expected at least one fixed array element"`, `"Map keys cannot be NULL"`, and `"Expected a composite parameter"`.
 
 ## Cursors and chunk scanning
 
@@ -173,7 +173,7 @@ Composite reads and binds support up to 64 nesting levels. Elements of lists/arr
 | Signature | Needs / Fails | Behavior and exact errors |
 | --- | --- | --- |
 | `Connection.scan(conn: Connection, sql: str) -> Cursor` | `Engine` / `Error` | Executes one statement and returns a linear cursor (reserves the session; blocked inside `tx`). |
-| `Connection.each_chunk<E>(conn: Connection, sql: str, body: \|Cursor\| -> bool fails E)` | `Engine` / `Error, E` | Borrows one chunk at a time; `false` stops early; closes cursor on every exit. Usable inside `tx`. |
+| `Connection.each_chunk(conn: Connection, sql: str, body: \|Cursor\| -> bool from { body } fails E)` | `Engine` / `Error, E` | Borrows one chunk at a time; `false` stops early; closes cursor on every exit. Usable inside `tx`. |
 | `Cursor.next(mut c: Cursor) -> bool` | `Engine` / `Error` | Replaces current chunk; returns `false` at end. |
 | `Cursor.row_count(c: Cursor) -> u64` | none | Rows in current chunk. |
 | `Cursor.column_count(c: Cursor) -> u64` | none | Number of columns (available before first `next()?`). |
@@ -190,7 +190,7 @@ Composite reads and binds support up to 64 nesting levels. Elements of lists/arr
 
 | Signature | Needs / Fails | Behavior and exact errors |
 | --- | --- | --- |
-| `Connection.tx<T, E>(mut conn: Connection, body: \|Connection\| -> T fails E) -> T` | `Engine` / `Error, E` | Starts `BEGIN TRANSACTION`, reserves session, runs `body(conn)`, probes `SELECT 1`, and commits. Rolls back on propagated error (preserving caller's error type). Poisons connection if cleanup rollback fails. Errors: `"DuckDB does not support nested transactions"`, `"Cannot start a transaction or return a live stream inside tx. Use each_chunk for scoped reads."`, `"Rollback failed. Close this connection and open another."`. |
+| `Connection.tx<T>(mut conn: Connection, body: \|Connection\| -> T from { body } fails E) -> T` | `Engine` / `Error, E` | Starts `BEGIN TRANSACTION`, reserves session, runs `body(conn)`, probes `SELECT 1`, and commits. Rolls back on propagated error (preserving caller's error type). Poisons connection if cleanup rollback fails. Errors: `"DuckDB does not support nested transactions"`, `"Cannot start a transaction or return a live stream inside tx. Use each_chunk for scoped reads."`, `"Rollback failed. Close this connection and open another."`. |
 | `Connection.rollback_if_active(conn: Connection)` | `Engine` / `Error` | Executes `ROLLBACK` and ignores only DuckDB code `6002` with message containing `"cannot rollback - no transaction is active"`. |
 
 DuckDB 2.0.1 has no savepoints. Commit conflicts report code `6002` with message containing `"Failed to commit"` and leave the connection reusable. Scoped `each_chunk`, `query`, and `scalar` (including on `Statement`) work inside `tx`; live cursors and Arrow streams cannot be opened or returned inside `tx`.
@@ -233,15 +233,15 @@ DuckDB 2.0.1 has no savepoints. Commit conflicts report code `6002` with message
 | Signature | Needs / Fails | Behavior and exact errors |
 | --- | --- | --- |
 | `Connection.column_batch(conn: Connection, types: [ColumnType]) -> ColumnBatch` | `Engine` / `Error` | Flat schema of `1..65535` columns. Errors: `"Expected 1 to 65535 columns"`, `"Expected decimal precision in 1..38 and scale within precision"`. |
-| `Connection.column_tree(conn: Connection, width: u64, nodes: [ColumnNode]) -> ColumnBatch` | `Engine` / `Error` | Nested schema (`width` = top-level columns, `1..65535` total nodes). C limits: depth ≤64, fixed-array width product ≤16,384, expanded slots ≤65,535, child positions ≤33,554,432. Errors: `"Expected 1 to 65535 column nodes including all children"`, `"Invalid column tree. Check the slot order, field counts, array widths and nesting depth."`. |
+| `Connection.column_tree(conn: Connection, width: u64, nodes: [ColumnNode]) -> ColumnBatch` | `Engine` / `Error` | Nested schema (`width` = top-level columns, `1..65535` total nodes). Checks depth ≤64, fixed-array width product ≤16,384, expanded slots ≤65,535, and scalar decimal validity. Errors: `"Expected 1 to 65535 column nodes including all children"`, `"Empty or NUL-containing field name"`, `"Duplicate struct field name"`, `"Invalid column tree. Check the slot order, field counts, array widths and nesting depth."` (also returned for an invalid scalar `Decimal` inside `column_tree`). |
 | `ColumnBatch.capacity(batch: ColumnBatch) -> u64` | none | Max rows per chunk. |
-| `ColumnBatch.write_group(mut batch: ColumnBatch, slot: u64, count: u64, lengths: [u64], validity: [u8])` | `Engine` / `Error` | Writes parent slot before children. Lists supply one length per row (`0` for nulls); arrays/structs pass empty lengths. Validity is LSB-first. |
+| `ColumnBatch.write_group(mut batch: ColumnBatch, slot: u64, count: u64, lengths: [u64], validity: [u8])` | `Engine` / `Error` | Writes parent slot before children (`slot` indexes the full `nodes` tree; only top-level names go to `insert_columns`). Lists supply one length per row (`0` for nulls, and `0` for lists under a null parent); arrays/structs pass empty lengths. A null struct or fixed array still occupies its child slots and masks descendants. Validity is LSB-first. Child positions ≤33,554,432 are enforced here (exceeding returns `"Invalid write to column $col..."`). |
 | `ColumnBatch.write_i64(mut batch: ColumnBatch, col: u64, values: [i64])` | `Engine` / `Error` | Copies non-null `Int64` column. |
 | `ColumnBatch.write_f64(mut batch: ColumnBatch, col: u64, values: [f64])` | `Engine` / `Error` | Copies non-null `Float64` column. |
 | `ColumnBatch.write_text(mut batch: ColumnBatch, col: u64, values: [str])` | `Engine` / `Error` | Copies non-null `Text` column. Errors: `"Invalid text column length"`, `"Text value exceeds DuckDB's size limit"`. |
-| `ColumnBatch.write_buffers(mut batch: ColumnBatch, col: u64, kind: ColumnType, count: u64, values: [u8], offset: u64, validity: [u8], bit_offset: u64)` | `Engine` / `Error` | Copies little-endian scalar/temporal/decimal/boolean buffers. Empty `validity` marks all valid. |
-| `ColumnBatch.write_binary(mut batch: ColumnBatch, col: u64, kind: ColumnType, count: u64, offsets: [u8], large: bool, offset: u64, data: [u8], validity: [u8], bit_offset: u64)` | `Engine` / `Error` | Copies `.Text` or `.Bytes` from signed 32-bit (`large = false`) or 64-bit (`large = true`) little-endian offsets (`count + 1` offsets) plus payload and validity. |
-| `Connection.insert_columns(conn: Connection, table: str, names: [str], mut batch: ColumnBatch) -> u64` | `Engine` / `Error` | Executes one `INSERT INTO "table" (...) SELECT * FROM __blood_input` and seals `batch` (even on failure). Errors: `"Column batch belongs to a different connection"`, `"Column names must match the batch width"`, `"Column batch incomplete or already inserted"`, `"Expected a nonempty identifier without NUL"`. |
+| `ColumnBatch.write_buffers(mut batch: ColumnBatch, col: u64, kind: ColumnType, count: u64, values: [u8], offset: u64, validity: [u8], bit_offset: u64)` | `Engine` / `Error` | Copies little-endian scalar/temporal/decimal/boolean buffers. Booleans are LSB-first bit-packed with `offset` in bits; decimals are always 16-byte signed little-endian unscaled integers regardless of precision (narrowed after validation); temporal units follow `duckdb.Value` (dates 32-bit days, times/timestamps 64-bit). Validity is a separate LSB-first bitmap with `bit_offset`; empty `validity` marks all valid. |
+| `ColumnBatch.write_binary(mut batch: ColumnBatch, col: u64, kind: ColumnType, count: u64, offsets: [u8], large: bool, offset: u64, data: [u8], validity: [u8], bit_offset: u64)` | `Engine` / `Error` | Copies `.Text` or `.Bytes` from signed 32-bit (`large = false`) or 64-bit (`large = true`) little-endian offsets (`count + 1` offsets) plus payload and validity. Offsets must be monotonic, nonnegative, and within payload (invalid/negative offsets are rejected). Text is UTF-8 validated including after embedded NUL bytes. |
+| `Connection.insert_columns(conn: Connection, table: str, names: [str], mut batch: ColumnBatch) -> u64` | `Engine` / `Error` | Executes one `INSERT INTO "table" (...) SELECT * FROM __blood_input`. Pre-bind validation failures (wrong connection, mismatched width, invalid identifier, incomplete batch) leave `batch` reusable; once binding succeeds, `batch` is sealed even if SQL execution later fails. Errors: `"Column batch belongs to a different connection"`, `"Column names must match the batch width"`, `"Column batch incomplete or already inserted"`, `"Expected a nonempty identifier without NUL"`. |
 | `ColumnBatch.close(move batch: ColumnBatch)` | `Engine` | Frees staged buffers and releases session owner. |
 
 Generic write failure message: `"Invalid write to column $col. Check values, type, order, length, offsets and batch state."`.
@@ -269,7 +269,7 @@ For most Arrow workflows, use the [Arrow adapter](adapters.md) (`duckdb.arrow`).
 | `ArrowStream.advance(mut s: ArrowStream) -> u64` | `Engine` / `Error` | Fetches next batch; returns row count (`0` means end of stream). |
 | `ArrowStream.field(s: ArrowStream, path: [u64]) -> ArrowField` | `Engine` / `Error` | Schema metadata at `path`. Errors: `"Unsupported Arrow field or extension metadata"`, `"Invalid Arrow field name"`, `"Invalid Arrow format"`. |
 | `ArrowStream.length(s: ArrowStream, path: [u64]) -> u64` | `Engine` / `Error` | Element count at `path`. Error: `"Invalid Arrow child layout or length"`. |
-| `ArrowStream.with_buffers<T>(s: ArrowStream, path: [u64], body: \|[u8], [u8], [u8]\| -> T) -> T` | `Engine` / `Error` | Borrows `(validity, values, data)` synchronously; return value cannot borrow these slices. Errors: `"Invalid or unsupported Arrow buffer layout"`, `"Missing Arrow buffer callback"`. |
+| `ArrowStream.with_buffers<T>(s: ArrowStream, path: [u64], body: \|[u8], [u8], [u8]\| -> T from { body }) -> T` | `Engine` / `Error` | Borrows `(validity, values, data)` synchronously; return value cannot borrow these slices. Errors: `"Invalid or unsupported Arrow buffer layout"`, `"Missing Arrow buffer callback"`. |
 | `ArrowStream.copy_part(s: ArrowStream, col: u64, part: ArrowPart) -> std.bytes.Bytes` | `Engine` / `Error` | Copies one part at top-level column `col`. |
 | `ArrowStream.copy_path(s: ArrowStream, path: [u64], part: ArrowPart) -> std.bytes.Bytes` | `Engine` / `Error` | Copies one part at `path` into owned `Bytes`. Errors: `"Unsupported Arrow layout"`, `"Arrow buffer size changed"`. |
 | `ArrowStream.close(move s: ArrowStream)` | `Engine` | Releases the native stream and session owner. |

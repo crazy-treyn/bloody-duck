@@ -85,7 +85,7 @@ The script uses Docker or Podman, GNU `timeout`, OpenSSL in the container, `curl
 
 **Live signed links without an account.** Run `npm run test:presigned` in `web/` with the pinned browsers. [Figshare](https://doi.org/10.6084/m9.figshare.35262004.v1) issues short-lived GET URLs for a public research dataset on Cloudflare R2. Each browser must perform direct ranged reads, renew the link after expiry and return the known row count and sum. The test depends on that public service, dataset and CORS policy. R2 uses an S3-compatible API. This run does not exercise Amazon's service or STS.
 
-**Existing private Amazon S3 object.** Use a Parquet object you are authorized to read. Ask the owner for one short-lived presigned GET URL or temporary credentials scoped to the exact key. The bucket needs [CORS](web/README.md#access-renewal-and-cors) for the test page, by default `http://127.0.0.1:4173`. This read-only check creates no bucket or cloud resources.
+**Existing private Amazon S3 object.** Use a Parquet object you are authorized to read. Ask the owner for one short-lived presigned GET URL or temporary credentials scoped to the exact key. The bucket needs [CORS](docs/remote-data.md#size-probes-range-reads-and-cors) for the test page, by default `http://127.0.0.1:4173`. This read-only check creates no bucket or cloud resources.
 
 Run `node checks/private-aws.mjs` in `web/` with Chromium installed. Pipe one JSON object from a trusted credential provider over standard input. Avoid credentials or signed URLs in arguments, source, CI, logs and traces. The checker accepts either of these shapes.
 

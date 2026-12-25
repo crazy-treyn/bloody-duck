@@ -130,7 +130,7 @@ Important rules:
 - Only `exec_script` accepts multiple SQL statements. Single-statement calls enforce `"Expected one SQL statement"` and `"Multiple SQL statements are not allowed"` before executing anything.
 - A NUL byte in SQL fails with `"NUL in SQL"`.
 - DuckDB returns `HUGEINT` for `sum(BIGINT)`. Use `scalar` for exact wide values, or cast explicitly (`sum(cents)::BIGINT`) when the value fits in `i64`.
-- `scalar_i64` rejects empty results, multiple rows, multiple columns, `NULL`, and non-`BIGINT` types with `"Expected one row, got none"`, `"Expected exactly one row"`, `"Expected exactly one column"`, or `"Expected BIGINT"`.
+- `scalar_i64` rejects empty results, multiple rows, or multiple columns with `"Expected one row, got none"`, `"Expected exactly one row"`, or `"Expected exactly one column"`. Non-`BIGINT` logical types fail with `"Expected BIGINT"`; a `NULL::BIGINT` passes the type check and fails with DuckDB's positive error code `2001` (`ERROR_INPUT_INVALID`).
 - Calls that take a parameter slice require every distinct binding key, even when you pass `[]`. Raw SQL calls without a parameter slice can refer to DuckDB session variables.
 
 ```blood
@@ -184,9 +184,9 @@ Parameter binding rules:
 
 - Omit the leading `$` from `NamedValue.name`. DuckDB matches names using ASCII case folding. Duplicate names fail with `"Duplicate parameter name"`. Empty, `$`-prefixed, or NUL-containing names fail with `"Expected a nonempty parameter name without a prefix or NUL"`.
 - For gapped numeric keys such as `$1` and `$3`, bind `"1"` and `"3"` with the named methods.
-- Missing bindings never fall back to DuckDB session variables. Wrong arity fails with `"Expected $expected bound parameter(s), got $supplied"` (`code = -2`).
+- Missing bindings never fall back to DuckDB session variables. Wrong arity fails with `"Expected $expected bound parameter(s), got $supplied"` (`code = -2`; placeholders are replaced at runtime, for example `"Expected 2 bound parameter(s), got 1"`).
 - `stmt.exec_many(rows)` executes once per parameter set, stops on the first failure, and is not atomic by itself. Wrap it in `conn.tx` for atomicity. Overflowing the total changed-row count fails with `"Changed row count overflow"`.
-- Preparing transaction control, `EXPLAIN`, or `PRAGMA` statements fails with `"Cannot prepare transaction control SQL"`.
+- Preparing transaction control, `EXPLAIN`, or `PRAGMA` wrapper statements (such as `IMPORT DATABASE`) fails with `"Cannot prepare transaction control SQL"`. DuckDB may classify assignments such as `PRAGMA threads=1` as settings rather than wrappers and allow them.
 
 ```blood
 test "native guide: prepared statements with positional, named, and exec_many" {
@@ -444,7 +444,7 @@ Driver calls report failures as `duckdb.Error { code: i32, message: str }`, wher
 | --- | --- |
 | Positive (`> 0`) | DuckDB error code passed through from [duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h) (for example `2005` when `describe` encounters a dynamic `PIVOT`, or `6002` on a commit conflict or rollback with no active transaction). |
 | `-2` | Local driver error: invalid argument, parameter arity mismatch, unsupported column type, nesting limit, transaction guard violation, rollback poison, or failed extension registration. A native DuckDB version mismatch (internal code `-5`) is also mapped to `-2` with message `"Expected DuckDB v2.0.1. Check the linked library."`. |
-| Other negative | Local failure fallback. If DuckDB did not return error text, the message is `"DuckDB call failed ($code)"`. |
+| Any other nonzero code with no error text | Fallback formatted as `"DuckDB call failed ($code)"` (applies to positive or negative codes when DuckDB did not return error text; `$code` is replaced with the numeric code). |
 
 Use `?` to propagate errors, `try` to inspect `.Ok` / `.Err`, or `catch` to match `duckdb.Error { code, message }`. After normal SQL, bind, or arity failures, the connection remains usable. Only a failed cleanup rollback inside `conn.tx` poisons the connection and requires closing and reopening it.
 
