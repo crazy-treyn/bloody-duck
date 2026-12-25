@@ -106,6 +106,7 @@ async function run() {
   let handle, deadline
   let stopped = false
   let timedOut = false
+  let failed = false
   const started = performance.now()
   try {
     handle = app.demo_open(mode)
@@ -160,7 +161,10 @@ async function run() {
     if (stopped) {
       status('Stopped')
       byId('detail').textContent = 'The S3 query stopped. You can run another query.'
-    } else fail(timedOut ? Error('The S3 query timed out after 60 seconds.') : error)
+    } else {
+      failed = true
+      fail(timedOut ? Error('The S3 query timed out after 60 seconds.') : error)
+    }
   } finally {
     clearTimeout(deadline)
     byId('stop').hidden = true
@@ -169,7 +173,7 @@ async function run() {
     try {
       await worker?.close()
     } catch (error) {
-      fail(error)
+      if (!stopped && !timedOut && !failed) fail(error)
     }
     worker = undefined
     if (handle) app.demo_close(handle)
@@ -199,6 +203,7 @@ async function start() {
       getSelection().addRange(range)
       byId('copy').textContent = 'SQL selected'
     }
+    clearTimeout(copyTimer)
     copyTimer = setTimeout(() => {
       byId('copy').textContent = 'Copy SQL'
     }, 1800)

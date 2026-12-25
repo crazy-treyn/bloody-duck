@@ -97,7 +97,7 @@ try {
   assert.deepEqual(installed.caps, [])
   assert.deepEqual(installed.deps, ['arrow'])
   const mount = resolve(app, installed.cache_path)
-  assert.equal(dirname(mount), join(app, '.blood', 'pkgs'))
+  assert.equal(dirname(mount), env.BLOOD_PKG_CACHE)
   const checksums = join(path, 'package', name, 'SHA256SUMS')
   assert.equal(await sha(join(mount, 'SHA256SUMS')), await sha(checksums))
   for (const line of (await readFile(checksums, 'utf8')).trimEnd().split('\n')) {

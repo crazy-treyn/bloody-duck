@@ -76,7 +76,7 @@ def package(work, host, exe, imports, blood):
         shutil.copyfile(path, work / name)
     requirements = {
         "macos-arm64": "Apple Silicon, macOS 15 or newer. Ad hoc signed, without Developer ID or notarization.",
-        "windows-x64": "Windows 10 or 11 x64 with AVX2. The executable has no publisher signature.",
+        "windows-x64": "Windows x64 with AVX2. Tested in CI on Windows Server only; Windows 10/11 desktop is not yet verified. The executable has no publisher signature.",
         "linux-x64": "Linux x86-64 with AVX2. The executable has no publisher signature.",
     }
     (work / "README.txt").write_text(
