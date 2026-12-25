@@ -200,8 +200,9 @@ priv fn wait_code(pool: Pool) -> i32 needs { Engine } {
 
 priv fn pause(ms: i64) needs { std.tasks.Tasks } { let _ = try std.tasks.sleep(std.time.millis(ms)) }
 
-priv fn hold_then_shutdown(pool: Pool) -> i64 needs { Engine, std.tasks.Tasks } fails { Error } {
+priv fn hold_then_shutdown(pool: Pool, held: std.sync.Atomic<bool>) -> i64 needs { Engine, std.tasks.Tasks } fails { Error } {
     pool.with { mut c: Connection =>
+        held.store(true, .SeqCst)
         pause(50)
         pool.shutdown()
         // The database outlives shutdown for a checkout already in progress.
@@ -209,12 +210,19 @@ priv fn hold_then_shutdown(pool: Pool) -> i64 needs { Engine, std.tasks.Tasks } 
     }?
 }
 
+// Start only once the pool is full, however slow the machine is.
+priv fn wait_when_held(pool: Pool, held: std.sync.Atomic<bool>) -> i32 needs { Engine, std.tasks.Tasks } {
+    while !held.load(.SeqCst) { pause(1) }
+    wait_code(pool)
+}
+
 test "shutdown wakes waiters and lets the running checkout finish" {
     provide { Engine, std.tasks.PoolTasks } {
         let pool = memory_pool(1, 60000)?
         defer pool.close()
-        let (held, a, b) = all { hold_then_shutdown(pool)?, { pause(10); wait_code(pool) }, { pause(10); wait_code(pool) } }
-        assert held == 42 && a == CLOSED && b == CLOSED
+        let held = std.sync.Atomic.new<bool>(false)
+        let (value, a, b) = all { hold_then_shutdown(pool, held)?, wait_when_held(pool, held), wait_when_held(pool, held) }
+        assert value == 42 && a == CLOSED && b == CLOSED
         assert wait_code(pool) == CLOSED
         assert pool.stats().in_use == 0
         pool.shutdown()

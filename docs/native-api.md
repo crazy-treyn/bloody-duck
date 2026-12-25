@@ -316,6 +316,7 @@ Checkouts share database-wide state: `SET GLOBAL`, `ATTACH`, secrets and extensi
 | Parallel tasks | `fork`, `all` and `par_map` can borrow a `Database` or a `Pool`, and copy a `Control`. Give each task its own `Connection`. The compiler refuses to share any other handle. |
 | Moving a connection | A `Connection` can move to another task through a `std.sync.Channel`. Close the statements, cursors, batches and streams made from it first. Until then every call on another thread fails with `"Close the statements, cursors, batches and streams of this connection before using it on another thread."` Those four handles never leave the thread that created them. |
 | Concurrency | One active result per connection. A `Control` in another task can monitor or interrupt it. |
+| Profiling switches | Use `CALL disable_profiling()`, not `SELECT * FROM disable_profiling()`. DuckDB can still be running the `SELECT` form when the next call reads that setting. |
 | Not provided | No async scheduling, custom SQL functions, or savepoints. |
 
 ## Next
