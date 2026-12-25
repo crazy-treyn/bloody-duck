@@ -21,8 +21,9 @@ typedef struct connection_owner {
     // While shielded, interrupts do nothing. Both are guarded by this lock.
     mutex cancel;
     bool shielded;
-    // The newest open result, borrowed from its cursor or stream. DuckDB starts no
-    // statement while an older one is unfinished. Only the home thread uses these.
+    // The newest open SELECT, borrowed from its cursor or stream. DuckDB starts no
+    // statement while an older one is unfinished. Other statements finish before
+    // their result is returned, so they hold no lock. Only the home thread uses these.
     duckdb_v2_result_handle result;
     duckdb_v2_arrow_result_handle arrow;
     // Guarded by sessions_lock. Zero while unlisted.
@@ -45,7 +46,8 @@ static uintptr_t thread_key(void) {
 
 int32_t bloodduck_owner_create(duckdb_v2_connection_handle conn, connection_owner **out) {
     connection_owner *owner = calloc(1, sizeof(*owner));
-    if (!owner) {
+    if (!owner || mutex_init(&owner->cancel)) {
+        free(owner);
         duckdb_v2_connection_destroy(&conn);
         return -1;
     }
@@ -55,7 +57,6 @@ int32_t bloodduck_owner_create(duckdb_v2_connection_handle conn, connection_owne
     atomic_init(&owner->poisoned, false);
     atomic_init(&owner->children, 0);
     atomic_init(&owner->home, thread_key());
-    owner->cancel = (mutex)MUTEX_INIT;
     *out = owner;
     return 0;
 }
@@ -77,6 +78,7 @@ void bloodduck_owner_release(connection_owner *owner) {
         environment *env = owner->env;
         if (env) unlist(owner);
         duckdb_v2_connection_destroy(&owner->handle);
+        mutex_destroy(&owner->cancel);
         free(owner);
         if (env) bloodduck_release(env);
     }
@@ -165,7 +167,9 @@ void bloodduck_unshield(connection_owner *owner) {
 }
 
 void bloodduck_result_opened(connection_owner *owner, duckdb_v2_result_handle result) {
-    owner->result = result;
+    DUCKDB_V2_STATEMENT_TYPE type;
+    if (!duckdb_v2_result_get_statement_type(result, &type, NULL) && type == DUCKDB_V2_STATEMENT_TYPE_SELECT)
+        owner->result = result;
 }
 
 void bloodduck_result_closing(connection_owner *owner, duckdb_v2_result_handle result) {
@@ -173,7 +177,9 @@ void bloodduck_result_closing(connection_owner *owner, duckdb_v2_result_handle r
 }
 
 void bloodduck_arrow_opened(connection_owner *owner, duckdb_v2_arrow_result_handle result) {
-    owner->arrow = result;
+    DUCKDB_V2_STATEMENT_TYPE type;
+    if (!duckdb_v2_arrow_result_get_statement_type(result, &type, NULL) && type == DUCKDB_V2_STATEMENT_TYPE_SELECT)
+        owner->arrow = result;
 }
 
 void bloodduck_arrow_closing(connection_owner *owner, duckdb_v2_arrow_result_handle result) {
@@ -184,6 +190,12 @@ void bloodduck_arrow_closing(connection_owner *owner, duckdb_v2_arrow_result_han
 // The holder keeps its handle and reads the sticky interrupt error, or the end.
 // Returns whether anything was left to read.
 bool bloodduck_stop(connection_owner *owner) {
+    // A body can lend its connection to a thread that still holds children. Their
+    // results are that thread's to read and close, so only interrupt them.
+    if (!bloodduck_enter(owner)) {
+        bloodduck_interrupt(owner, NULL);
+        return true;
+    }
     bool unread = false;
     if (owner->result || owner->arrow) duckdb_v2_connection_interrupt(owner->handle, NULL);
     while (owner->result) {

@@ -142,7 +142,7 @@ test "count each region in parallel" {
 - Use a `Pool` when many tasks need a connection with a limit and a timeout. Call `pool.with { mut conn: duckdb.Connection => … }?` from a named function. Blood refuses it directly inside `all` and `par_map`. For many repeated small queries keep a few workers, each with one connection and prepared statement, fed by a `std.sync.Channel`.
 - `Pool.open(path, config)?` uses default engine settings. `Pool.new(duckdb.open_with(path, db_config)?, config)?` sets them. Each checkout is a new session. Use `conn.tx`, since a checkout that returns with an open transaction fails.
 - A pool does not isolate untrusted SQL: global settings, `ATTACH`, secrets and extensions are shared. Plain `SET` changes a setting for everyone if DuckDB keeps it globally, such as `default_order` or `threads`.
-- Close every cursor and stream before `pool.with` returns. A checkout that leaves one with unread rows stops it and fails.
+- Close every cursor and stream before `pool.with` returns. A checkout that leaves a `SELECT` not read to its end stops it and fails.
 - A `SELECT` with a writing CTE (`WITH x AS (UPDATE … RETURNING …) SELECT …`) commits only when read to the end. Use `exec` or `query`.
 - If `e.is_conflict()`, run the whole transaction again, a limited number of times.
 - All connections share the engine's threads. With many queries at once try `duckdb.Config { threads: 1 }` and measure.

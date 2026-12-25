@@ -405,7 +405,7 @@ test "native guide: round-trip Parquet, CSV, and JSON files" {
 
 Call `conn.control()?` for a `duckdb.Control`. It is a small copyable reference to the session. Pass it to any task and drop it when you are done. It needs no close and never keeps a database file open.
 
-- `control.interrupt()?` asks the current query to stop and returns `true`. The query then fails with an ordinary `duckdb.Error`, and the connection stays usable. An interrupt sent before the query starts, or during `BEGIN`, `COMMIT` or `ROLLBACK`, has no effect.
+- `control.interrupt()?` asks the current query to stop and returns `true`. The query then fails with an ordinary `duckdb.Error`, and the connection stays usable. An interrupt sent before the query starts, or while `exec`, `exec_script` or `tx` runs `BEGIN`, `COMMIT` or `ROLLBACK`, has no effect.
 - `control.progress()?` returns `.Some(duckdb.Progress { percentage: f64, processed: u64, total: u64 })`. A `percentage` of `-1` means progress is unavailable. Enable `enable_progress_bar` for tracking.
 - The control goes stale once the connection, and every statement, cursor, batch and stream made from it, has closed. From then on `interrupt` returns `false` and `progress` returns `.None`. It can never reach another session.
 - A control follows the connection, not one query, so a late interrupt can hit the next query. Coordinate before reusing the connection.
@@ -566,7 +566,7 @@ test "native guide: share a pool between tasks" {
 - **Wait:** `max_connections` defaults to 8 and `acquire_timeout_ms` to 5000. A checkout that waits longer fails with `duckdb.POOL_TIMEOUT`. `0` fails at once. A nested checkout needs a second connection, so pass `conn` down instead.
 - **State:** every checkout is a new session. Temporary tables, `USE` and prepared statements never reach the next one. Run any per-session `SET` inside the checkout. Plain `SET` still reaches everyone for settings that DuckDB keeps globally, such as `default_order`, `threads` and `memory_limit`.
 - **Transactions:** use `conn.tx`. If the body returns with a manual transaction still open, the pool rolls it back and the checkout fails.
-- **Results:** close every cursor and stream inside the body. If one with unread rows is left, the pool stops it and the checkout fails.
+- **Results:** close every cursor and stream inside the body. If a `SELECT` is left that was not read to its end, the pool stops it and the checkout fails.
 - **Stop:** `Pool.shutdown(pool)` refuses new checkouts, fails the waiting ones with `duckdb.CLOSED` and lets running ones finish. It does not wait for them.
 - **Share:** `pool.share()` returns another handle for a task that outlives the scope. Close each handle once.
 - **Cancel:** take `conn.control()?` inside the checkout and hand it to a watcher. It cannot interrupt the next user, because every checkout is a new session.

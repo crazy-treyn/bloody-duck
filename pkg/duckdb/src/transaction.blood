@@ -31,7 +31,9 @@ priv fn end_transaction(conn: Connection) -> bool needs { Engine } fails { Error
 
 // DuckDB accepts COMMIT on an aborted transaction and silently rolls it back.
 // Report that instead, and end the transaction as COMMIT would have.
-priv fn probe_commit(conn: Connection) needs { Engine } fails { Error } {
+priv fn probe_commit(conn: Connection, stmt: u64) needs { Engine } fails { Error } {
+    let shielded = Engine.shield(conn.owner, stmt)
+    defer { if shielded { Engine.unshield(conn.owner) } }
     errdefer { let _ = try end_transaction(conn) }
     let _ = conn.exec("SELECT 1")?
 }

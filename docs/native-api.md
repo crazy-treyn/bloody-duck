@@ -202,7 +202,7 @@ Composite reads and binds support up to 64 nesting levels. Elements of lists/arr
 | `Connection.tx<T>(mut conn: Connection, body: \|Connection\| -> T from { body } fails E) -> T` | `Engine` / `Error, E` | Starts `BEGIN TRANSACTION`, reserves session, runs `body(conn)`, and commits. Rolls back on propagated error (preserving caller's error type). Poisons connection if cleanup rollback fails. Errors: `"DuckDB does not support nested transactions"`, `"Cannot start a transaction or return a live stream inside tx. Use each_chunk for scoped reads."`, `"Rollback failed. Close this connection and open another."`. |
 | `Connection.rollback_if_active(conn: Connection)` | `Engine` / `Error` | Executes `ROLLBACK` and ignores only DuckDB code `6002` with message containing `"cannot rollback - no transaction is active"`. |
 
-DuckDB accepts `COMMIT` on an aborted transaction and silently rolls it back. The driver therefore runs `SELECT 1` before every `COMMIT`, manual or in `tx`. If that fails, the call fails and the transaction is rolled back.
+DuckDB accepts `COMMIT` on an aborted transaction and silently rolls it back. The driver therefore runs `SELECT 1` before every `COMMIT`, manual or in `tx`. If that fails, the call fails and the transaction is rolled back. An `EXPLAIN ANALYZE COMMIT` gets the same check.
 
 DuckDB 2.0.1 has no savepoints. Commit conflicts report code `6002` with message containing `"Failed to commit"` and leave the connection reusable. Scoped `each_chunk`, `query`, and `scalar` (including on `Statement`) work inside `tx`; live cursors and Arrow streams cannot be opened or returned inside `tx`.
 
@@ -224,7 +224,7 @@ DuckDB 2.0.1 has no savepoints. Commit conflicts report code `6002` with message
 | `Connection.describe(conn: Connection, sql: str) -> Description` | `Engine` / `Error` | Binds one statement without executing. Errors: `"Cannot describe transaction control or expanding statements"`, `"Metadata field is too long"`, `"Invalid UTF-8 in schema"`, or DuckDB code `2005` on dynamic `PIVOT`. |
 | `Connection.control(conn: Connection) -> Control` | `Engine` / `Error` | Creates a monitoring and cancellation reference to `conn`. Any task can use it. |
 | `Control.progress(control: Control) -> Option<Progress>` | `Engine` / `Error` | Returns `.None` once stale, otherwise `.Some(Progress)`; only `percentage` is `-1` when unavailable. Enable `enable_progress_bar` for tracking. |
-| `Control.interrupt(control: Control) -> bool` | `Engine` / `Error` | Interrupts the connection's current query and returns `true`, or returns `false` once stale. `BEGIN`, `COMMIT` and `ROLLBACK` always finish. `true` does not mean a query was running. |
+| `Control.interrupt(control: Control) -> bool` | `Engine` / `Error` | Interrupts the connection's current query and returns `true`, or returns `false` once stale. `BEGIN`, `COMMIT` and `ROLLBACK` run by `exec`, `exec_script` or `tx` always finish. `true` does not mean a query was running. |
 | `enable_json()` | `Engine` / `Error` | Registers the statically linked JSON extension process-wide before opening the first database. Error: `"Could not register JSON"`. |
 | `enable_parquet()` | `Engine` / `Error` | Registers the statically linked Parquet extension process-wide before opening the first database. Error: `"Could not register Parquet"`. |
 
@@ -306,7 +306,7 @@ Task guide: [share a pool](native-guide.md#share-a-pool).
 | `Pool.shutdown(pool: Pool)` | `Engine` | Refuses new checkouts, fails waiting ones and lets running ones finish. Does not wait. |
 | `Pool.close(move pool: Pool)` | `Engine` | Releases a handle. The last one shuts the pool down. |
 
-Checkouts share database-wide state: `ATTACH`, secrets, extensions and global settings. Plain `SET` changes a setting for everyone if DuckDB keeps it globally: `default_order`, `default_null_order`, `threads`, `memory_limit`, `preserve_insertion_order`, `temp_directory` and others. A pool does not isolate untrusted SQL. A cursor or stream kept past its checkout is stopped, so its next read fails, and its transaction ends with the checkout. Like a kept statement or batch, it still holds that session open beyond `max_connections` until closed. A trap that a host survives behind an `@export` boundary loses the checkout's slot and connection until the process exits, and can keep a database file locked.
+Checkouts share database-wide state: `ATTACH`, secrets, extensions and global settings. Plain `SET` changes a setting for everyone if DuckDB keeps it globally: `default_order`, `default_null_order`, `threads`, `memory_limit`, `preserve_insertion_order`, `temp_directory` and others. A pool does not isolate untrusted SQL. A `SELECT` cursor or stream kept past its checkout is stopped, and its transaction ends with the checkout. Later reads fail or report the end early. If another thread holds it, the transaction and its locks last until that thread closes it. Like a kept statement or batch, it still holds that session open beyond `max_connections` until closed. A trap that a host survives behind an `@export` boundary loses the checkout's slot and connection until the process exits, and can keep a database file locked.
 
 ## Ownership and concurrency matrix
 

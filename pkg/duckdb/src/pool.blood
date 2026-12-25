@@ -71,7 +71,7 @@ pub fn Pool.stats(pool: Pool) -> PoolStats {
 /// Run body with a connection of its own, waiting while too many are in use.
 /// The connection closes on return and on failure. Returning with an open
 /// transaction rolls it back and fails. So does returning while a cursor or stream
-/// kept by the caller has rows left: the checkout stops it.
+/// kept by the caller is not read to its end: the checkout stops it.
 /// A nested checkout needs a second connection and can time out waiting for it.
 @inline
 pub fn Pool.with<T>(pool: Pool, body: |mut Connection| -> T from { body } fails E) -> T
@@ -89,6 +89,7 @@ pub fn Pool.with<T>(pool: Pool, body: |mut Connection| -> T from { body } fails 
     // Check before settling: a substitute's transaction belongs to the caller.
     if conn.owner != owner { fail invalid("The checkout body replaced its connection") }
     pool_settle(conn)?
+    // Before pool_release, which lets go of the slot and the environment.
     Engine.owner_release(owner)
     pool_release(pool, move conn)
     value

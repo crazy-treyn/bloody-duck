@@ -470,3 +470,71 @@ test "a manual commit of an aborted transaction fails the checkout" {
         assert pool.with { mut c: Connection => c.scalar_i64("SELECT count(*)::BIGINT FROM t")? }? == 1
     }
 }
+
+// Take the pooled connection, return it with a cursor still open here, and read on.
+priv fn borrow_and_read(there: std.sync.Channel<Connection>, back: std.sync.Channel<Connection>, done: std.sync.Atomic<bool>) -> u64
+    needs { Engine } fails { Error } {
+    let conn = there.recv() catch { std.sync.ChannelClosed { .. } => fail invalid("Closed") }
+    let cursor = conn.scan("SELECT * FROM range(100000000)") catch { Error { code, message } => { conn.close(); fail Error { code, message } } }
+    defer cursor.close()
+    par_move(back, move conn)
+    let rows: u64 = 0
+    while !done.load(.SeqCst) {
+        match try cursor.next() { .Ok(true) => rows += cursor.row_count(), _ => break }
+    }
+    rows
+}
+
+test "a checkout never touches a cursor that another thread is reading" {
+    provide { Engine, std.tasks.PoolTasks } {
+        if std.tasks.Tasks.width() < 2 { return }
+        let pool = writable_pool()?
+        defer pool.close()
+        let other = open_memory()?
+        defer other.close()
+        for _ in 0..20 {
+            let there = std.sync.Channel.new<Connection>(1)
+            defer std.sync.Channel.close_drain(move there) { move c => Connection.close(move c) }
+            let back = std.sync.Channel.new<Connection>(1)
+            defer std.sync.Channel.close_drain(move back) { move c => Connection.close(move c) }
+            let done = std.sync.Atomic.new<bool>(false)
+            let got = scope {
+                let t = fork { borrow_and_read(there, back, done)? }
+                let got = try pool.with { mut c: Connection =>
+                    let spare = other.connect()?
+                    std.mem.swap(mut c, mut spare)
+                    par_move(there, move spare)
+                    let mine = back.recv() catch { std.sync.ChannelClosed { .. } => fail invalid("Closed") }
+                    std.mem.swap(mut c, mut mine)
+                    mine.close()
+                }
+                done.store(true, .SeqCst)
+                assert std.tasks.Task.join(move t).is_ok()
+                got
+            }
+            assert got is .Err(e) && e.message.contains("cursor or stream")
+        }
+        assert update_one(pool)? == 11
+    }
+}
+
+test "a kept result of a finished write neither fails the checkout nor loses rows" {
+    provide { Engine } {
+        for manual in [false, true] {
+            let pool = writable_pool()?
+            defer pool.close()
+            let kept: Option<Cursor> = .None
+            let got = try pool.with { mut c: Connection =>
+                if manual { let _ = c.exec("BEGIN")? }
+                let old = std.mem.replace(mut kept, .Some(c.scan("INSERT INTO t SELECT i + 10, 0 FROM range(9000) r(i) RETURNING id")?))
+                if move old is .Some(x) { x.close() }
+                if manual { let _ = c.exec("COMMIT")? }
+            }
+            assert got is .Ok(_)
+            let .Some(cursor) = move kept else { fail invalid("Expected a cursor") }
+            defer cursor.close()
+            assert cursor.collect()?.rows.len() == 9000
+            assert pool.with { mut c: Connection => c.scalar_i64("SELECT count(*)::BIGINT FROM t")? }? == 9001
+        }
+    }
+}

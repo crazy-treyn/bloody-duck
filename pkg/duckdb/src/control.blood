@@ -21,8 +21,8 @@ pub fn Connection.control(conn: Connection) -> Control needs { Engine } fails { 
     Control { id }
 }
 
-/// Interrupt the current query, if any. BEGIN, COMMIT and ROLLBACK always finish.
-/// Returns false once stale.
+/// Interrupt the current query, if any. Never stops a BEGIN, COMMIT or
+/// ROLLBACK that exec, exec_script or tx runs. Returns false once stale.
 pub fn Control.interrupt(control: Control) -> bool needs { Engine } fails { Error } {
     let owner: u64 = 0
     let handle: u64 = 0

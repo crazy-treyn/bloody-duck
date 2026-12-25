@@ -149,9 +149,14 @@ priv fn parse_single(conn: Connection, sql: str, execute_sql: bool) -> u64 needs
 
 // Call before executing a statement.
 priv fn admit(conn: Connection, stmt: u64) needs { Engine } fails { Error } {
-    if !transaction_statement(stmt)? { return }
+    let kind = statement_kind(stmt)?
+    if !controls_transaction(kind) { return }
     if conn.in_tx { fail invalid("Cannot issue transaction control inside tx") }
-    if conn.touched.get() && Engine.may_commit(stmt) { probe_commit(conn)? }
+    if conn.touched.get() {
+        // EXPLAIN ANALYZE COMMIT commits too. Any EXPLAIN fails once aborted.
+        if kind == 14 { let _ = conn.exec("SELECT 1")? }
+        if Engine.may_commit(stmt) { probe_commit(conn, stmt)? }
+    }
     conn.touched.set(true)
 }
 
@@ -258,10 +263,18 @@ pub fn Connection.exec_script(conn: Connection, sql: str) needs { Engine } fails
     }
 }
 
-priv fn transaction_statement(stmt: u64) -> bool needs { Engine } fails { Error } {
+priv fn statement_kind(stmt: u64) -> i32 needs { Engine } fails { Error } {
     let err: u64 = 0
     let kind: i32 = 0
     checked(Engine.statement_kind(stmt, mut kind, mut err), mut err)?
+    kind
+}
+
+priv fn transaction_statement(stmt: u64) -> bool needs { Engine } fails { Error } {
+    controls_transaction(statement_kind(stmt)?)
+}
+
+priv fn controls_transaction(kind: i32) -> bool {
     // EXPLAIN ANALYZE can execute COMMIT. IMPORT DATABASE is a PRAGMA that
     // can expand into arbitrary statements from schema.sql. The v2 parser
     // exposes only the outer kind, so reject these wrappers in guarded calls.

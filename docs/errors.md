@@ -101,7 +101,7 @@ Codes are `-2` unless shown.
 | `CANCELLED` (`-8`) `"Cancelled while waiting for a pooled connection"` | The scope was cancelled during the wait. | Let the task end. |
 | `"The checkout body replaced its connection"` | The `Pool.with` body swapped another connection into place. | Use the connection you were given. |
 | `"The checkout ended with an open transaction, which was rolled back"` | The `Pool.with` body ran `BEGIN` and returned without `COMMIT`. | Use `conn.tx`. |
-| `"The checkout ended with an open cursor or stream, which was stopped"` | The `Pool.with` body kept a cursor or Arrow stream that still had rows to read. | Read or close it inside the body. |
+| `"The checkout ended with an open cursor or stream, which was stopped"` | The `Pool.with` body kept a cursor or Arrow stream of a `SELECT` that was not read to its end. | Read it to the end or close it inside the body. |
 | `"Expected max_connections in 1..65536"` | `PoolConfig.max_connections` is out of range. | Use a value in the range. The default is 8. |
 | `"Close the statements, cursors, batches and streams of this connection before using it on another thread."` | A connection moved to another task while something made from it stayed open. | Close those handles before moving the connection, or give each task its own. |
 | Compiler error `worker_violation` | A task borrows a `Connection`, `Statement`, `Cursor`, `ColumnBatch` or `ArrowStream`. | Borrow the `Database` or a `Pool` and connect inside the task. |

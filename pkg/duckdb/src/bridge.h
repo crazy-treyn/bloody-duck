@@ -13,12 +13,16 @@
 #include <windows.h>
 typedef SRWLOCK mutex;
 #define MUTEX_INIT SRWLOCK_INIT
+static inline int mutex_init(mutex *m) { InitializeSRWLock(m); return 0; }
+static inline void mutex_destroy(mutex *m) { (void)m; }
 static inline void lock(mutex *m) { AcquireSRWLockExclusive(m); }
 static inline void unlock(mutex *m) { ReleaseSRWLockExclusive(m); }
 #else
 #include <pthread.h>
 typedef pthread_mutex_t mutex;
 #define MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+static inline int mutex_init(mutex *m) { return pthread_mutex_init(m, NULL); }
+static inline void mutex_destroy(mutex *m) { pthread_mutex_destroy(m); }
 static inline void lock(mutex *m) { pthread_mutex_lock(m); }
 static inline void unlock(mutex *m) { pthread_mutex_unlock(m); }
 #endif
