@@ -5,7 +5,7 @@ description: Embed DuckDB in Blood applications. Use for duckdb, duckdb.sql, duc
 
 # DuckDB for Blood
 
-Use `duckdb` for native apps. For browser Wasm, [skip to duckdb.web](#browser-wasm). This experimental client targets Blood 0.0.22 and DuckDB 2.0.1. Native code uses the unstable v2 C API. Respect the app’s pins.
+Use `duckdb` for native apps. For browser Wasm, [skip to duckdb.web](#browser-wasm). This experimental client targets Blood 0.0.23 and DuckDB 2.0.1. Native code uses the unstable v2 C API. Respect the app’s pins.
 
 Start in the app package. Check `blood --version`, `package.blood`, the enclosing `workspace.blood` if present, and `package.lock`. On a fresh checkout run `blood pkg fetch`. To inspect installed APIs use `blood pkg info duckdb --json` (substitute the adapter name as needed). Read the README and public definitions under `cache_path` (`src/` for native and web, package root for SQL and Arrow). Keep edits outside the cache.
 
@@ -13,7 +13,7 @@ Start in the app package. Check `blood --version`, `package.blood`, the enclosin
 
 **If asked to set up**, do only this:
 
-1. If `blood` is missing, point the user to [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22). Create an app only if the directory has none.
+1. If `blood` is missing, point the user to [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23). Create an app only if the directory has none.
 2. Add the package for the target using the [native](#native-quickstart) or [browser](#browser-wasm) steps. Default to native.
 3. Verify it. For native, run the quickstart test with `blood test`. In an existing app, remove the test afterward unless the user wants it.
 4. Report the result. Mention that tutorials are available and offer to install this skill in the project.

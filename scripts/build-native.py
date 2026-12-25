@@ -82,7 +82,7 @@ def package(work, host, exe, imports, blood):
     (work / "README.txt").write_text(
         f"{stem}\n\n"
         f"Open a terminal here and run {app}\nExpected output: Revenue: 750 cents\n\n"
-        "This is the sales example compiled with Blood 0.0.22 and embedded DuckDB 2.0.1.\n"
+        "This is the sales example compiled with Blood 0.0.23 and embedded DuckDB 2.0.1.\n"
         "The client is experimental and uses unstable functions in the DuckDB v2 C API.\n"
         "It uses an in-memory database. No DuckDB installation or network access is needed.\n"
         f"Development build for local testing. {requirements[host]}\n\n"
@@ -112,8 +112,8 @@ def main():
         raise SystemExit("Unsupported host")
     os.environ.update(DUCKDB_LINK="static", BLOOD_NO_VERDICT_CACHE="1")
     tool = shutil.which("blood")
-    if not tool or not capture(tool, "--version").startswith("blood 0.0.22 "):
-        raise SystemExit("Install Blood 0.0.22 first")
+    if not tool or not capture(tool, "--version").startswith("blood 0.0.23 "):
+        raise SystemExit("Install Blood 0.0.23 first")
     blood = Path(tool).resolve().parent
     if os.name == "nt":
         blood = blood.parent

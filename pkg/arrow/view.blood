@@ -122,11 +122,11 @@ priv fn physical_view(v: ColumnView, nulls: arrow.NullView, values: [u8], data: 
 
 // Forward the callback as a parameter. Blood closures are second-class,
 // so a nested closure cannot capture and invoke the caller's block directly.
-priv fn visit_array<T>(array: ArrayView, body: |ArrayView| -> T from { body }) -> T from { body } { body(array) }
+priv fn visit_array<T>(array: ArrayView, body: |ArrayView| -> T from {}) -> T { body(array) }
 
 /// Visit the original DuckDB Arrow buffers synchronously. Return an owned
 /// result, or update captured state. Neither the view nor its slices escape.
-pub fn ColumnView.visit<T>(v: ColumnView, body: |ArrayView| -> T from { body }) -> T
+pub fn ColumnView.visit<T>(v: ColumnView, body: |ArrayView| -> T from {}) -> T
     needs { duckdb.Engine } fails { duckdb.Error } {
     // An empty list can have a zero-length decimal child. Only in that case
     // is there no payload from which to recover its physical byte width.

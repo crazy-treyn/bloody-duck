@@ -108,12 +108,12 @@ def assemble(folder, target, libraries, revision):
     for name in ("LICENSE", "package.lock"):
         (folder / name).write_bytes(source[Path(name)])
     (folder / ".gitattributes").write_bytes(b"* text=auto eol=lf\n*.a binary\n*.lib binary\n")
-    workspace = 'Workspace {\n    toolchain: "0.0.22"\n    members: ' + json.dumps(list(PACKAGES.values())) + '\n}\n'
+    workspace = 'Workspace {\n    toolchain: "0.0.23"\n    members: ' + json.dumps(list(PACKAGES.values())) + '\n}\n'
     (folder / "workspace.blood").write_bytes(workspace.encode())
     command = f"blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/{target}"
     readme = f"""# DuckDB for Blood · {target}
 
-Experimental Blood 0.0.22 packages with DuckDB 2.0.1 linked into your app.
+Experimental Blood 0.0.23 packages with DuckDB 2.0.1 linked into your app.
 The client opts into unstable v2 C functions.
 
 In a Blood project, run the following command and commit both package files.

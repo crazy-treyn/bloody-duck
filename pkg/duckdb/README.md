@@ -1,6 +1,6 @@
 # duckdb
 
-An experimental embedded client for Blood 0.0.22 using DuckDB 2.0.1’s v2 C API, including unstable functions. The [platform packages](https://github.com/crazy-treyn/duckdb-blood#install-in-your-application) include the compiled DuckDB engine. Add the package with `blood pkg add` and `--allow-ffi`, then use ordinary `blood run`, `blood test` and `blood build --release` commands.
+An experimental embedded client for Blood 0.0.23 using DuckDB 2.0.1’s v2 C API, including unstable functions. The [platform packages](https://github.com/crazy-treyn/duckdb-blood#install-in-your-application) include the compiled DuckDB engine. Add the package with `blood pkg add` and `--allow-ffi`, then use ordinary `blood run`, `blood test` and `blood build --release` commands.
 
 Provide `duckdb.Engine` and use `duckdb.open_memory()?` or `duckdb.open(path)?`. Close each linear handle with `defer`. For parallel queries let tasks borrow `db` and give each its own `db.connect()?`, or share a `duckdb.Pool`. Use prepared parameters for application data.
 

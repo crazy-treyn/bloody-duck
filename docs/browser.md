@@ -2,9 +2,9 @@
 
 A guide and reference for running DuckDB inside a browser Web Worker with Blood (`duckdb.web`), Arrow IPC, and the JavaScript host (`engine.js`).
 
-This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.22 and DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` `1.33.1-dev136.0`.
+This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.23 and DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` `1.33.1-dev136.0`.
 
-**What you need:** Blood 0.0.22 with Clang's WebAssembly target and `wasm-ld` (no `--allow-ffi` is required for `duckdb.web`), plus a static web host serving HTTPS or `localhost`. For public/private S3 reads, see [remote data](remote-data.md). For MIME types, CSP, headers, and limits, see [deployment](deployment.md).
+**What you need:** Blood 0.0.23 with Clang's WebAssembly target and `wasm-ld` (no `--allow-ffi` is required for `duckdb.web`), plus a static web host serving HTTPS or `localhost`. For public/private S3 reads, see [remote data](remote-data.md). For MIME types, CSP, headers, and limits, see [deployment](deployment.md).
 
 ## Install and build
 
@@ -170,7 +170,7 @@ Every submit method returns a `Request` or a local `duckdb.web.Error`. Handle `.
 | `register_file(name, bytes)`, `drop_file(name)`, `read_file(name)` | `.Done` for writes and drops, `.File` with bytes for reads |
 | `close_stream(cursor)`, `close_statement(stmt)`, `close_connection(conn)` | `.Done` |
 
-**Result buffer lifetime and Arrow reading.** Each completion buffer is borrowed only for the duration of `duckdb_receive`. Decode it there or copy it into Blood-owned memory. Use `duckdb.web.scalar_i64(data)` for one non-null `BIGINT`, `scalar_bigint(data)` for signed/unsigned integers through 128 bits (including `sum(BIGINT)`), or `duckdb.web.reader(data)` to get an Arrow stream reader. Use `next_layout(data)` and `primitive_view` for borrowed flat columns or `next_batch(data)` for owned batches (including lists, structs, and dictionaries). Blood 0.0.22's Arrow reader cannot decode `MAP`, `UNION`, or `INTERVAL` fields; use `map_entries`, select specific fields, cast to `VARCHAR`, or retain the raw IPC. Run `blood pkg add arrow` in your app if you name the `arrow` namespace directly. Results cross into Blood memory as binary IPC with no per-row JavaScript conversion.
+**Result buffer lifetime and Arrow reading.** Each completion buffer is borrowed only for the duration of `duckdb_receive`. Decode it there or copy it into Blood-owned memory. Use `duckdb.web.scalar_i64(data)` for one non-null `BIGINT`, `scalar_bigint(data)` for signed/unsigned integers through 128 bits (including `sum(BIGINT)`), or `duckdb.web.reader(data)` to get an Arrow stream reader. Use `next_layout(data)` and `primitive_view` for borrowed flat columns or `next_batch(data)` for owned batches (including lists, structs, and dictionaries). Blood 0.0.23's Arrow reader cannot decode `MAP`, `UNION`, or `INTERVAL` fields; use `map_entries`, select specific fields, cast to `VARCHAR`, or retain the raw IPC. Run `blood pkg add arrow` in your app if you name the `arrow` namespace directly. Results cross into Blood memory as binary IPC with no per-row JavaScript conversion.
 
 **Writes and delivery failures.** Prefer `exec` or `exec_prepared` when you can discard results. A failure to deliver a large `RETURNING` result from `query`, `execute`, or `next` can occur after a write has already committed. Never assume rollback or retry blindly. When you need to verify results before committing, start an explicit transaction and roll it back on failure.
 
