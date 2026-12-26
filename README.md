@@ -223,7 +223,9 @@ Use `blood check` for quick feedback without linking. The normal application bui
 
 ## Performance and scope
 
-In a [comparison with Go and Rust](bench/README.md#point-lookups-in-blood-go-and-rust), we fetched 64 prices by primary key from an in-memory table. With one prepared statement, median times were **16.9 ms in Blood**, **19.6 ms in Go** and **17.4 ms in Rust**. Preparing each query separately took about twice as long in all three clients. These results cover one Linux machine and one workload.
+We ran [22 analytical queries from DuckDB’s TPC-H extension](bench/README.md#analytical-queries-in-blood-go-and-rust) at scale factor 1. Median times for the full set were **1.603 s in Blood**, **1.625 s in Go** and **1.642 s in Rust**. All three used the same DuckDB 2.0.1 library and one CPU. These are local measurements, not official TPC-H scores.
+
+For [point lookups](bench/README.md#point-lookups-in-blood-go-and-rust), we fetched 64 prices by primary key from an in-memory table. With one prepared statement, median times were **16.9 ms in Blood**, **19.6 ms in Go** and **17.4 ms in Rust**. Preparing each query separately took about twice as long in all three clients. Both comparisons ran on one Linux machine.
 
 Start with `each_chunk` or `scan` for large results, `column_batch` for bulk inserts and prepared statements for repeated lookups. The [benchmark suite](bench/README.md) checks a direct C baseline, typed and nullable reads, bulk inserts, Arrow batches and compile times. The regular `query` API and Blood SQL adapter materialize owned rows. For memory-sensitive scans, [read chunks](docs/native-guide.md#read-large-results-in-chunks) and [measure peak memory](bench/README.md#peak-memory-during-a-long-scan).
 

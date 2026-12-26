@@ -1,5 +1,31 @@
 # Benchmarks
 
+## Analytical queries in Blood, Go and Rust
+
+We ran all 22 queries from [DuckDB’s TPC-H extension](https://duckdb.org/docs/stable/core_extensions/tpch) against one scale factor 1 database with 6,001,215 line items. DuckDB’s generator differs from the official specification. These are local timings for a TPC-H-derived workload, not audited TPC-H results.
+
+| Client | Median for 22 queries | Fastest to slowest |
+| --- | ---: | ---: |
+| Blood | 1.603 s | 1.578–1.684 s |
+| Go | 1.625 s | 1.604–1.655 s |
+| Rust | 1.642 s | 1.616–1.669 s |
+
+Each time is the sum of Q1 through Q22 in one warm pass. The median and range cover six passes per client. The [raw measurements](tpch-ns.json) list nanoseconds in query order. These queries spend much of their time inside the same engine, so small differences say little about client overhead.
+
+Each client runs the SQL returned by `tpch_queries()` on one connection with a single DuckDB thread. Timing starts before submitting or preparing each query and stops after consuming and closing its result. [Blood](tpch.blood) counts rows by cursor chunk. [Go](tpch.go) and [Rust](tpch.rs) iterate rows with their respective drivers. The test includes the drivers’ normal iteration costs and skips application-level field extraction. It excludes data generation, opening the database and printing.
+
+### Run the analytical queries
+
+Use the [lookup benchmark prerequisites](#reproduce-the-comparison) plus the DuckDB 2.0.1 CLI on your path. Allow space for a temporary database and the compiler caches. The first run needs network access for dependencies and the `tpch` extension.
+
+```sh
+BENCH_CPU=2 python3 bench/tpch.py
+```
+
+We used the same machine, toolchains and shared DuckDB 2.0.1 library as the [lookup comparison](#point-lookups-in-blood-go-and-rust). The [runner](tpch.py) generates one database with `CALL dbgen(sf=1)`. Before timing, it compares the CLI’s ordered results with `tpch_answers()` field by field, allowing relative or absolute numeric error up to 1e-10. The client runs check row counts for every query, including warmups.
+
+The runner tries all six client orders sequentially. Each process executes Q1 through Q22 twice, discarding its first pass. Results go to `build/tpch-ns.json`.
+
 ## Point lookups in Blood, Go and Rust
 
 How much time does it take to fetch 64 prices by primary key? We ran the [Blood lookup workload](workloads.blood) with [duckdb-go](lookup.go) and [duckdb-rs](lookup.rs) on the same Linux machine. Each client used one connection, one DuckDB thread and the same shared DuckDB 2.0.1 library.

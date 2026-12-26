@@ -1,0 +1,35 @@
+namespace duckbench.tpch
+
+priv fn drain(conn: duckdb.Connection, sql: str) -> u64 needs { duckdb.Engine } fails { duckdb.Error } {
+    let cursor = conn.scan(sql)?
+    defer duckdb.Cursor.close(move cursor)
+    let count: u64 = 0
+    while cursor.next()? { count += cursor.row_count() }
+    count
+}
+
+priv fn run(args: [str]) -> u8 needs { duckdb.Engine, std.sys.Clock, std.sys.Stdio } fails { duckdb.Error } {
+    if args.len != 23 { return 2 }
+    let db = duckdb.open_with(args[0], duckdb.Config { threads: 1 })?
+    defer duckdb.Database.close(move db)
+    let conn = db.connect()?
+    defer duckdb.Connection.close(move conn)
+    for pass in 0..2 {
+        for i in 1..23 {
+            let start = std.sys.Clock.now()
+            let count = drain(conn, args[i])?
+            let elapsed = std.sys.Clock.now() - start
+            std.sys.Stdio.write_out("$count $elapsed\n") catch { std.sys.IoError { .. } => return 1 }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { duckdb.Engine, std.sys.Host } {
+        run(std.os.args()) catch { duckdb.Error { message, .. } => {
+            std.sys.Stdio.eprintln(message)
+            1
+        } }
+    }
+}

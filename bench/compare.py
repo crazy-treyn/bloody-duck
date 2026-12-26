@@ -14,24 +14,25 @@ ROOT = Path(__file__).resolve().parents[1]
 CLIENTS = ("Blood", "Go", "Rust")
 
 
-def build(work):
+def build(work, suite="lookup"):
     os.chdir(ROOT)
     os.environ["DUCKDB_LINK"] = "shared"
     wrapper = "./scripts/with-duckdb.sh"
     libs = check_output([wrapper, "--lib-dir"], text=True).strip()
     os.environ["LD_LIBRARY_PATH"] = libs
     run(["blood", "pkg", "fetch"], check=True)
-    run([wrapper, "blood", "build", "duckbench.workloads.main", "--release",
+    entry = "workloads" if suite == "lookup" else suite
+    run([wrapper, "blood", "build", f"duckbench.{entry}.main", "--release",
          "--opt", "3", "-o", work / "Blood"], check=True)
 
-    shutil.copy("bench/lookup.go", work)
+    shutil.copy(f"bench/{suite}.go", work)
     run(["go", "mod", "init", "ducklookup"], cwd=work, check=True)
     run(["go", "get", "github.com/duckdb/duckdb-go/v2@v2.20001.0"], cwd=work, check=True)
     run(["go", "build", "-tags=duckdb_use_lib", "-o", "Go", "."], cwd=work,
         env=dict(os.environ, CGO_LDFLAGS=f"-L{libs} -lduckdb"), check=True)
 
     (work / "src").mkdir()
-    shutil.copy("bench/lookup.rs", work / "src/main.rs")
+    shutil.copy(f"bench/{suite}.rs", work / "src/main.rs")
     (work / "Cargo.toml").write_text("""[package]
 name="ducklookup"
 version="0.1.0"
