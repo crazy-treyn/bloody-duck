@@ -43,7 +43,7 @@ REQUIRED = {
     ),
     "pkg/duckdb/src/duckdb": "LICENSE duckdb_static_extension.h duckdb_v2.h",
     "pkg/sql-duckdb": "LICENSE README.md package.blood adapter.blood adapter_tests.blood",
-    "research": "architecture.md developer-experience.md",
+    "research": "architecture.md",
     "research/probe": ".gitignore lib.blood package.blood reference.c run.sh",
     "scripts": (
         "build-native.py build-windows-engine.ps1 check-abi.py compact-linux.sh measure-size.sh "

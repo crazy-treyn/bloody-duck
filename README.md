@@ -102,8 +102,6 @@ The [external application](tests/consumer/main.blood) uses all three packages wi
 
 Each branch packages one architecture so a Linux build only fetches Linux libraries. When switching targets, change the branch on all DuckDB dependencies together, run `blood pkg lock`, and review the resulting lockfile. Keep separate manifest and lock pairs for concurrent builds across targets. Blood 0.0.23 has no target selector for Git dependencies.
 
-To migrate from the old launcher, change each DuckDB dependency's Git `rev` to `branch: "pkg/linux-x64"` (or your platform branch) and its `path` to the package name, such as `"duckdb.arrow"`. Preserve the FFI and Clock grants, run `blood pkg lock` and `blood test`, then remove the old launcher from your application.
-
 ## Documentation
 
 [Quickstart](examples/quickstart/README.md) · [Native guide](docs/native-guide.md) · [Native API](docs/native-api.md) · [Adapters](docs/adapters.md) · [Browser](docs/browser.md) · [Remote data](docs/remote-data.md) · [Deployment](docs/deployment.md) · [Errors](docs/errors.md) · [Platforms](docs/platforms.md) · [Security](SECURITY.md)

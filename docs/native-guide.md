@@ -1,6 +1,6 @@
 # Native guide
 
-A step-by-step tutorial for Blood developers using the native `duckdb` package. It covers file databases, configuration, SQL execution shapes, prepared statements, transactions, chunked scans, Parquet/CSV/JSON files, progress and cancellation, parallel queries, and error handling.
+A step-by-step tutorial for Blood developers using the native `duckdb` package. It covers file databases, configuration, SQL execution shapes, prepared statements, transactions, columnar inserts, chunked scans, Parquet/CSV/JSON files, progress and cancellation, parallel queries, and error handling.
 
 This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.23 and DuckDB 2.0.1.
 
@@ -110,7 +110,7 @@ test "native guide: configure read-only and external access with open_with" {
 
 ## Run SQL and choose a result shape
 
-Pick the execution method that matches the result you expect.
+Pick the execution method that matches the result you expect. See [exact values](native-api.md#exact-values-value-hugeint-mapentry) for how DuckDB types map to Blood values.
 
 | Method | Returns | Behavior |
 | --- | --- | --- |
@@ -287,6 +287,61 @@ test "native guide: atomic writes, scoped reads, and rollback with tx" {
     }
 }
 ```
+
+## Insert columns
+
+```blood
+test "insert column slices as one statement" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE quotes(id BIGINT, price DOUBLE, item VARCHAR)")?
+        let batch = conn.column_batch([.Int64, .Float64, .Text])?
+        defer duckdb.ColumnBatch.close(move batch)
+        batch.write_i64(0, [1, 2, 3])?
+        batch.write_f64(1, [2.5, 3.0, 4.25])?
+        batch.write_text(2, ["apple", "pear", "plum"])?
+        assert conn.insert_columns("quotes", ["id", "price", "item"], mut batch)? == 3
+    }
+}
+```
+
+`exec_many` performs one prepared execution per parameter set and stops on the first failure. For larger inputs, `ColumnBatch` stages copied chunks for one atomic insert. Write every column in order with the same number of rows, up to `batch.capacity()`, then repeat for each chunk. Binding seals the batch, even if execution later fails. Close it after use. Each table or column name is one literal identifier. A dot is part of the name.
+
+- `write_buffers` accepts 8–64-bit signed and unsigned integers, 32/64-bit floats, booleans, dates, times, timestamps and decimals. Use little-endian bytes with offsets in elements. Dates are 32-bit days, times and timestamps use the 64-bit units from the matching native value type. Decimal input always uses a signed, unscaled 128-bit integer. The writer validates precision before narrowing to DuckDB's storage width.
+- `write_binary` accepts `.Text` or `.Bytes`. Pass the offsets buffer, the large-offset flag, a starting offset index, the payload and the validity bitmap and bit offset. Ordinary offsets are signed 32-bit little-endian integers, large offsets are 64-bit. Include one extra offset for the end. Text requires valid UTF-8, including after embedded NUL bytes.
+- Boolean and validity buffers use least-significant-bit-first bitmaps with independent offsets in bits. An empty validity slice means every value is valid. For sliced values the offset into the validity bitmap may differ from the offset into the data.
+
+To bound staging memory, split a large stream into batches and wrap the sequence in `conn.tx` for atomicity. Prefer `COPY` or `INSERT ... SELECT` when DuckDB can read the source directly.
+
+### Insert a nested column
+
+For lists, arrays and structs, `conn.column_tree(width, nodes)?` returns the same `ColumnBatch`. The width counts top-level columns. List all nodes in depth-first order, parent before children. Each write uses the node’s slot index. Only top-level names go to `insert_columns`.
+
+```blood
+test "insert a list column and distinguish empty from null" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TABLE samples(id BIGINT, readings BIGINT[])")?
+        let batch = conn.column_tree(2, [.Scalar(.Int64), .List, .Scalar(.Int64)])?
+        defer duckdb.ColumnBatch.close(move batch)
+        batch.write_i64(0, [1, 2, 3])?
+        batch.write_group(1, 3, [2, 0, 0], [3])?
+        batch.write_i64(2, [10, 20])?
+        assert conn.insert_columns("samples", ["id", "readings"], mut batch)? == 3
+        assert conn.scalar_i64("SELECT id FROM samples WHERE readings=[10,20]")? == 1
+        assert conn.scalar_i64("SELECT id FROM samples WHERE readings=[]")? == 2
+        assert conn.scalar_i64("SELECT id FROM samples WHERE readings IS NULL")? == 3
+    }
+}
+```
+
+`write_group(slot, count, lengths, validity)` writes the parent before you fill its children. In the example, validity byte `3` sets the first two bits. A list supplies one length per row, zero for nulls. Its single child holds the concatenated values. Use an empty lengths slice for `.Array(size)` and `.Struct(names)`. An array reserves `size` children per row and a struct reserves one position per field per row. The writer masks descendants of null parents. Supply zero lengths for any list under a masked parent. For an owned Arrow record batch, [the Arrow adapter](../pkg/arrow/README.md) builds this layout automatically.
 
 ## Read large results in chunks
 
