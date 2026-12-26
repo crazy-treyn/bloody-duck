@@ -281,13 +281,14 @@ priv fn mixed_writes(mut conn: duckdb.Connection, mut samples: Vec<Sample>)
     }
 }
 
-priv fn run_workloads() -> Vec<Sample> needs { duckdb.Engine, std.sys.Clock } fails { duckdb.Error, arrow.Error } {
+priv fn run_workloads(lookups_only: bool) -> Vec<Sample> needs { duckdb.Engine, std.sys.Clock } fails { duckdb.Error, arrow.Error } {
     let db = duckdb.open_with(":memory:", duckdb.Config { threads: 1 })?
     defer duckdb.Database.close(move db)
     let conn = db.connect()?
     defer duckdb.Connection.close(move conn)
     let samples: Vec<Sample> = []
     lookups(mut conn, mut samples)?
+    if lookups_only { return samples }
     writes(mut conn, mut samples)?
     reads(mut conn, mut samples)?
     mixed_writes(mut conn, mut samples)?
@@ -297,7 +298,12 @@ priv fn run_workloads() -> Vec<Sample> needs { duckdb.Engine, std.sys.Clock } fa
 
 pub fn main() -> u8 {
     provide { duckdb.Engine, std.sys.Host } {
-        let samples = run_workloads() catch {
+        let args = std.os.args()
+        if args.len() > 1 || (args.len() == 1 && args[0] != "lookups") {
+            std.sys.Stdio.eprintln("Expected no arguments or lookups")
+            return 2
+        }
+        let samples = run_workloads(args.len() == 1) catch {
             duckdb.Error { message, .. } => {
                 std.sys.Stdio.eprintln(message)
                 return 1

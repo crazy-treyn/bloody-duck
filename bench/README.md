@@ -1,5 +1,37 @@
 # Benchmarks
 
+## Point lookups in Blood, Go and Rust
+
+How much time does it take to fetch 64 prices by primary key? We ran the [Blood lookup workload](workloads.blood) with [duckdb-go](lookup.go) and [duckdb-rs](lookup.rs) on the same Linux machine. Each client used one connection, one DuckDB thread and the same shared DuckDB 2.0.1 library.
+
+| Client | Reuse, median | Reuse, p95 | Prepare each time, median | Prepare each time, p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Blood | 16.891 ms | 18.179 ms | 35.323 ms | 37.352 ms |
+| Go | 19.647 ms | 21.648 ms | 39.273 ms | 46.922 ms |
+| Rust | 17.428 ms | 18.359 ms | 34.889 ms | 36.451 ms |
+
+Times include binding a BIGINT key, executing the query, reading a BIGINT result and checking it against the expected price. The **prepare each time** path also prepares and closes a statement for every lookup. The **reuse** path prepares once before timing. The database, table and index are created before timing.
+
+```sql
+CREATE TABLE catalog(id BIGINT PRIMARY KEY, price BIGINT);
+INSERT INTO catalog SELECT i, i * 7 + 9 FROM range(8192) t(i);
+SELECT price FROM catalog WHERE id = ?;
+```
+
+Each batch uses the same 64 keys, `(127 * i + 61) % 8192` for `i` from 0 through 63. Blood uses its scalar helpers, Go uses `database/sql` with a dedicated connection and `QueryRowContext().Scan()`, and Rust uses `Statement::query_row`. The timings include each driver's result handling and the shared engine's work. They cover warm, in-memory point lookups only. Scans, joins, concurrent queries, bulk writes and file access can behave differently.
+
+### Reproduce the comparison
+
+On Linux x86-64, install the [native build tools](../README.md#build-from-source), Python 3.9+, Go with cgo, Rust with Cargo and a C compiler. Run from the repository root. Choose an available logical CPU in place of 2, or omit `BENCH_CPU` to let Linux schedule the clients.
+
+```sh
+BENCH_CPU=2 python3 bench/compare.py
+```
+
+The [runner](compare.py) downloads dependencies, builds release binaries and checks with `ldd` that all three load the pinned engine. It runs all six client orderings sequentially, starting a fresh process for each client. Each process alternates which path runs first, discards three warmups per path and records 24 batches per path. The table reports the median and nearest-rank p95 across 144 batches per cell. The runner writes nanoseconds per batch to `build/lookup-ns.json`. Compare with the [recorded samples](lookup-ns.json).
+
+Recorded on an Intel Core i7-10610U running Linux, pinned to logical CPU 2, with Blood 0.0.23, Go 1.27.5 ([duckdb-go v2.20001.0](https://github.com/duckdb/duckdb-go/releases/tag/v2.20001.0)) and Rust 1.100.1 ([duckdb-rs v1.20001.0](https://github.com/duckdb/duckdb-rs/releases/tag/v1.20001.0)). The runner pins the client versions. Transitive dependencies can change between builds.
+
 ## Compile and edit times
 
 Run [compile.py](compile.py) on Linux x86-64 with the project's build dependencies, Python 3 and binutils. The default runs three trials for each profile. A shorter invocation focuses on the static development loop.

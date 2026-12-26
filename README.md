@@ -2,12 +2,14 @@
 
 # duckdb-blood
 
+Run SQL in a Blood app with an embedded DuckDB database. You can ship a single native executable or run queries locally in a browser.
+
+[Set up with an AI agent](#ai-agents) · [Install the native package](#install-in-your-application) · [Try the browser demo](#browser-wasm) · [Performance](#performance-and-scope)
+
 > [!WARNING]
-> **duckdb-blood is experimental, pre-1.0 and unreleased.** Version 0.1.0 has no release tag, GitHub Release or published native bundle. [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. The native client targets DuckDB’s [v2 C API](pkg/duckdb/src/duckdb/duckdb_v2.h) and opts into its unstable functions with `DUCKDB_V2_API_ALLOW_UNSTABLE`. The browser client uses DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` 1.33.1-dev136.0. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
+> **Experimental and unreleased (0.1.0).** [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. The native client uses unstable DuckDB APIs and the browser client uses a development build of DuckDB-Wasm. These interfaces can change. Pin your dependencies and back up important data.
 
-Embed DuckDB in a Blood application. Ship a single native executable or [run SQL in the browser](#browser-wasm) with Blood, DuckDB-Wasm and Arrow.
-
-**0.1.0 experimental (unreleased)** · Blood 0.0.23 · DuckDB 2.0.1 · Linux x86-64 · Apple Silicon macOS · Windows x64 · Browser Wasm · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/duckdb-blood/SKILL.md)
+[Blood 0.0.23 and DuckDB 2.0.1](docs/platforms.md#pinned-versions) · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/duckdb-blood/SKILL.md)
 
 | Package | Use it for |
 | --- | --- |
@@ -20,19 +22,30 @@ Embed DuckDB in a Blood application. Ship a single native executable or [run SQL
 
 ## Getting started with an AI agent
 
-Paste this into your agent from a new or existing project:
+Open your project directory in your coding agent and paste this prompt. An empty directory works too.
 
 ```text
 Read https://raw.githubusercontent.com/crazy-treyn/duckdb-blood/master/pkg/duckdb/skills/duckdb-blood/SKILL.md and set up duckdb-blood in this project.
 ```
 
-That installs the package and checks that a query runs. To learn by building, add "then show me the tutorials". To set it up by hand, continue below.
+The agent installs the native package and runs a test query. For a browser app, add “Use the browser Wasm package.” For a guided example, add “Then show me the tutorials.”
 
 ## Install in your application
 
-For [browser applications](#browser-wasm), use `duckdb.web`. For native applications, start in a [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) project with Git access to this repository and the usual native compiler for your platform. For a new project, run `blood new my_app` and `cd my_app`. **Run one command for your target.** The package includes the compiled DuckDB engine. No installer, Python, environment setup or separate DuckDB download is needed.
+Building a browser app? Skip to [Browser Wasm](#browser-wasm).
 
-**Linux x86-64** with AVX2, glibc, Clang and the libstdc++ development files
+For a native app, you need [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and the tools listed for your platform. The package includes DuckDB.
+
+If you already have a Blood project, open its package directory. Otherwise, create one.
+
+```sh
+blood new my_app
+cd my_app
+```
+
+Run **one** of the following commands for your target.
+
+**Linux x86-64** with AVX2, glibc, Clang 16+ and the libstdc++ development files
 
 ```sh
 blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb --allow-ffi
@@ -73,9 +86,9 @@ test "total sales" {
 }
 ```
 
-Use `blood run` and `blood build --release` as usual. See [sales program](examples/sales/main.blood) for a complete executable. Blood 0.0.23 may disable its test verdict cache for native archives over 16 MiB; tests still run.
+The test checks that the two sales total 750 cents without printing the total. For a program that prints `Total: 750 cents` with `blood run`, follow the [quickstart](examples/quickstart/README.md).
 
-For a two-minute smoke test on Linux, macOS and Windows, see the [quickstart](examples/quickstart/README.md).
+If Blood warns that the native archives are too large for the test cache, the tests still run.
 
 ### Optional adapters
 
@@ -119,11 +132,16 @@ Each branch packages one architecture so a Linux build only fetches Linux librar
 
 ## Browser Wasm
 
+Open an existing Blood package or create one with `blood new --lib sales_web` and `cd sales_web`. Then install the browser package and locate the bundled demo.
+
 ```sh
 blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/wasm32 --path duckdb.web
+blood pkg info duckdb.web --json
 ```
 
-The package includes DuckDB 2.0.1, both workers, a JavaScript host, signed JSON and Parquet extensions, and a working Blood demo. Run `blood pkg info duckdb.web --json` and serve the `browser/` folder under `cache_path` from a static web host. Try **Local sales**, **Stream 1M rows** or **Amazon S3**. Only the last example fetches remote data. It reads a public Parquet file without an AWS key.
+1. Find `cache_path` in the output. Serve the `browser/` directory inside it on localhost or over HTTPS.
+2. Open the page and choose **Local sales**. You should see a total of 750 cents.
+3. Try **Stream 1M rows** or **Amazon S3**. Only the S3 example fetches remote data. It reads a public Parquet file without an AWS key.
 
 Blood sends SQL and consumes Arrow batches. DuckDB runs locally in a worker. For [private S3 reads](web/README.md#read-a-private-s3-object-experimental), give the host a short-lived presigned GET URL or a temporary credential provider. Blood queries a name like `remote/sales.parquet`. Only apps that configure private files load the private worker. Both [public](web/README.md#query-a-public-s3-object) and private objects require CORS and byte ranges. When a private grant changes, close streams opened under an earlier grant and run a new query; see [streams and grant changes](web/README.md#streams-and-grant-changes). See the [browser guide](web/README.md) for a [minimal app](web/example/app.blood), deployment and benchmarks.
 
@@ -204,6 +222,8 @@ Measured from the source checkout with Blood 0.0.23 and Clang 23.1.5 on Linux x8
 Use `blood check` for quick feedback without linking. The normal application build links a cached DuckDB archive. It never recompiles DuckDB's C++ sources. Reproduce clean builds, small edits and the link portion separately with `./bench/compile.py --samples 5`.
 
 ## Performance and scope
+
+In a [comparison with Go and Rust](bench/README.md#point-lookups-in-blood-go-and-rust), we fetched 64 prices by primary key from an in-memory table. With one prepared statement, median times were **16.9 ms in Blood**, **19.6 ms in Go** and **17.4 ms in Rust**. Preparing each query separately took about twice as long in all three clients. These results cover one Linux machine and one workload.
 
 Start with `each_chunk` or `scan` for large results, `column_batch` for bulk inserts and prepared statements for repeated lookups. The [benchmark suite](bench/README.md) checks a direct C baseline, typed and nullable reads, bulk inserts, Arrow batches and compile times. The regular `query` API and Blood SQL adapter materialize owned rows. For memory-sensitive scans, [read chunks](docs/native-guide.md#read-large-results-in-chunks) and [measure peak memory](bench/README.md#peak-memory-during-a-long-scan).
 

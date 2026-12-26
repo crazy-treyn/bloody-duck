@@ -5,18 +5,18 @@ description: Embed DuckDB in Blood applications. Use for duckdb, duckdb.sql, duc
 
 # DuckDB for Blood
 
-Use `duckdb` for native apps. For browser Wasm, [skip to duckdb.web](#browser-wasm). This experimental client targets Blood 0.0.23 and DuckDB 2.0.1. Native code uses the unstable v2 C API. Respect the app’s pins.
-
-Start in the app package. Check `blood --version`, `package.blood`, the enclosing `workspace.blood` if present, and `package.lock`. On a fresh checkout run `blood pkg fetch`. To inspect installed APIs use `blood pkg info duckdb --json` (substitute the adapter name as needed). Read the README and public definitions under `cache_path` (`src/` for native and web, package root for SQL and Arrow). Keep edits outside the cache.
+Use `duckdb` for native apps and `duckdb.web` for browser Wasm. This experimental client targets Blood 0.0.23 and DuckDB 2.0.1. Native code uses the unstable v2 C API.
 
 ## Setup and tutorials
 
-**If asked to set up**, do only this:
+When the user asks for setup, follow these steps.
 
-1. If `blood` is missing, point the user to [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23). Create an app only if the directory has none.
-2. Add the package for the target using the [native](#native-quickstart) or [browser](#browser-wasm) steps. Default to native.
-3. Verify it. For native, run the quickstart test with `blood test`. In an existing app, remove the test afterward unless the user wants it.
-4. Report the result. Mention that tutorials are available and offer to install this skill in the project.
+1. Check `blood --version`. If Blood is missing, point the user to [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23).
+2. In an existing app, check `package.blood`, any enclosing `workspace.blood` and `package.lock`. Respect the project's pins. Run `blood pkg fetch` on a fresh checkout.
+3. Follow the [native quickstart](#native-quickstart) unless the project or request targets [browser Wasm](#browser-wasm). Create a project only if there isn't one. Add only missing packages, including any [requested native adapters](#optional-native-adapters).
+4. Run the check for that target and report what passed or failed. Offer tutorials and ask whether to install this skill in the project.
+
+To inspect an installed package, run `blood pkg info duckdb --json` and substitute the package name for `duckdb` as needed. Read its README and public definitions under `cache_path` (`src/` for native and web, package root for SQL and Arrow). Keep edits outside the cache.
 
 To install the skill, copy `skills/duckdb-blood/` from the package's `cache_path` into `.agents/skills/` (Codex) or `.claude/skills/` (Claude Code) and make the copy writable. Blood's language skill is in `~/.blood/default/share/skill`.
 
@@ -39,7 +39,12 @@ For a new app run `blood new my_app` then `cd my_app`. If the driver is missing,
 | macOS 15+ Apple Silicon, Xcode Command Line Tools | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/macos-arm64 --path duckdb --allow-ffi` |
 | Windows x64, AVX2, Clang 16+, LLD, MSVC and Windows SDK in x64 Developer PowerShell | `blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path duckdb --allow-ffi` |
 
-The `duckdb` namespace is available directly. Paste this below the app’s namespace in `main.blood` and run `blood test`. Provide the engine in the test or entry point. Close each linear handle exactly once with `defer` immediately after opening it.
+Use `duckdb` directly without an import. Provide `{ duckdb.Engine }` in the test or entry point. Close each linear handle exactly once with `defer` immediately after opening it.
+
+- **New app.** Paste the example below the namespace in `main.blood`.
+- **Existing app.** Put both `order_count` and the test in a new temporary `*_tests.blood` file in the app’s source directory. Use the app’s namespace.
+
+Run `blood test -k "bind an order and read it back"` and confirm the test ran and passed. In an existing app, remove the temporary file unless the user wants to keep it.
 
 ```blood
 priv fn order_count(conn: duckdb.Connection, customer: str) -> i64 needs { duckdb.Engine } fails { duckdb.Error } {
@@ -209,19 +214,27 @@ Run `blood test` (include empty, NULL and rollback cases as relevant), then `blo
 
 ## Browser Wasm
 
-Use Clang with WebAssembly support and `wasm-ld`. Keep the client, workers and DuckDB-Wasm assets at one revision (here `@duckdb/duckdb-wasm` 1.33.1-dev136.0).
+Keep the client, workers and DuckDB-Wasm assets at one revision (here `@duckdb/duckdb-wasm` 1.33.1-dev136.0). Building Wasm requires Clang with WebAssembly support and `wasm-ld`.
+
+For a new project, run `blood new --lib sales_web` and `cd sales_web`. For an existing app, work in its package directory. Skip `blood pkg add` if `duckdb.web` is already installed.
 
 ```sh
-blood new --lib sales_web
-cd sales_web
 blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/wasm32 --path duckdb.web
 blood pkg info duckdb.web --json
 ```
 
-1. Copy the contents of `cache_path/browser/` into `site/` including workers and `NOTICE.txt`. Replace `lib.blood` with `starter/app.blood` from the same package. Keep the generated dependency without `--allow-ffi`. Add `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` to the app manifest.
+**Existing app.** Preserve the app's source and site files. Serve `cache_path/browser/` on localhost with same-origin workers and `application/wasm`. Open `/sales.html` and check for `Revenue: 750 cents`. This verifies the packaged demo. Run the app's own checks separately and report which you ran.
+
+**New starter project**
+
+1. Copy the contents of `cache_path/browser/` into `site/`, including workers and `NOTICE.txt`. Replace only the newly generated `lib.blood` with `cache_path/starter/app.blood`. Keep the dependency without `--allow-ffi`. Add `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` to the app manifest.
 2. Run `blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm`. Serve `site/` on localhost or HTTPS with same-origin workers and `application/wasm`. Verify `/sales.html` shows `Revenue: 750 cents` in a browser.
-3. Follow the [browser guide](https://github.com/crazy-treyn/duckdb-blood/blob/master/docs/browser.md) for custom apps. Import `loadApplication` and `attach` from `./engine.js`. Use one `duckdb.web.Client` per host. After enqueueing work, `await host.drain()`. Handle `client.complete` and `.Failed` in Blood. Consume `.Result` and `.Batch` bytes inside the callback. Request one batch per `next` until `.End` or close early. Close the host before dropping the app handle.
-4. Use `exec` or `exec_prepared` for writes without output. Check transaction state before retrying after delivery failure. For `insert_arrow` match names in table order or stage and insert `BY NAME`.
+
+**Custom apps.** Follow the [browser guide](https://github.com/crazy-treyn/duckdb-blood/blob/master/docs/browser.md).
+
+- Import `loadApplication` and `attach` from `./engine.js`. Use one `duckdb.web.Client` per host. After enqueueing work, `await host.drain()`.
+- Handle `client.complete` and `.Failed` in Blood. Consume `.Result` and `.Batch` bytes inside the callback. Request one batch per `next` until `.End` or close early. Close the host before dropping the app handle.
+- Use `exec` or `exec_prepared` for writes without output. Check transaction state before retrying after delivery failure. For `insert_arrow` match names in table order or stage and insert `BY NAME`.
 
 ### Remote Parquet in the browser
 

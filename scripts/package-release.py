@@ -19,7 +19,7 @@ REQUIRED = {
     ".": ".gitattributes .gitignore README.md RELEASING.md SECURITY.md CONTRIBUTING.md CHANGELOG.md LICENSE workspace.blood package.lock",
     ".github/workflows": "browser.yml native.yml",
     "assets": "icon.svg",
-    "bench": "README.md compile.py main.blood native.c package.blood run.sh streaming.py workloads.blood workloads.sh",
+    "bench": "README.md compare.py lookup.go lookup.rs lookup-ns.json compile.py main.blood native.c package.blood run.sh streaming.py workloads.blood workloads.sh",
     "docs": (
         "adapters.md browser.md deployment.md errors.md native-api.md "
         "native-guide.md platforms.md remote-data.md"
@@ -99,7 +99,7 @@ def sources():
                 if name == "AGENTS.md":
                     continue
                 if name == "LICENSE" or name.endswith((
-                    ".md", ".blood", ".blood.in", ".c", ".h", ".py", ".sh", ".ps1", ".svg", ".yml", ".yaml", "-clang",
+                    ".md", ".go", ".rs", ".blood", ".blood.in", ".c", ".h", ".py", ".sh", ".ps1", ".svg", ".yml", ".yaml", "-clang",
                     ".js", ".mjs", ".html", ".css", ".json", ".lock",
                 )):
                     raise SystemExit(f"Source outside the release allowlist: {path}")
