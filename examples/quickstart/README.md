@@ -1,6 +1,6 @@
 # Quickstart
 
-A two-minute native smoke test for DuckDB for Blood on Linux, macOS and Windows. It opens an in-memory database, prints the DuckDB version, inserts two rows with bound parameters, sums them and prints the result.
+Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an in-memory database, prints the DuckDB version, inserts two rows with bound parameters, sums them and prints the result.
 
 ## Steps
 
@@ -21,19 +21,19 @@ A two-minute native smoke test for DuckDB for Blood on Linux, macOS and Windows.
    **Linux x86-64**
 
    ```sh
-   blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb --allow-ffi
+   blood pkg add github:crazy-treyn/bloody-duck --branch pkg/linux-x64 --path duckdb --allow-ffi
    ```
 
    **macOS 15+ on Apple Silicon**
 
    ```sh
-   blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/macos-arm64 --path duckdb --allow-ffi
+   blood pkg add github:crazy-treyn/bloody-duck --branch pkg/macos-arm64 --path duckdb --allow-ffi
    ```
 
    **Windows x64** (x64 Developer PowerShell)
 
    ```powershell
-   blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path duckdb --allow-ffi
+   blood pkg add github:crazy-treyn/bloody-duck --branch pkg/windows-x64 --path duckdb --allow-ffi
    ```
 
    Commit `package.blood` and `package.lock` so new checkouts can restore the same revision with `blood pkg fetch`. Each lock selects one platform.
@@ -51,7 +51,7 @@ A two-minute native smoke test for DuckDB for Blood on Linux, macOS and Windows.
    ```text
    DuckDB version: v2.0.1
    Total: 750 cents
-   duckdb-blood OK
+   Bloody Duck OK
    ```
 
 The Linux x86-64 steps were verified with Blood 0.0.23 on Linux x86-64. The macOS and Windows steps follow the documented commands in the project README and have not yet been run on a desktop Mac or Windows 10/11 machine.

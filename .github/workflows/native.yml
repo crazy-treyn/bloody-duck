@@ -1,4 +1,4 @@
-name: Native DuckDB examples
+name: Bloody Duck native
 on:
   pull_request:
   workflow_dispatch:

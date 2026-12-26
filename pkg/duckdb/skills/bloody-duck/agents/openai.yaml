@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bloody Duck"
+  short_description: "Use DuckDB in Blood with native, Wasm, SQL and Arrow APIs"
+  default_prompt: "Use $bloody-duck to add an embedded DuckDB query to this Blood application and verify it with a test."

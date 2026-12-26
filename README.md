@@ -1,15 +1,15 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# duckdb-blood
+# Bloody Duck
 
-Run SQL in a Blood app with an embedded DuckDB database. You can ship a single native executable or run queries locally in a browser.
+**DuckDB for Blood.** Embed DuckDB in a single native executable or run SQL locally in the browser.
 
 [Set up with an AI agent](#ai-agents) · [Install the native package](#install-in-your-application) · [Try the browser demo](#browser-wasm) · [Performance](#performance-and-scope)
 
 > [!WARNING]
 > **Experimental and unreleased (0.1.0).** [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. The native client uses unstable DuckDB APIs and the browser client uses a development build of DuckDB-Wasm. These interfaces can change. Pin your dependencies and back up important data.
 
-[Blood 0.0.23 and DuckDB 2.0.1](docs/platforms.md#pinned-versions) · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/duckdb-blood/SKILL.md)
+[Blood 0.0.23 and DuckDB 2.0.1](docs/platforms.md#pinned-versions) · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/bloody-duck/SKILL.md)
 
 | Package | Use it for |
 | --- | --- |
@@ -25,7 +25,7 @@ Run SQL in a Blood app with an embedded DuckDB database. You can ship a single n
 Open your project directory in your coding agent and paste this prompt. An empty directory works too.
 
 ```text
-Read https://raw.githubusercontent.com/crazy-treyn/duckdb-blood/master/pkg/duckdb/skills/duckdb-blood/SKILL.md and set up duckdb-blood in this project.
+Read https://raw.githubusercontent.com/crazy-treyn/bloody-duck/master/pkg/duckdb/skills/bloody-duck/SKILL.md and set up Bloody Duck in this project.
 ```
 
 The agent installs the native package and runs a test query. For a browser app, add “Use the browser Wasm package.” For a guided example, add “Then show me the tutorials.”
@@ -48,19 +48,19 @@ Run **one** of the following commands for your target.
 **Linux x86-64** with AVX2, glibc, Clang 16+ and the libstdc++ development files
 
 ```sh
-blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb --allow-ffi
+blood pkg add github:crazy-treyn/bloody-duck --branch pkg/linux-x64 --path duckdb --allow-ffi
 ```
 
 **macOS 15+ on Apple Silicon** with the Xcode Command Line Tools
 
 ```sh
-blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/macos-arm64 --path duckdb --allow-ffi
+blood pkg add github:crazy-treyn/bloody-duck --branch pkg/macos-arm64 --path duckdb --allow-ffi
 ```
 
 **Windows x64** with AVX2, LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK, in an x64 Developer PowerShell
 
 ```powershell
-blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/windows-x64 --path duckdb --allow-ffi
+blood pkg add github:crazy-treyn/bloody-duck --branch pkg/windows-x64 --path duckdb --allow-ffi
 ```
 
 CI exercises Windows on Windows Server only. Windows 10/11 desktop is not yet verified.
@@ -97,14 +97,14 @@ The driver works by itself. Use the **same package branch** as the driver for ea
 For [Arrow](pkg/arrow/README.md), add the adapter. Blood resolves its Arrow dependency automatically.
 
 ```sh
-blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb.arrow --allow-ffi
+blood pkg add github:crazy-treyn/bloody-duck --branch pkg/linux-x64 --path duckdb.arrow --allow-ffi
 ```
 
 For [typed SQL](pkg/sql-duckdb/README.md), grant `Clock` to Blood SQL and its adapter.
 
 ```sh
 blood pkg add sql --caps Clock
-blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/linux-x64 --path duckdb.sql --allow-ffi --caps Clock
+blood pkg add github:crazy-treyn/bloody-duck --branch pkg/linux-x64 --path duckdb.sql --allow-ffi --caps Clock
 ```
 
 **Adding an adapter later** requires the same Git commit as the driver. If the branch has advanced, `blood pkg update` refreshes all branch dependencies together. Review the resulting lockfile before adding the adapter. To keep the installed version, get `source.commit` from `blood pkg info duckdb --json`. Use that same full SHA in `rev: "…"` in place of each DuckDB `branch` in `package.blood`, run `blood pkg lock`, and replace `--branch pkg/linux-x64` with `--rev <SHA>` in the commands above.
@@ -135,7 +135,7 @@ Each branch packages one architecture so a Linux build only fetches Linux librar
 Open an existing Blood package or create one with `blood new --lib sales_web` and `cd sales_web`. Then install the browser package and locate the bundled demo.
 
 ```sh
-blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/wasm32 --path duckdb.web
+blood pkg add github:crazy-treyn/bloody-duck --branch pkg/wasm32 --path duckdb.web
 blood pkg info duckdb.web --json
 ```
 

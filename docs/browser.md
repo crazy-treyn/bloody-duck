@@ -11,7 +11,7 @@ This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0
 ```sh
 blood new --lib sales_web
 cd sales_web
-blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/wasm32 --path duckdb.web
+blood pkg add github:crazy-treyn/bloody-duck --branch pkg/wasm32 --path duckdb.web
 blood pkg info duckdb.web --json
 ```
 

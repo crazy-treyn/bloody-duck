@@ -110,7 +110,7 @@ priv fn seed_file(path: str) needs { Engine } fails { Error } {
 
 test "closing and reopening a database preserves committed rows" {
     provide { Engine, std.sys.SystemEnv, std.sys.SystemFs } {
-        let tmp = std.r#test.TempDir.with_prefix("duckdb-blood")?
+        let tmp = std.r#test.TempDir.with_prefix("bloody-duck")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = std.path.join(std.r#test.TempDir.path(tmp), "shop's data.duckdb")
         seed_file(path)?

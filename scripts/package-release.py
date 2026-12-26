@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.1.0"
-NAME = f"duckdb-blood-{VERSION}"
+NAME = f"bloody-duck-{VERSION}"
 
 # Require a complete checkout, even when packaging before the first Git commit.
 REQUIRED = {
@@ -32,8 +32,8 @@ REQUIRED = {
         "nested_read_tests.blood nested_write_tests.blood view_tests.blood"
     ),
     "pkg/duckdb": "LICENSE README.md package.blood DuckDB-THIRD-PARTY-NOTICES.txt",
-    "pkg/duckdb/skills/duckdb-blood": "SKILL.md",
-    "pkg/duckdb/skills/duckdb-blood/agents": "openai.yaml",
+    "pkg/duckdb/skills/bloody-duck": "SKILL.md",
+    "pkg/duckdb/skills/bloody-duck/agents": "openai.yaml",
     "pkg/duckdb/src": (
         "arrow.c arrow_bridge.blood bridge.c bridge.h bulk.blood bulk.c client.blood columns.c control.blood "
         "describe.blood engine.blood extensions.blood json.c nested.blood nested.c params.c "

@@ -108,7 +108,7 @@ class Installation(unittest.TestCase):
         mount = self.app / self.info("duckdb")["cache_path"]
         self.assertFalse((mount / "tools").exists())
         self.assertFalse(any(p.suffix in {".py", ".sh", ".ps1"} for p in mount.rglob("*")))
-        skill = "skills/duckdb-blood/SKILL.md"
+        skill = "skills/bloody-duck/SKILL.md"
         self.assertEqual((mount / skill).read_bytes(), (ROOT / "pkg/duckdb" / skill).read_bytes())
 
         self.assertEqual(self.blood("run"), "Revenue: 750 cents\n")

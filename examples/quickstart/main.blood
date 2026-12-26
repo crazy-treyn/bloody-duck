@@ -13,7 +13,7 @@ priv fn report() -> str needs { duckdb.Engine } fails { duckdb.Error } {
     let _ = conn.exec("CREATE TABLE sales(cents BIGINT)")?
     let _ = conn.exec_params("INSERT INTO sales VALUES (?), (?)", [.Int(250), .Int(500)])?
     let total = conn.scalar_i64("SELECT sum(cents)::BIGINT FROM sales")?
-    "DuckDB version: $version\nTotal: $total cents\nduckdb-blood OK\n"
+    "DuckDB version: $version\nTotal: $total cents\nBloody Duck OK\n"
 }
 
 pub fn main() -> u8 {

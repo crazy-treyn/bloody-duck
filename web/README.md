@@ -1,4 +1,4 @@
-# DuckDB for Blood in a browser
+# Bloody Duck in a browser
 
 > [!WARNING]
 > Experimental. This package targets Blood 0.0.23 and the DuckDB-Wasm 2.0.1 engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. The host uses version-specific worker methods. Keep the client, engine, workers and extensions at one revision.
@@ -13,7 +13,7 @@ For full reference documentation, see:
 ## Try it
 
 ```sh
-blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/wasm32 --path duckdb.web
+blood pkg add github:crazy-treyn/bloody-duck --branch pkg/wasm32 --path duckdb.web
 blood pkg info duckdb.web --json
 ```
 

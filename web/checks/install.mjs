@@ -51,7 +51,7 @@ const info = (app) => JSON.parse(blood(app, 'pkg', 'info', name, '--json'))
 try {
   let source, commit
   if (process.argv.length === 3 && /^[a-f0-9]{40}$/.test(process.argv[2])) {
-    source = 'github:crazy-treyn/duckdb-blood'
+    source = 'github:crazy-treyn/bloody-duck'
     commit = process.argv[2]
   } else {
     if (process.argv.length !== 2) throw Error('Expected no args or a full published package commit')

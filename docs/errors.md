@@ -1,6 +1,6 @@
 # Errors and troubleshooting
 
-A reference of actual error messages and failure codes across duckdb-blood, grouped by symptom, with triggers and fixes. Use it when debugging native, adapter, or browser failures.
+Find Bloody Duck error messages and failure codes by symptom, with causes and fixes for native apps, adapters and browser apps.
 
 This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.23 and DuckDB 2.0.1.
 

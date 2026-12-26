@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const build = join(root, 'build')
 const output = join(build, 'web')
-const name = 'duckdb-blood-0.1.0-browser.zip'
+const name = 'bloody-duck-0.1.0-browser.zip'
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
 const revision = process.argv[2] || 'master'
@@ -81,7 +81,7 @@ try {
   }
   await source('web/example/app.blood', 'duckdb.web/starter/app.blood')
   for (const name of ['SKILL.md', 'agents/openai.yaml']) {
-    await source('pkg/duckdb/skills/duckdb-blood/' + name, 'duckdb.web/skills/duckdb-blood/' + name)
+    await source('pkg/duckdb/skills/bloody-duck/' + name, 'duckdb.web/skills/bloody-duck/' + name)
   }
   for (const file of [
     'package.blood',

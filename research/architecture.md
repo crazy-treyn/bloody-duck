@@ -1,4 +1,4 @@
-# Embedded DuckDB for Blood
+# Bloody Duck architecture
 
 The driver owns a DuckDB 2.0.1 engine in the application process. The default build links DuckDB into a Blood 0.0.23 executable on Linux x86-64 with glibc, Apple Silicon macOS or Windows x64. [Building an application](../README.md) uses the precompiled release archives. No database server or engine compilation is required.
 

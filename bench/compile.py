@@ -125,7 +125,7 @@ def main():
     profiles = ["dev", "release"] if args.profile == "both" else [args.profile]
     env = dict(os.environ, LC_ALL="C")
     env.pop("BLOOD_DB", None)
-    with TemporaryDirectory(prefix="duckdb-blood-compile-") as scratch:
+    with TemporaryDirectory(prefix="bloody-duck-compile-") as scratch:
         work = Path(scratch).resolve()
         prepare(work, env, modes)
         print(f"sales.main, {args.samples} trials per row, seconds, link included in total")

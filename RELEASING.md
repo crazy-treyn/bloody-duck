@@ -16,19 +16,19 @@ python3 scripts/package-client.py --test --source "$(git rev-parse HEAD)" -o bui
 
 Use a clean checkout at the full commit named by `--source`. The builder checks every source byte against that commit. Choose `--target` when assembling a tree for a different host. Supply an existing directory with `--libraries PATH` or set `DUCKDB_BLOOD_LIBRARIES` to use prebuilt archives. Only the exact filenames and SHA-256 digests in [client-libraries.json](scripts/client-libraries.json) are accepted. The builder checks the Git file and Blood package size limits. The native test mode is for the matching host. It runs the distribution workspace and [fresh Git installs](tests/installation.py) before copying any files into the output tree.
 
-The workflow checks out [the pinned native inputs](https://github.com/crazy-treyn/duckdb-blood/tree/0c1d2306d61a80d1d39a3913bd5be3dc44f6bf81) with sparse checkout. To reuse them locally, fetch that commit, extract the target subdirectory with `git archive` into a separate directory, and pass that target directory to `--libraries`.
+The workflow checks out [the pinned native inputs](https://github.com/crazy-treyn/bloody-duck/tree/0c1d2306d61a80d1d39a3913bd5be3dc44f6bf81) with sparse checkout. To reuse them locally, fetch that commit, extract the target subdirectory with `git archive` into a separate directory, and pass that target directory to `--libraries`.
 
 - **Linux x64** uses the pinned static archives. [compact-linux.sh](scripts/compact-linux.sh) uses LLVM tools to shorten redundant ELF section names, strip unused local symbols and remove stale address-significance metadata. Different LLVM versions can produce different archive indexes. Use the published inputs or repeat the binary verification before updating pins.
 - **macOS arm64** uses the four original static archives from DuckDB.
 - **Windows x64** needs a separate build when updating DuckDB. Run the manual native workflow with `windows-engine`. [build-windows-engine.ps1](scripts/build-windows-engine.ps1) verifies the upstream source tarball and builds the core, core functions, Parquet and JSON with the same DLL C runtime as Blood. Verify the workflow artifact digest, extract the four libraries into an empty directory, then run `python3 scripts/repack_windows.py INPUT NEW_OUTPUT`. It verifies that the x64 COFF objects and the symbols in each output archive still match the input.
 
-The Windows 2.0.1 [engine build](https://github.com/crazy-treyn/duckdb-blood/actions/runs/51656223242) produced SHA-256 `1b757daafa0a6919536c63d0bb1df7c58577228b6810bc0181b1f54de2c9ccbb` before repacking.
+The Windows 2.0.1 [engine build](https://github.com/crazy-treyn/bloody-duck/actions/runs/51656223242) produced SHA-256 `1b757daafa0a6919536c63d0bb1df7c58577228b6810bc0181b1f54de2c9ccbb` before repacking.
 
 For an engine update, verify the DuckDB license and third-party notices against the pinned upstream source. Keep the native checksums, vendored headers and library version checks in sync. Publish only the prepared trees, preserving the layout, previous package commits and binary attributes, and verify each branch from a fresh application. Check that both optional adapters and the driver resolve to the same revision.
 
 ## Native binary bundles
 
-Use the [manual GitHub Actions build](.github/workflows/native.yml) to prepare the sales example for Linux, Apple Silicon macOS or Windows x64. In Actions select **Native DuckDB examples**, then **Run workflow**. Choose a trusted revision and one platform, `both` for macOS and Windows, or `all` for all three. A run uses standard hosted runners and keeps successful artifacts for 14 days. It does not publish a GitHub Release.
+To prepare the sales example for Linux, Apple Silicon macOS or Windows x64, open the [native workflow](https://github.com/crazy-treyn/bloody-duck/actions/workflows/native.yml) and select **Run workflow**. Choose a trusted revision and one platform, `both` for macOS and Windows, or `all` for all three. A run uses standard hosted runners and keeps successful artifacts for 14 days. It does not publish a GitHub Release.
 
 For a local build, use a native [development environment](README.md#build-from-source) with Blood 0.0.23 installed from the official archive. Keep the compiler's license and notice files in the installation. Run `python3 scripts/build-native.py` from Linux or macOS, or `python scripts/build-native.py` from an x64 Developer PowerShell on Windows. This builds for the current machine.
 
@@ -59,7 +59,7 @@ npm run package -- "$(git rev-parse HEAD)"
 npm run test:install
 ```
 
-`npm run build` builds the static demo and test fixtures under `build/web/`. `npm run package` rebuilds and stages only the reviewed files, with checksums and [third-party notices](web/notices/README.md). Supply the full Git revision to enforce clean source and pin the package guide. Omit it only for local experiments or an unpacked source archive. Verify the hash of `build/duckdb-blood-0.1.0-browser.zip` and its extracted `SHA256SUMS`, including both workers, before distribution. `npm test` runs the Node unit checks and the offline browser suite with synthetic private grants. `npm run test:node` runs the Node unit checks alone; `npm run test:presigned` runs the live signed-link check described below.
+`npm run build` builds the static demo and test fixtures under `build/web/`. `npm run package` rebuilds and stages only the reviewed files, with checksums and [third-party notices](web/notices/README.md). Supply the full Git revision to enforce clean source and pin the package guide. Omit it only for local experiments or an unpacked source archive. Verify the hash of `build/bloody-duck-0.1.0-browser.zip` and its extracted `SHA256SUMS`, including both workers, before distribution. `npm test` runs the Node unit checks and the offline browser suite with synthetic private grants. `npm run test:node` runs the Node unit checks alone; `npm run test:presigned` runs the live signed-link check described below.
 
 Use the workflow's pinned Playwright container, or install matching browser dependencies locally. These commands run from `web/` after the installation check.
 
@@ -122,7 +122,7 @@ Use the toolchain listed in the [README](README.md), including Git, binutils and
 
 ```sh
 ./scripts/verify-release.sh
-(cd build && sha256sum --check duckdb-blood-0.1.0.tar.gz.sha256)
+(cd build && sha256sum --check bloody-duck-0.1.0.tar.gz.sha256)
 ```
 
 The verifier builds a deterministic source archive, unpacks it into a clean directory, rebuilds it byte-for-byte and runs the checks below from that copy. It compares the working sources again before placing the archive and checksum in `build/`. The gate never tags, commits or publishes the project. For a packaging-only dry run use `./scripts/package-release.py /path/to/output`.

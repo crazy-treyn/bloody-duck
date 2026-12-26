@@ -1,4 +1,4 @@
-# Contributing
+# Contributing to Bloody Duck
 
 Development happens on `master`. Keep pull requests small and include tests and documentation for behavior changes.
 

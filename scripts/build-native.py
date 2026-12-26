@@ -64,7 +64,7 @@ def inspect(exe):
 
 
 def package(work, host, exe, imports, blood):
-    stem = f"duckdb-blood-{VERSION}-{host}"
+    stem = f"bloody-duck-{VERSION}-{host}"
     app = ".\\" + exe.name if os.name == "nt" else "./" + exe.name
     licenses = {"LICENSE": ROOT / "LICENSE", "LICENSE-DuckDB": ROOT / "pkg/duckdb/src/duckdb/LICENSE",
                 "DuckDB-THIRD-PARTY-NOTICES.txt": ROOT / "pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt"}
@@ -82,7 +82,7 @@ def package(work, host, exe, imports, blood):
     (work / "README.txt").write_text(
         f"{stem}\n\n"
         f"Open a terminal here and run {app}\nExpected output: Revenue: 750 cents\n\n"
-        "This is the sales example compiled with Blood 0.0.23 and embedded DuckDB 2.0.1.\n"
+        "This is the Bloody Duck sales example compiled with Blood 0.0.23 and embedded DuckDB 2.0.1.\n"
         "The client is experimental and uses unstable functions in the DuckDB v2 C API.\n"
         "It uses an in-memory database. No DuckDB installation or network access is needed.\n"
         f"Development build for local testing. {requirements[host]}\n\n"
@@ -118,7 +118,7 @@ def main():
     if os.name == "nt":
         blood = blood.parent
     subprocess.run([tool, "pkg", "fetch"], check=True)
-    with TemporaryDirectory(prefix="DuckDB Blood ") as tmp:
+    with TemporaryDirectory(prefix="Bloody Duck ") as tmp:
         work = Path(tmp).resolve()
         exe = work / ("sales.exe" if os.name == "nt" else "sales")
         subprocess.run([*LINK, "build", "sales.main", "--release", "-o", exe], check=True)

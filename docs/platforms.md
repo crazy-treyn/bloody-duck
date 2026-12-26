@@ -1,6 +1,6 @@
 # Platform support and versions
 
-Supported native and browser targets, pinned versions, build-only prerequisites, and verification status for duckdb-blood.
+Supported native and browser targets, pinned versions, build-only prerequisites, and verification status for Bloody Duck.
 
 This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.23 and DuckDB 2.0.1.
 

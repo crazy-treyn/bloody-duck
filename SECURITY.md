@@ -2,11 +2,11 @@
 
 ## Supported versions
 
-No version of duckdb-blood has been released. There are no supported release versions, and no prebuilt native bundles are published. Security fixes are made on `master` only.
+Bloody Duck is unreleased. We publish security fixes on `master` only. There are no supported release versions or published native bundles.
 
 ## Report a vulnerability
 
-Report vulnerabilities privately through GitHub's [private vulnerability reporting](https://github.com/crazy-treyn/duckdb-blood/security/advisories/new). Do not open a public issue, discussion or pull request for a vulnerability.
+Report vulnerabilities privately through GitHub's [private vulnerability reporting](https://github.com/crazy-treyn/bloody-duck/security/advisories/new). Do not open a public issue, discussion or pull request for a vulnerability.
 
 Include the affected revision, impact, reproduction steps and relevant configuration. Never paste presigned URLs, access keys, session tokens or private data into issues, pull requests, discussions or other public reports.
 

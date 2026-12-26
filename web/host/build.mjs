@@ -171,7 +171,7 @@ for (const [pkg, dest] of [
 }
 
 const notices = [
-  ['DuckDB for Blood', new URL('../LICENSE', root)],
+  ['Bloody Duck', new URL('../LICENSE', root)],
   ['DuckDB', new URL('../pkg/duckdb/src/duckdb/LICENSE', root)],
   ['DuckDB components', new URL('../pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt', root)],
   ...['LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt'].map((name) => [

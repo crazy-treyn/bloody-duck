@@ -110,8 +110,8 @@ def assemble(folder, target, libraries, revision):
     (folder / ".gitattributes").write_bytes(b"* text=auto eol=lf\n*.a binary\n*.lib binary\n")
     workspace = 'Workspace {\n    toolchain: "0.0.23"\n    members: ' + json.dumps(list(PACKAGES.values())) + '\n}\n'
     (folder / "workspace.blood").write_bytes(workspace.encode())
-    command = f"blood pkg add github:crazy-treyn/duckdb-blood --branch pkg/{target}"
-    readme = f"""# DuckDB for Blood · {target}
+    command = f"blood pkg add github:crazy-treyn/bloody-duck --branch pkg/{target}"
+    readme = f"""# Bloody Duck · {target}
 
 Experimental Blood 0.0.23 packages with DuckDB 2.0.1 linked into your app.
 The client opts into unstable v2 C functions.
@@ -133,10 +133,10 @@ blood pkg add sql --caps Clock
 
 Keep all DuckDB packages at one revision. If the branch has advanced, review
 the changes from `blood pkg update` before adding an adapter, or pin all three
-to the driver's existing commit. See the [upgrade guide](https://github.com/crazy-treyn/duckdb-blood/tree/{revision}#optional-adapters).
+to the driver's existing commit. See the [upgrade guide](https://github.com/crazy-treyn/bloody-duck/tree/{revision}#optional-adapters).
 
-[Source and guide](https://github.com/crazy-treyn/duckdb-blood/tree/{revision}) ·
-[Sales example](examples/sales/main.blood) · [Agent skill](duckdb/skills/duckdb-blood/SKILL.md) ·
+[Source and guide](https://github.com/crazy-treyn/bloody-duck/tree/{revision}) ·
+[Sales example](examples/sales/main.blood) · [Agent skill](duckdb/skills/bloody-duck/SKILL.md) ·
 [Library checksums](duckdb/SHA256SUMS) · [Client license](LICENSE) ·
 [DuckDB license](duckdb/src/duckdb/LICENSE) · [Third-party notices](duckdb/DuckDB-THIRD-PARTY-NOTICES.txt)
 """

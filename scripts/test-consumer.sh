@@ -13,7 +13,7 @@ tmp=$(cd "${TMPDIR:-/tmp}" && pwd -P)
 if [[ ! $tmp =~ ^/[a-zA-Z0-9._/-]+$ || $tmp == "$root" || $tmp == "$root"/* ]]; then
     tmp=/tmp
 fi
-work=$(mktemp -d "$tmp/duckdb-blood-consumer.XXXXXXXX")
+work=$(mktemp -d "$tmp/bloody-duck-consumer.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 repo="$work/snapshot"
 app="$work/app"

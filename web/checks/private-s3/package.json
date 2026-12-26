@@ -1,5 +1,5 @@
 {
-  "name": "duckdb-blood-private-s3-check",
+  "name": "bloody-duck-private-s3-check",
   "private": true,
   "type": "module",
   "dependencies": {

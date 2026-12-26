@@ -1,4 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#d97706"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">DB</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <title>Bloody Duck</title>
+  <rect width="96" height="96" rx="24" fill="#142c2a"/>
+  <path fill="#ffd052" d="M44 43c-9-14 1-31 16-31 12 0 20 9 20 20 0 8-4 13-11 17 6 4 9 9 9 15 0 12-13 19-31 19-21 0-34-12-37-32 8 5 14 4 21 1z"/>
+  <path fill="#f3a32b" d="M12 59c7 12 21 17 36 17 13 0 24-4 30-13 1 13-12 20-31 20-18 0-30-9-35-24z"/>
+  <path fill="#ff8b36" d="M72 32c5 1 10 1 15-1 2 8-5 14-15 10-4-2-4-7 0-9z"/>
+  <circle cx="64" cy="27" r="4" fill="#142c2a"/>
+  <circle cx="65" cy="26" r="1.25" fill="white"/>
+  <path fill="#de264d" d="M43 43c-7-11-17-12-27-10l8 6-6 7c10-2 16 2 25 2z"/>
+  <path fill="#ff475c" d="M41 40q12 8 30 4l2 9q-19 5-35-4z"/>
+  <path d="M27 60q11 14 28 3" fill="none" stroke="#bf6e1f" stroke-width="4" stroke-linecap="round"/>
 </svg>
