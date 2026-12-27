@@ -49,8 +49,8 @@ The [builder](scripts/build-native.py) compiles the application, inspects the ex
 | Bundle suffix | Runtime check |
 | --- | --- |
 | `macos-arm64.tar.gz` | ARM64 Mach-O with an ad hoc signature and only system libraries. Requires Apple Silicon and macOS 15+. No Developer ID or notarization. |
-| `windows-x64.zip` | AMD64 PE with system DLL imports only. The C runtime is linked statically. Requires Windows x64 with AVX2. Tested in CI on Windows Server only; Windows 10/11 desktop is not yet verified. No publisher signature. |
-| `linux-x64.tar.gz` | ELF with no interpreter or shared libraries. Built on x86-64 Linux with glibc. |
+| `windows-x64.zip` | AMD64 PE with system DLL imports only. The C runtime is linked statically. Requires Windows x64 with x86-64-v3 (AVX2). Tested in CI on Windows Server only; Windows 10/11 desktop is not yet verified. No publisher signature. |
+| `linux-x64.tar.gz` | ELF with no interpreter or shared libraries. Built on x86-64 Linux with glibc; requires x86-64-v3 (AVX2). |
 
 For a downloaded artifact, compare its SHA-256 to the hash printed by the build job before unpacking. In the extracted directory run `./sales` on Unix or `.\sales.exe` in PowerShell. Expect `Revenue: 750 cents` and exit status zero. A Windows Server runner exercises the native Windows ABI. Windows 10/11 desktop is not yet verified; check on a desktop before making desktop compatibility claims.
 

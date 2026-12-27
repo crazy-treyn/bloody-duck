@@ -283,16 +283,20 @@ pub fn Connection.insert_columns_into(conn: Connection, target: TableRef, names:
     -> u64 needs { Engine } fails { Error } {
     if batch.owner != conn.owner { fail invalid("Column batch belongs to a different connection") }
     if names.len != batch.width { fail invalid("Column names must match the batch width") }
-    let sql = "INSERT INTO "
-    sql.push(quoted_target(conn, target)?)
-    sql.push(" (")
+    // Validate and format column names before quoted_target so invalid local
+    // identifiers fail with code -2 even when a schema-only target would query SQL.
+    let cols_sql = ""
     let col_names = std.bytes.Bytes.new()
     for i in 0..names.len {
-        if i > 0 { sql.push(",") }
-        sql.push(quoted_column(names[i])?)
+        if i > 0 { cols_sql.push(",") }
+        cols_sql.push(quoted_column(names[i])?)
         col_names.push_str(names[i])
         col_names.push_byte(0)
     }
+    let sql = "INSERT INTO "
+    sql.push(quoted_target(conn, target)?)
+    sql.push(" (")
+    sql.push(cols_sql)
     sql.push(") SELECT * FROM __blood_input")
     let stmt = parse_one(conn, sql)?
     defer { let _ = Engine.free_statement(mut stmt) }
