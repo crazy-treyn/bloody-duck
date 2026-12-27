@@ -26,6 +26,119 @@ test "dictionary keys decode nullable borrowed ENUM rows and remain owned after 
     }
 }
 
+test "dictionary utf8 values decode nullable borrowed ENUM labels and remain owned after close" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TYPE label AS ENUM('café', '東京', '水滴')")?
+        let (names, labels) = {
+            let reader = query(mut conn, """
+                SELECT CASE WHEN i=0 THEN NULL
+                            WHEN i=1 THEN 'café'::label
+                            WHEN i=2 THEN '東京'::label
+                            ELSE '水滴'::label END AS label
+                FROM range(4) t(i)
+            """, 4)?
+            defer Reader.close(move reader)
+            let .Some(batch) = reader.next_view()? else { assert false; return }
+            let col = batch.column(0)?
+            assert col.data_type() is .Dictionary { .. }
+            let keys = col.dictionary_keys()?
+            let names = col.dictionary()?.utf8_values()?
+            let labels: Vec<Option<str>> = []
+            for key in keys {
+                match key {
+                    .Some(k) => labels.push(names[k].clone())
+                    .None => labels.push(.None)
+                }
+            }
+            assert reader.next_view()? is .None
+            (names, labels)
+        }
+        assert names.len() == 3
+        assert labels.len() == 4 && labels[0] == .None
+        assert labels[1] == .Some("café")
+        assert labels[2] == .Some("東京")
+        assert labels[3] == .Some("水滴")
+    }
+}
+
+test "utf8 values preserve nulls and empty strings for Utf8 and LargeUtf8 columns" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        for large in [false, true] {
+            let _ = conn.exec(if large { "SET arrow_large_buffer_size=true" } else { "SET arrow_large_buffer_size=false" })?
+            let values = {
+                let reader = query(mut conn, """
+                    SELECT CASE WHEN i=0 THEN NULL WHEN i=1 THEN '' ELSE 'é' || chr(0) || '水' END AS label
+                    FROM range(4) t(i)
+                """, 4)?
+                defer Reader.close(move reader)
+                let .Some(batch) = reader.next_view()? else { assert false; return }
+                let col = batch.column(0)?
+                if large { assert col.data_type() is .LargeUtf8 } else { assert col.data_type() is .Utf8 }
+                let values = col.utf8_values()?
+                assert reader.next_view()? is .None
+                values
+            }
+            assert values.len() == 4
+            assert values[0] == .None && values[1] == .Some("")
+            assert values[2] == .Some("é\0水") && values[3] == .Some("é\0水")
+        }
+    }
+}
+
+priv fn utf8_type_error(v: ColumnView) -> bool needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    let _ = v.utf8_values() catch {
+        arrow.Error.TypeMismatch => return true,
+        e => fail e,
+    }
+    false
+}
+
+test "utf8 values reject binary and unrelated columns with a typed error" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        for large in [false, true] {
+            let _ = conn.exec(if large { "SET arrow_large_buffer_size=true" } else { "SET arrow_large_buffer_size=false" })?
+            let reader = query(mut conn, """
+                SELECT 1::BIGINT AS n, from_hex('00ff') AS bytes,
+                       ['a', 'b'] AS labels, TRUE AS flag
+            """, 4)?
+            defer Reader.close(move reader)
+            let .Some(batch) = reader.next_view()? else { assert false; return }
+            assert utf8_type_error(batch.column(0)?)?
+            assert utf8_type_error(batch.column(1)?)?
+            assert utf8_type_error(batch.column(2)?)?
+            assert utf8_type_error(batch.column(3)?)?
+        }
+    }
+}
+
+priv fn rejects_invalid_utf8(raw: [u8]) -> bool fails { arrow.Error } {
+    let _ = decode_utf8_value(raw) catch {
+        arrow.Error.InvalidUtf8 => return true,
+        e => fail e,
+    }
+    false
+}
+
+test "utf8 values validate multi-byte sequences and reject malformed bytes" {
+    assert decode_utf8_value([0xc3, 0xa9])? == "é"
+    assert decode_utf8_value([])? == ""
+    assert rejects_invalid_utf8([0xff])?
+    assert rejects_invalid_utf8([0xc3])?
+    assert rejects_invalid_utf8([0xed, 0xa0, 0x80])?
+}
+
 priv fn key_bytes(width: u64, values: [i64]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     for value in values {

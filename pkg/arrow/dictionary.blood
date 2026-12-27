@@ -9,15 +9,46 @@ pub fn ColumnView.dictionary_keys(v: ColumnView) -> Vec<Option<u64>>
     needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
     let .Dictionary { key_type, .. } = v.dt else { fail arrow.Error.TypeMismatch }
     let value_count = v.dictionary()?.len()
-    let result: Result<Vec<Option<u64>>, arrow.Error> = v.visit { a: ArrayView =>
+    v.try_visit { a: ArrayView =>
         let .Dictionary(keys) = a else {
             return Result<Vec<Option<u64>>, arrow.Error>.Err(arrow.Error.TypeMismatch)
         }
         try decode_dictionary_keys(keys, key_type, value_count)
     }?
-    match move result {
-        .Ok(keys) => keys
-        .Err(err) => fail err
+}
+
+/// Copy borrowed UTF-8 strings, including dictionary values, into owned rows.
+/// Nulls become `.None` while empty strings stay `.Some("")`. Non-UTF-8 or
+/// non-string columns fail with `arrow.Error.TypeMismatch`. UTF-8 validation
+/// can also fail while constructing the borrowed Arrow view.
+pub fn ColumnView.utf8_values(v: ColumnView) -> Vec<Option<str>>
+    needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    if !(v.dt is .Utf8 | .LargeUtf8) { fail arrow.Error.TypeMismatch }
+    v.try_visit { a: ArrayView =>
+        let .Binary(values) = a else {
+            return Result<Vec<Option<str>>, arrow.Error>.Err(arrow.Error.TypeMismatch)
+        }
+        try decode_utf8_values(values)
+    }?
+}
+
+priv fn decode_utf8_values(values: arrow.BinaryView) -> Vec<Option<str>> fails { arrow.Error } {
+    if !values.is_utf8() { fail arrow.Error.TypeMismatch }
+    let n = values.len()
+    let out = Vec.with_capacity<Option<str>>(n)
+    for i in 0..n {
+        if !values.is_valid(i) {
+            out.push(.None)
+            continue
+        }
+        out.push(.Some(decode_utf8_value(values.bytes_at(i))?))
+    }
+    out
+}
+
+priv fn decode_utf8_value(raw: [u8]) -> str fails { arrow.Error } {
+    std.text.from_utf8_slice(raw) catch {
+        std.Malformed => fail arrow.Error.InvalidUtf8,
     }
 }
 

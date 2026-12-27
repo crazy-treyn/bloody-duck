@@ -11,6 +11,7 @@ Add `duckdb.arrow` with `blood pkg add` from the [same platform branch](https://
 | --- | --- | --- |
 | `reader.next_view()?` | Scan, aggregate or inspect selected columns without copying their data buffers | Finish using the batch and columns before advancing or closing the reader |
 | `column.dictionary_keys()?` | Keep nullable dictionary indices for each row without copying the dictionary | Owned `Vec<Option<u64>>` |
+| `column.utf8_values()?` | Keep nullable UTF-8 strings from a UTF-8/LargeUtf8 column or dictionary | Owned `Vec<Option<str>>` |
 | `column.to_array()?` | Retain one column and all of its children | Owned `arrow.Array` |
 | `reader.next_batch()?` | Save, pass on, append or serialize all columns | Owned `arrow.RecordBatch` |
 
@@ -64,6 +65,8 @@ test "count long labels in borrowed UTF-8" {
 }
 ```
 
+For a decoder that fails with `arrow.Error`, return `try decode(view)` inside `column.try_visit`. It propagates that error after the callback finishes. For an application-specific error, return the same `try` expression from `column.visit`, then apply `?` to the returned `Result`.
+
 Use `column.data_type()` for the logical type and `column.len()` for the physical length. For BIGINT, `sum_i64()` uses wrapping arithmetic and `min_i64()` and `max_i64()` return the extrema. For DOUBLE, use `sum_f64()`. These methods skip nulls, return `.None` for empty or all-null columns and reject other types with `arrow.Error.TypeMismatch`.
 
 `column.null_count()` counts nulls in the current column. For a dictionary it counts null keys. For a list it counts null lists. Use the child column to count null items.
@@ -101,6 +104,41 @@ test "compute routine stats without copying buffers" {
 | `.Null` | All values are null. |
 
 Children are physical arrays. Check the parent mask before interpreting any child range. For example, summing a flattened list child visits every stored element. It loses the distinction between empty and null lists.
+
+Dictionary labels can be paired with their row keys as owned values. `dictionary()?.utf8_values()?` accepts UTF-8 or LargeUtf8 dictionary values and returns `.None` for null entries, keeping empty strings as `.Some("")`. It rejects binary values and unrelated types with `arrow.Error.TypeMismatch`. Invalid UTF-8 fails validation before a string is returned. Both vectors remain valid after advancing or closing the reader.
+
+```blood
+test "pair dictionary ENUM keys with owned UTF-8 labels" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TYPE fruit AS ENUM('café', '東京')")?
+        let labels = {
+            let reader = duckdb.arrow.query(mut conn, """
+                SELECT CASE WHEN i=0 THEN NULL WHEN i=1 THEN 'café'::fruit ELSE '東京'::fruit END AS fruit
+                FROM range(3) t(i)
+            """, 8)?
+            defer duckdb.arrow.Reader.close(move reader)
+            let .Some(batch) = reader.next_view()? else { assert false; return }
+            let fruit = batch.column(0)?
+            let keys = fruit.dictionary_keys()?
+            let names = fruit.dictionary()?.utf8_values()?
+            let labels: Vec<Option<str>> = []
+            for key in keys {
+                match key {
+                    .Some(k) => labels.push(names[k].clone())
+                    .None => labels.push(.None)
+                }
+            }
+            labels
+        }
+        assert labels.len() == 3 && labels[0] == .None
+        assert labels[1] == .Some("café") && labels[2] == .Some("東京")
+    }
+}
+```
 
 ### Own a record batch
 

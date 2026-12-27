@@ -317,6 +317,40 @@ test "borrowed stats handle mixed and all-null columns and reject wrong logical 
     }
 }
 
+test "checked visits propagate failures and keep the reader usable" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = query(mut conn, "SELECT i, DATE 'infinity' AS bad FROM range(4) t(i)", 2)?
+        defer Reader.close(move reader)
+        let .Some(first) = reader.next_view()? else { assert false; return }
+        let number = first.column(0)?
+        let rejected = number.try_visit { _: ArrayView =>
+            Result<i64, arrow.Error>.Err(arrow.Error.OutOfBounds)
+        } catch {
+            arrow.Error.OutOfBounds => -1i64,
+            _ => ?,
+        }
+        assert rejected == -1
+        assert number.sum_i64()? == .Some(1)
+
+        let called = false
+        let bad = first.column(1)?
+        let code = bad.try_visit { _: ArrayView =>
+            called = true
+            Result<i64, arrow.Error>.Ok(0)
+        } catch {
+            duckdb.Error { code, .. } => code.to_i64(),
+            _ => ?,
+        }
+        assert !called && code != 0
+        let .Some(second) = reader.next_view()? else { assert false; return }
+        assert second.column(0)?.sum_i64()? == .Some(5)
+    }
+}
+
 test "borrowed null_count counts physical masks for nested and dictionary columns" {
     provide { duckdb.Engine } {
         let db = duckdb.open_memory()?

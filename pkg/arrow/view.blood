@@ -155,13 +155,21 @@ pub fn ColumnView.visit<T>(v: ColumnView, body: |ArrayView| -> T from {}) -> T
     }
 }
 
+/// Visit a borrowed column with a checked Arrow decoder. Return `try decode(a)`
+/// from the callback. Propagate its Arrow error after the buffer is released.
+pub fn ColumnView.try_visit<T>(v: ColumnView, body: |ArrayView| -> Result<T, arrow.Error> from {})
+    -> T needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    let result = v.visit(body)?
+    result?
+}
+
 @derive(Copy)
 priv enum Int64Aggregate { Sum, Min, Max }
 
 priv fn aggregate_i64(v: ColumnView, op: Int64Aggregate) -> Option<i64>
     needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
     if !(v.dt is .Int64) { fail arrow.Error.TypeMismatch }
-    let result: Result<Option<i64>, arrow.Error> = v.visit { a: ArrayView =>
+    v.try_visit { a: ArrayView =>
         let .Primitive(p) = a else { return Result<Option<i64>, arrow.Error>.Err(arrow.Error.TypeMismatch) }
         match op {
             .Sum => try arrow.sum_i64_view(p)
@@ -169,10 +177,6 @@ priv fn aggregate_i64(v: ColumnView, op: Int64Aggregate) -> Option<i64>
             .Max => try arrow.max_i64_view(p)
         }
     }?
-    match result {
-        .Ok(value) => value
-        .Err(err) => fail err
-    }
 }
 
 /// Sum valid BIGINTs with wrapping arithmetic. Empty or all-null columns yield None.
@@ -193,14 +197,10 @@ pub fn ColumnView.max_i64(v: ColumnView) -> Option<i64> needs { duckdb.Engine } 
 /// Uses Blood Arrow's sum over valid DOUBLEs. All nulls yield None.
 pub fn ColumnView.sum_f64(v: ColumnView) -> Option<f64> needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
     if !(v.dt is .Float64) { fail arrow.Error.TypeMismatch }
-    let result: Result<Option<f64>, arrow.Error> = v.visit { a: ArrayView =>
+    v.try_visit { a: ArrayView =>
         let .Primitive(p) = a else { return Result<Option<f64>, arrow.Error>.Err(arrow.Error.TypeMismatch) }
         try arrow.sum_f64_view(p)
     }?
-    match result {
-        .Ok(value) => value
-        .Err(err) => fail err
-    }
 }
 
 /// Count this column's own nulls. For dictionaries this counts null keys.

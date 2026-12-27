@@ -135,6 +135,14 @@ pub fn escape(col: duckdb.arrow.ColumnView) -> duckdb.arrow.ArrayView needs { du
     col.visit { x: duckdb.arrow.ArrayView => x.clone() }?
 }
 BLOOD
+reject view_escapes return-checked-view <<'BLOOD'
+pub fn escape(col: duckdb.arrow.ColumnView) -> duckdb.arrow.ArrayView
+    needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    col.try_visit { x: duckdb.arrow.ArrayView =>
+        Result<duckdb.arrow.ArrayView, arrow.Error>.Ok(x.clone())
+    }?
+}
+BLOOD
 reject live_view retain-column-across-advance <<'BLOOD'
 pub fn leak(mut reader: duckdb.arrow.Reader) -> u64 needs { duckdb.Engine } fails { duckdb.Error } {
     let .Some(batch) = reader.next_view()? else { return 0 }
