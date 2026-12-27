@@ -58,7 +58,8 @@ default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; sty
 | `MAX_QUEUE_BYTES` / `QUEUE_LIMIT` | `33,554,432` (32 MiB) | Maximum queued request bytes in Blood client / JS protocol. |
 | `MAX_PENDING` / `REQUEST_LIMIT` | `256` | Maximum concurrent in-flight requests. |
 | `MAX_RESOURCES` | `1,024` | Maximum live connections, statements, and streams in host. |
-| `openEngine` `maxBytes` | Default 16 MiB; range `1..67,108,864` (64 MiB) | Applies to responses, files, uploads, and Arrow stream batches (schema + batch). |
+| `openEngine` `maxBytes` | Default 16 MiB; range `1..67,108,864` (64 MiB) | Covers responses, file reads and Arrow stream batches (schema + batch). Sets the default upload limit. |
+| `maxUploadBytes` | Defaults to `maxBytes`, up to 64 MiB | Only `registerFile` input. For a file over 16 MiB, [register on the attached host](browser.md#larger-local-files). |
 | `attach` `maxBytes` | Max `16,777,216` (16 MiB) | Rejected above 16 MiB with `RangeError('The Blood bridge supports at most 16 MiB per response')`. |
 | Startup timeout | `60,000` ms | `"DuckDB startup timed out"`. |
 | Private auth timeout | `5,000` ms | `PRIVATE_TIMEOUT`; `"Private file authentication timed out"`. |

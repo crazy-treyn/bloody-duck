@@ -12,22 +12,30 @@ For full reference documentation, see:
 
 ## Try it
 
+Start a new app with `sales_web`, or substitute `files_web` for the CSV example.
+
 ```sh
+blood new --lib sales_web
+cd sales_web
+blood toolchain use 0.0.24
+blood --version
 blood pkg add github:crazy-treyn/bloody-duck --branch pkg/wasm32 --path duckdb.web
 blood pkg info duckdb.web --json
 ```
 
-Copy `cache_path/browser/` to your `site/` directory and serve it over HTTPS or `localhost` (see [deploy](#deploy)). Open `/` and try **Local sales** (750 cents), **Stream 1M rows** (500,000,500,000) or **Amazon S3** (public Parquet read). Open `/sales.html` for the smallest example.
+Serve `browser/` inside the reported `cache_path` over HTTPS or localhost. The pages are ready to run.
+
+| Open | Try | Blood source under `cache_path` |
+| --- | --- | --- |
+| `/sales.html` | Get `Revenue: 750 cents` from a single query | `starter/app.blood` |
+| `/files.html` | Choose **Run sample** or a local `department,cents` CSV up to 16 MiB | `starter/files.blood` |
+| `/` | Stream Arrow batches or read a public Parquet file from S3 | See the web workspace |
+
+To change the query, [build a starter from source](../docs/browser.md). The guide is included under `cache_path/docs/browser.md`. It covers the manifest, Wasm exports, upload limits, Arrow results and deployment. Keep the installed cache read-only.
 
 ## Build your app
 
-Start with `blood new --lib sales_web`, copy `starter/app.blood` (from [example/app.blood](example/app.blood)), declare `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }`, and build with Clang's WebAssembly target and `wasm-ld`:
-
-```sh
-blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm
-```
-
-Reload `/sales.html` for `Revenue: 750 cents`. See [browser guide](../docs/browser.md#install-and-build) for the full lifecycle, custom loader export requirements (`blood_alloc`, `blood_free`, `duckdb_next`, `duckdb_receive`, `memory`), and `duckdb.web` API tables.
+The [sales example](example/app.blood) shows a scalar query. The [file example](files/app.blood) reads Arrow columns, handles errors and accepts another file after a failed upload. Their JavaScript hosts are [sales.js](example/sales.js) and [files.js](files/files.js).
 
 ## Query a public S3 object
 
@@ -66,7 +74,9 @@ Call `close()` on such a stream and run a new query. A new statement issued on t
 
 See [browser guide](../docs/browser.md) for the complete JS host and Blood client API tables, parameter rules, Arrow IPC helpers, local file buffers, and signed extensions.
 
-Key limits: `maxBytes` defaults to 16 MiB (`openEngine` accepts `1..67,108,864`, while `attach` caps at `16,777,216` / 16 MiB). The JSON request header limit is 1 MiB (`1,048,576` bytes, excluding the 4-byte frame length). See [deployment limits](../docs/deployment.md#browser-limits) for the full table.
+For local inputs above 16 MiB, use [`maxUploadBytes` with `host.registerFile`](../docs/browser.md#larger-local-files) up to 64 MiB.
+
+`maxBytes` defaults to 16 MiB (`openEngine` accepts `1..67,108,864`, while `attach` caps at `16,777,216` / 16 MiB). The JSON request header limit is 1 MiB (`1,048,576` bytes, excluding the 4-byte frame length). See [deployment limits](../docs/deployment.md#browser-limits) for the full table.
 
 Source files: [client.blood](duckdb.web/src/client.blood), [types.blood](duckdb.web/src/types.blood), [fixture/app.blood](fixture/app.blood), [extensions/README.md](extensions/README.md).
 

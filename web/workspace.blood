@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.24"
-    members: ["duckdb.web", "example", "fixture", "demo"]
+    members: ["duckdb.web", "example", "fixture", "demo", "files"]
 }

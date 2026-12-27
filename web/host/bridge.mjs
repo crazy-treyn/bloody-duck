@@ -38,6 +38,7 @@ export function bind(engine, channel, onEvent) {
   let bytes = 0
   let busy = false
   let pumping = false
+  let fileBusy = false
 
   function stop(error) {
     if (fatal) return
@@ -103,11 +104,33 @@ export function bind(engine, channel, onEvent) {
     }
   }
 
+  // The engine snapshots an upload immediately, outside the Blood queue.
+  // Keep a single direct file operation in flight between drains.
+  async function directFile(work) {
+    if (fatal) throw fatal
+    if (closing) throw Error('DuckDB host closed')
+    if (cycle) throw Error('Cannot access files during an active drain')
+    if (fileBusy) throw Error('Await the active file operation before continuing')
+    fileBusy = true
+    try {
+      return await work()
+    } finally {
+      fileBusy = false
+    }
+  }
+
   return {
     version: engine.version,
     platform: engine.platform,
+    registerFile(name, bytes) {
+      return directFile(() => engine.registerFile(name, bytes))
+    },
+    dropFile(name) {
+      return directFile(() => engine.dropFile(name))
+    },
     drain() {
       if (fatal || closing) return Promise.reject(fatal || Error('DuckDB host closed'))
+      if (fileBusy) return Promise.reject(Error('Await the active file operation before continuing'))
       if (!cycle) {
         let resolve, reject
         const promise = new Promise((yes, no) => {

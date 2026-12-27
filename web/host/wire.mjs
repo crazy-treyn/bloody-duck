@@ -41,8 +41,8 @@ export function bindings(params) {
   })
 }
 
-export function checkSize(size, limit) {
-  if (size > limit) throw RangeError('DuckDB data exceeds maxBytes (' + limit + ')')
+export function checkSize(size, limit, option = 'maxBytes') {
+  if (size > limit) throw RangeError('DuckDB data exceeds ' + option + ' (' + limit + ')')
 }
 
 export function frame(header, chunks, size) {
@@ -65,9 +65,9 @@ export function schemaSize(header, limit) {
   return size
 }
 
-export function copyInput(bytes, limit) {
+export function copyInput(bytes, limit, option) {
   if (!(bytes instanceof Uint8Array)) throw TypeError('Expected Uint8Array data')
-  checkSize(bytes.byteLength, limit)
+  checkSize(bytes.byteLength, limit, option)
   // Worker transfers detach the entire backing store, including unrelated
   // views. Snapshot now, before the request joins the connection queue.
   return new Uint8Array(bytes)

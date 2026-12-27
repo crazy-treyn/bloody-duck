@@ -56,6 +56,7 @@ export async function testClient() {
   try {
     host = await attach(e, state, {
       files: true,
+      maxUploadBytes: 17 * 1024 * 1024,
       extensions: ['json', 'parquet'],
       onEvent(id, status) {
         responses.push({ id, status })
@@ -137,6 +138,21 @@ export async function testClient() {
     check(rows() === 100000n && total() === 4999950000n, 'automatic stream sum')
     const batches = responses.length - start - 2
     check(batches > 1, 'streamed more than one batch')
+    // Files registered on the host need not fit in a single Blood message.
+    // Mutating the caller's bytes immediately must leave the worker snapshot intact.
+    const row = encoder.encode('7,' + 'x'.repeat(1021) + '\n')
+    const large = new Uint8Array(17 * 1024 * 1024)
+    for (let i = 0; i < large.length; i += row.length) large.set(row, i)
+    const upload = host.registerFile('large.csv', large)
+    large.fill(0)
+    await upload
+    await scalar(
+      "SELECT count(*)::BIGINT FROM read_csv('files/large.csv', header=false, columns={'n':'BIGINT','label':'VARCHAR'}) WHERE n=7",
+      17408n
+    )
+    await run('read', 'large.csv', /maxBytes/)
+    await host.dropFile('large.csv')
+    await run('read', 'large.csv', /^No such DuckDB file: large[.]csv$/)
     await run('register', '[{"label":"東京","value":110},{"label":"🦆","value":640}]')
     await run(
       'exec',

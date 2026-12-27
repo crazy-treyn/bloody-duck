@@ -84,64 +84,80 @@ try {
     assert.match(output, /picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0/)
     console.log(output.trim())
   }
-  const app = join(work, 'sales_web')
-  blood(work, 'new', '--lib', 'sales_web')
-  console.time('blood pkg add')
-  blood(app, 'pkg', 'add', source, '--branch', branch, '--path', name)
-  console.timeEnd('blood pkg add')
-  const installed = info(app)
-  assert.equal(installed.source.commit, commit)
-  assert.equal(installed.source.branch, branch)
-  assert.equal(installed.source.path, name)
-  assert.equal(installed.allow_ffi, false)
-  assert.deepEqual(installed.caps, [])
-  assert.deepEqual(installed.deps, ['arrow'])
-  const mount = resolve(app, installed.cache_path)
-  assert.equal(dirname(mount), env.BLOOD_PKG_CACHE)
+  const starters = [
+    { prefix: 'sales', file: 'app.blood' },
+    { prefix: 'files', file: 'files.blood' },
+  ]
+  let mount
+  for (const { prefix } of starters) {
+    const project = prefix + '_web'
+    const app = join(work, project)
+    blood(work, 'new', '--lib', project)
+    blood(app, 'toolchain', 'use', '0.0.24')
+    assert.match(blood(app, '--version'), /^blood 0\.0\.24 /)
+    console.time('blood pkg add (' + project + ')')
+    blood(app, 'pkg', 'add', source, '--branch', branch, '--path', name)
+    console.timeEnd('blood pkg add (' + project + ')')
+    const installed = info(app)
+    assert.equal(installed.source.commit, commit)
+    assert.equal(installed.source.branch, branch)
+    assert.equal(installed.source.path, name)
+    assert.equal(installed.allow_ffi, false)
+    assert.deepEqual(installed.caps, [])
+    assert.deepEqual(installed.deps, ['arrow'])
+    mount ??= resolve(app, installed.cache_path)
+    assert.equal(dirname(mount), env.BLOOD_PKG_CACHE)
+    assert.equal(resolve(app, installed.cache_path), mount)
+  }
+  assert.match(await readFile(join(mount, 'README.md'), 'utf8'), /\]\(docs\/browser\.md\)/)
+  const guide = await readFile(join(mount, 'docs/browser.md'), 'utf8')
+  for (const term of ['sales_web', 'files_web', 'files_upload', 'maxUploadBytes']) assert(guide.includes(term))
+  const skill = await readFile(join(mount, 'skills/bloody-duck/SKILL.md'), 'utf8')
+  assert(skill.includes('Blood 0.0.24') && skill.includes('starter/files.blood'))
   const checksums = join(path, 'package', name, 'SHA256SUMS')
   assert.equal(await sha(join(mount, 'SHA256SUMS')), await sha(checksums))
   for (const line of (await readFile(checksums, 'utf8')).trimEnd().split('\n')) {
     const [digest, file] = line.split('  ')
     assert.equal(await sha(join(mount, file)), digest, file)
   }
-  const manifest = join(app, 'package.blood')
-  const exports = '    ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }'
-  await writeFile(manifest, (await readFile(manifest, 'utf8')).trimEnd().replace(/}$/, exports + '\n}\n'))
-  await copyFile(join(mount, 'starter/app.blood'), join(app, 'lib.blood'))
-  blood(app, 'check')
-  const fresh = join(work, 'clean restore')
-  await mkdir(fresh)
-  for (const file of ['lib.blood', 'package.blood', 'package.lock'])
-    await copyFile(join(app, file), join(fresh, file))
   env.BLOOD_OFFLINE = '1'
-  blood(fresh, 'pkg', 'fetch', '--offline')
-  const cached = info(fresh)
-  assert.equal(cached.source.commit, commit)
   const site = join(path, 'installed')
   await rm(site, { recursive: true, force: true })
-  await cp(resolve(fresh, cached.cache_path, 'browser'), site, { recursive: true })
-  // A fresh build must supply the app. Do not allow the prebuilt example
-  // to hide a missing compiler output or leave a stale checksum manifest.
-  await rm(join(site, 'sales.wasm'))
+  await cp(join(mount, 'browser'), site, { recursive: true })
   await rm(join(site, 'SHA256SUMS'))
-  console.time('blood build (Wasm)')
-  blood(
-    fresh,
-    'build',
-    'sales_web',
-    '--target',
-    'wasm32-unknown-unknown',
-    '--emit',
-    'cdylib',
-    '--release',
-    '-o',
-    join(site, 'sales.wasm')
-  )
-  console.timeEnd('blood build (Wasm)')
-  const module = await WebAssembly.compile(await readFile(join(site, 'sales.wasm')))
-  assert.deepEqual(WebAssembly.Module.imports(module), [])
-  assert(WebAssembly.Module.exports(module).some((entry) => entry.name === 'duckdb_receive'))
-  assert.equal(await sha(join(site, 'sales.wasm')), await sha(join(mount, 'browser/sales.wasm')))
+
+  for (const { prefix, file } of starters) {
+    const project = prefix + '_web'
+    const app = join(work, project)
+    const manifest = join(app, 'package.blood')
+    const symbols = '    ffi: Ffi { symbols: ["' + prefix + '_*", "duckdb_next", "duckdb_receive"] }'
+    await writeFile(manifest, (await readFile(manifest, 'utf8')).trimEnd().replace(/}$/, symbols + '\n}\n'))
+    await copyFile(join(mount, 'starter', file), join(app, 'lib.blood'))
+    blood(app, 'check')
+    const fresh = join(work, 'clean restore', project)
+    await mkdir(fresh, { recursive: true })
+    for (const input of ['lib.blood', 'package.blood', 'package.lock'])
+      await copyFile(join(app, input), join(fresh, input))
+    blood(fresh, 'pkg', 'fetch', '--offline')
+    const cached = info(fresh)
+    assert.equal(cached.source.commit, commit)
+    assert.equal(resolve(fresh, cached.cache_path), mount)
+
+    // A prebuilt demo must never mask a missing compiler output.
+    const output = join(site, prefix + '.wasm')
+    await rm(output)
+    console.time('blood build (' + project + ')')
+    blood(fresh, 'build', project, '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '--release', '-o', output)
+    console.timeEnd('blood build (' + project + ')')
+    const module = await WebAssembly.compile(await readFile(output))
+    assert.deepEqual(WebAssembly.Module.imports(module), [])
+    const names = WebAssembly.Module.exports(module).map((entry) => entry.name)
+    const api = prefix === 'sales' ? ['total'] : ['upload', 'count', 'department', 'cents', 'error']
+    const exports = ['open', 'close', ...api].map((name) => prefix + '_' + name)
+    for (const symbol of ['duckdb_next', 'duckdb_receive', ...exports])
+      assert(names.includes(symbol), 'Missing export ' + symbol)
+    assert.equal(await sha(output), await sha(join(mount, 'browser', prefix + '.wasm')))
+  }
   console.log(
     'Verified',
     name,

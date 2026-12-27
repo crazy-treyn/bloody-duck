@@ -6,6 +6,46 @@ import { matrix, runDemo } from './matrix.mjs'
 import { serve, traffic } from './server.mjs'
 import { chromium } from 'playwright'
 
+async function checkCsv(page, site) {
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.goto(site.origin + '/files.html')
+  const status = page.locator('#status')
+  const file = page.locator('#file')
+  const rows = () => page.locator('#rows tr').evaluateAll((list) =>
+    list.map((tr) => Array.from(tr.cells, (cell) => cell.textContent))
+  )
+  const finish = async (state) => {
+    await page.locator('#file:enabled').waitFor({ state: 'attached' })
+    assert.equal(await status.getAttribute('data-state'), state, await page.locator('#error').textContent())
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  }
+  const upload = async (text, message) => {
+    await file.setInputFiles({ name: 'sales.csv', mimeType: 'text/csv', buffer: Buffer.from(text) })
+    await finish(message ? 'error' : 'success')
+    if (message) {
+      assert.match(await page.locator('#error').textContent(), message)
+      assert.deepEqual(await rows(), [], 'Rows from a previous upload remained visible')
+    }
+  }
+  await page.locator('#run').click()
+  await finish('success')
+  assert.deepEqual(await rows(), [['Books', '950'], ['Coffee', '975']])
+  const header = 'department,cents\n'
+  await upload('\ufeffdepartment,cents\r\n"Café, 東京",1200\r\n"Café, 東京",-250\r\nBooks,9007199254740993\r\n')
+  assert.deepEqual(await rows(), [['Books', '9007199254740993'], ['Café, 東京', '950']])
+  await upload('category,cents\nBooks,10\n', /expected CSV header/i)
+  await upload(header + 'Books,3.5\n', /integer/i)
+  await upload(header + '"unclosed,50\n', /CSV|quote|dialect/i)
+  await upload('', /empty/i)
+  await upload(header)
+  assert.deepEqual(await rows(), [])
+  await upload(header + 'Books,-35\n')
+  assert.deepEqual(await rows(), [['Books', '-35']])
+  await page.reload()
+  await page.getByText('Ready', { exact: true }).waitFor()
+  assert.deepEqual(await rows(), [])
+}
+
 await matrix(async ({ page, site, responses }) => {
   await page.setViewportSize({ width: 360, height: 800 })
   await runDemo(page, 0, 3, 750)
@@ -54,6 +94,7 @@ await matrix(async ({ page, site, responses }) => {
   )
   await page.goto(site.origin + '/sales.html')
   await page.getByText('Revenue: 750 cents', { exact: true }).waitFor()
+  await checkCsv(page, site)
 })
 
 // Simulate a stalled S3 size probe. Intercept the public URL before the

@@ -1,6 +1,7 @@
 import { stageExtensions } from '../extensions/fetch.mjs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { chmod, copyFile, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,8 +23,14 @@ for (const dir of process.env.PATH.split(delimiter)) {
     if (error.code !== 'ENOENT') throw error
   }
 }
-if (!compiler || !execFileSync(compiler, ['--version'], { encoding: 'utf8' }).startsWith('blood 0.0.24 ')) {
-  throw Error('Expected Blood 0.0.24 on PATH')
+if (!compiler) throw Error('Expected Blood 0.0.24 on PATH')
+// A workspace pin can hide a different default compiler. Ship notices from
+// the same distribution as the compiler used to build the Wasm modules.
+const version = execFileSync(compiler, ['--version'], { cwd: dirname(compiler), encoding: 'utf8' })
+const compilerRoot = windows ? dirname(dirname(compiler)) : dirname(compiler)
+const compilerNotices = ['LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt']
+if (!version.startsWith('blood 0.0.24 ') || !compilerNotices.every((name) => existsSync(join(compilerRoot, name)))) {
+  throw Error('Found ' + compiler + '. Put the unpacked Blood 0.0.24 compiler with its license and notices first on PATH.')
 }
 const blood = (...args) => execFileSync(compiler, args, { cwd: root, stdio: 'inherit' })
 blood('pkg', 'fetch')
@@ -149,9 +156,13 @@ for (const file of ['style.css', 'index.html', 'duck.svg', 'demo.js']) {
 for (const file of ['sales.js', 'sales.html']) {
   await copyFile(new URL('example/' + file, root), new URL(file, site))
 }
+for (const file of ['files.js', 'files.html', 'files.css']) {
+  await copyFile(new URL('files/' + file, root), new URL(file, site))
+}
 for (const [pkg, dest] of [
   ['duckdb_demo', new URL('app.wasm', site)],
   ['sales_web', new URL('sales.wasm', site)],
+  ['files_web', new URL('files.wasm', site)],
   ['web_checks', new URL('checks.wasm', checks)],
 ]) {
   blood(
@@ -174,10 +185,7 @@ const notices = [
   ['Bloody Duck', new URL('../LICENSE', root)],
   ['DuckDB', new URL('../pkg/duckdb/src/duckdb/LICENSE', root)],
   ['DuckDB components', new URL('../pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt', root)],
-  ...['LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt'].map((name) => [
-    'Blood ' + name,
-    join(dirname(compiler), name),
-  ]),
+  ...compilerNotices.map((name) => ['Blood ' + name, join(compilerRoot, name)]),
   ...['README.md', 'JavaScript.txt', 'WebAssembly.txt'].map((name) => [
     'Browser ' + name,
     new URL('notices/' + name, root),

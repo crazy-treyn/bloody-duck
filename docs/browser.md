@@ -8,37 +8,63 @@ This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0
 
 ## Install and build
 
+Choose a starter. Both ship as working pages and as editable Blood source.
+
+| Library | Source under `cache_path` | Build output | What to check |
+| --- | --- | --- | --- |
+| `sales_web` | `starter/app.blood` | `site/sales.wasm` | `/sales.html` shows `Revenue: 750 cents` |
+| `files_web` | `starter/files.blood` | `site/files.wasm` | `/files.html` groups a local CSV by department |
+
+On Linux or macOS, start in an empty directory. Use `starter=files` for the upload example. The commands below use Python 3 to read the package location.
+
 ```sh
-blood new --lib sales_web
-cd sales_web
+starter=sales
+blood new --lib "${starter}_web"
+cd "${starter}_web"
+blood toolchain use 0.0.24
+blood --version
 blood pkg add github:crazy-treyn/bloody-duck --branch pkg/wasm32 --path duckdb.web
-blood pkg info duckdb.web --json
+cache=$(blood pkg info duckdb.web --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["cache_path"])')
 ```
 
-Open the reported `cache_path`. Copy `browser/` to your static site directory, and replace `lib.blood` with `starter/app.blood` from the installed package. Keep the Git dependency that `blood pkg add` wrote in your app's `package.blood`, and add the `ffi` block for your exports. For reference, the monorepo workspace manifest (`web/example/package.blood`) looks like:
+The installed `browser/` folder is a complete prebuilt site. `index.html` runs the interactive demo. For a fresh starter, work on a **copy**. These commands replace the generated `lib.blood` and remove the prebuilt target and its checksums so a failed build cannot look like success.
+
+```sh
+mkdir site
+cp -R "$cache/browser/." site/
+chmod -R u+rwX site/
+rm "site/$starter.wasm" site/SHA256SUMS
+if [ "$starter" = files ]; then
+    cp "$cache/starter/files.blood" lib.blood
+else
+    cp "$cache/starter/app.blood" lib.blood
+fi
+chmod u+w lib.blood
+```
+
+Keep the Git dependency in your app's `package.blood`. Add **one** of these lines inside `Package { … }`. These symbols are Wasm exports. The package needs no `--allow-ffi`.
 
 ```text
-Package {
-    name: "sales_web"
-    src: "."
-    deps: [Dep { name: "duckdb.web" }]
-    ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }
-}
-```
+// sales_web
+ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }
 
-Build the WebAssembly library (it must have no imports):
+// files_web
+ffi: Ffi { symbols: ["files_*", "duckdb_next", "duckdb_receive"] }
+```
 
 ```sh
-blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm
+blood check
+blood build "${starter}_web" --target wasm32-unknown-unknown --emit cdylib --release -o "site/$starter.wasm"
+python3 -m http.server 8000 --bind 127.0.0.1 --directory site
 ```
 
-Open `/sales.html` over HTTPS or `localhost`. Expected output: `Revenue: 750 cents`.
+Open `http://127.0.0.1:8000/sales.html` or `http://127.0.0.1:8000/files.html`. If another account serves the static files, give that account read access to the site and traversal access to its directories. Leave the package cache alone. See [deployment](deployment.md#browser-files-to-serve-together) for the runtime files to ship with your own app.
 
 ## How Blood and the JS host talk
 
 Blood owns the query state and reads Arrow IPC results. The JS host owns the Web Worker and drives the request queue asynchronously.
 
-The Blood side exports `duckdb_next` and `duckdb_receive` alongside your application exports (`sales_open`, `sales_close`, `sales_total`). Copy of the verified starter callbacks from `web/example/app.blood`:
+Both starters export `duckdb_next` and `duckdb_receive` alongside your application exports (`sales_open`, `sales_close`, `sales_total` for sales; `files_*` for files). Verified sales callbacks from `web/example/app.blood`:
 
 ```text
 @export("duckdb_next")
@@ -101,7 +127,7 @@ Close `host` before dropping the Blood application handle (`sales_close`).
 | Function | Description |
 | --- | --- |
 | `loadApplication(url)` | Fetches and instantiates an import-free Wasm `cdylib`, calls optional `__wasm_call_ctors?.()`, and returns exports. Error: `"Could not fetch Blood Wasm (" + status + ")"`. |
-| `attach(exports, handle, options = {})` | Binds the Blood module to DuckDB. Requires exports `blood_alloc`, `blood_free`, `duckdb_next`, `duckdb_receive`, and `memory` (`WebAssembly.Memory`), plus a non-zero `bigint` handle (`"Missing Blood export <name>"`, `"Invalid Blood memory or app handle"`). Optional synchronous `onEvent(id, status)` callback (`"onEvent must be a function"`, `"onEvent must be synchronous"`). Rejects `maxBytes` above 16 MiB (`"The Blood bridge supports at most 16 MiB per response"`). Returns `{ version, platform, drain(), close(), terminate() }`. |
+| `attach(exports, handle, options = {})` | Binds the Blood module to DuckDB. Requires exports `blood_alloc`, `blood_free`, `duckdb_next`, `duckdb_receive`, and `memory` (`WebAssembly.Memory`), plus a non-zero `bigint` handle (`"Missing Blood export <name>"`, `"Invalid Blood memory or app handle"`). Optional synchronous `onEvent(id, status)` callback (`"onEvent must be a function"`, `"onEvent must be synchronous"`). Rejects `maxBytes` above 16 MiB (`"The Blood bridge supports at most 16 MiB per response"`). Returns `{ version, platform, registerFile(), dropFile(), drain(), close(), terminate() }`. |
 | `openEngine(options = {})` | Standalone JS API without Blood. Returns `{ version, platform, connect(), registerFile(name, bytes), readFile(name), dropFile(name), close(), terminate() }`. |
 
 ### `openEngine` / `attach` options
@@ -109,6 +135,7 @@ Close `host` before dropping the Blood application handle (`sales_close`).
 | Option | Default | Validation / effect |
 | --- | --- | --- |
 | `maxBytes` | `16 * 1024 * 1024` (16 MiB) | `openEngine`: integer `1..67,108,864` (`RangeError("maxBytes must be an integer between 1 and 67108864")`). `attach`: rejects values above 16 MiB (does not clamp). |
+| `maxUploadBytes` | `maxBytes` | Input limit for `registerFile` only, in bytes from 1 to 67,108,864 (64 MiB). [Register a larger file on the host](#larger-local-files). |
 | `files` | `false` | Boolean. Enables worker-local in-memory file buffers (`allowed_directories = ['files/']`). |
 | `extensions` | `[]` | Array containing only `"json"` and/or `"parquet"` (duplicates removed). Must be served signed from the page origin at `extensions/v2.0.1/wasm_eh/`. |
 | `remoteFiles` | `{}` | Public HTTPS URLs or private `s3://bucket/key` URIs. See [remote data](remote-data.md). |
@@ -149,6 +176,7 @@ Stream concurrency rules:
 | Group | Methods / types |
 | --- | --- |
 | Client | `Client.new()`, `pending() -> u64`, `reset()` (drops queued frames, queued bytes, and all in-flight replies, keeping last request ID high so old IDs cannot be reused; use only after host teardown when discarding an old host and its handles). |
+| IDs | `Request.id()`, `Connection.id()`, `Statement.id()`, `Stream.id()` return `u32` IDs unique for the client lifetime, including across `reset()`. |
 | Wire | `Client.write_request(mut c, mut out: [u8]) -> u32` (`0` when empty, else required byte size; leaves short slice untouched), `Client.complete(mut c, id, status, resource, data) -> Event fails { Error }`. |
 | `Param` | `Null`, `Bool`, `Int(i64)`, `Double(f64)`, `Text(str)`. |
 | `Outcome` | `Connected(conn)`, `Prepared(stmt)`, `Opened(stream)`, `Result`, `Batch`, `File`, `Done`, `End`, `Cancelled`, `CancelRefused`, `Failed(str)`. |
@@ -157,6 +185,8 @@ Stream concurrency rules:
 
 Every submit method returns a `Request` or a local `duckdb.web.Error`. Handle `.Failed(message)` in `duckdb_receive` for SQL, I/O, and host errors; a successfully drained queue can contain failed commands. Returning `false` from `duckdb_receive` signals a broken protocol and stops the host (`"Blood refused completion for request <id>"`).
 
+When multiple requests can be active, keep the `request.id()` returned on submission and compare it with `id` in `duckdb_receive`. For example, only start the file query after the matching registration returns `.Done`. A cancellation can complete ahead of an earlier request.
+
 | Submit in Blood | Expected outcome |
 | --- | --- |
 | `connect()` | `.Connected(conn)` |
@@ -164,13 +194,20 @@ Every submit method returns a `Request` or a local `duckdb.web.Error`. Handle `.
 | `exec(conn, sql)`, `exec_prepared(stmt, params)`, `begin(conn)`, `commit(conn)`, `rollback(conn)` | `.Done`. Use these when returned records can be discarded |
 | `prepare(conn, sql)` | `.Prepared(stmt)` |
 | `stream(conn, sql)`, `stream_prepared(stmt, params)` | `.Opened(cursor)` with the schema |
-| `next(cursor)` | `.Batch` with one independently readable IPC stream or `.End` |
+| `next(cursor)` | `.Batch` with one independently readable IPC stream or `.End`. Both `.End` and `.Failed` retire the cursor automatically |
 | `cancel(conn)` | `.Cancelled` or `.CancelRefused`. The original query still gets a completion |
 | `insert_arrow(conn, name, ipc, create)` | `.Done`. Pass `true` to create or `false` to append |
 | `register_file(name, bytes)`, `drop_file(name)`, `read_file(name)` | `.Done` for writes and drops, `.File` with bytes for reads |
-| `close_stream(cursor)`, `close_statement(stmt)`, `close_connection(conn)` | `.Done` |
+| `close_stream(cursor)` | `.Done`. Use only to stop reading early. A final `.End` or failed `next` has already closed the stream. |
+| `close_statement(stmt)`, `close_connection(conn)` | `.Done` |
 
-**Result buffer lifetime and Arrow reading.** Each completion buffer is borrowed only for the duration of `duckdb_receive`. Decode it there or copy it into Blood-owned memory. Use `duckdb.web.scalar_i64(data)` for one non-null `BIGINT`, `scalar_bigint(data)` for signed/unsigned integers through 128 bits (including `sum(BIGINT)`), or `duckdb.web.reader(data)` to get an Arrow stream reader. Use `next_layout(data)` and `primitive_view` for borrowed flat columns or `next_batch(data)` for owned batches (including lists, structs, and dictionaries). Blood 0.0.24's Arrow reader cannot decode `MAP`, `UNION`, or `INTERVAL` fields; use `map_entries`, select specific fields, cast to `VARCHAR`, or retain the raw IPC. Run `blood pkg add arrow` in your app if you name the `arrow` namespace directly. Results cross into Blood memory as binary IPC with no per-row JavaScript conversion.
+**Reading a result or batch.** The `data` passed to `duckdb_receive` lasts only for that callback. Read it there or keep an owned copy. `.Result` can include multiple Arrow batches. Each `.Batch` has its own schema.
+
+1. Open `duckdb.web.reader(data)?` and iterate `reader.next_layout(data)?` until `.None`.
+2. Get `batch.binary_view(data, 0)?` for UTF-8 and `batch.primitive_view(data, 1)?` for numbers. Check field types, `byte_width()` and `is_valid(i)` before reading `bytes_at(i)` or `i64_at(i)`. See `consume` in `starter/files.blood`.
+3. For nested or compressed data, or to retain a batch, use `reader.next_batch(data)?` instead. Name the `arrow` namespace directly only after `blood pkg add arrow`. Inferred view methods work with `duckdb.web` alone.
+
+Blood's Arrow reader cannot decode MAP, UNION or INTERVAL. Select the required fields, use `map_entries`, cast to `VARCHAR` or keep the raw IPC.
 
 **Writes and delivery failures.** Prefer `exec` or `exec_prepared` when you can discard results. A failure to deliver a large `RETURNING` result from `query`, `execute`, or `next` can occur after a write has already committed. Never assume rollback or retry blindly. When you need to verify results before committing, start an explicit transaction and roll it back on failure.
 
@@ -180,7 +217,55 @@ Wire protocol frame format: 4-byte little-endian header length + UTF-8 JSON head
 
 ## In-memory files and extensions
 
-- Enable `files: true` to use `registerFile(name, bytes)`, `readFile(name)`, and `dropFile(name)`. Files are worker-local and non-persistent (OPFS is disabled).
+Enable `files: true` to register worker-local buffers. Files disappear when the worker closes. SQL uses names like `files/upload.csv`. Blood provides `register_file`, `read_file` and `drop_file`. The standalone `openEngine` provides `registerFile`, `readFile` and `dropFile`.
+
+### Upload recipe (files starter)
+
+Run `/files.html` and choose **Run sample**. The sample returns 950 cents for Books and 975 for Coffee. For your own file use the exact header `department,cents` and signed integer cents. This example accepts up to 16 MiB per CSV.
+
+After creating the app with `files_open()` and attaching the host with `{ files: true }`, pass the bytes from the file picker as follows. See `browser/files.js` for the complete program, including errors, text results and cleanup.
+
+```js
+await host.drain() // finish connect
+if (!file.size || file.size > 16 * 1024 * 1024) throw Error('Choose a nonempty CSV up to 16 MiB')
+const bytes = new Uint8Array(await file.arrayBuffer())
+const ptr = app.blood_alloc(bytes.length, 16) >>> 0
+if (!ptr) throw Error('Could not allocate a Blood upload buffer')
+try {
+  new Uint8Array(app.memory.buffer, ptr, bytes.length).set(bytes)
+  if (!app.files_upload(state, ptr, bytes.length)) throw Error('Blood rejected the upload')
+} finally {
+  app.blood_free(ptr, bytes.length)
+}
+await host.drain() // registration and query
+```
+
+`files_upload` copies the bytes into the request queue synchronously. In `starter/files.blood` the `.Done` response to registration starts the query. Check `files_error` even when `host.drain()` resolves because SQL failures arrive as `.Failed(message)`. Recreate JS views after calls that can grow Wasm memory. Pointers and buffer lengths are Numbers. Wasm `i64` and `u64` values use BigInt, including `state`, row indices and `files_cents`.
+
+### Larger local files
+
+For larger inputs, register bytes directly on the attached JavaScript host. Choose a `maxUploadBytes` limit up to 64 MiB and check the size before allocating. This skips the copy through Blood memory. Each result, stream batch and Blood payload still has a 16 MiB ceiling.
+
+```js
+const limit = 32 * 1024 * 1024
+if (file.size > limit) throw Error('Choose a file up to 32 MiB')
+const host = await attach(app, state, {
+  files: true, extensions: ['parquet'], maxUploadBytes: limit,
+})
+try {
+  await host.registerFile('readings.parquet', new Uint8Array(await file.arrayBuffer()))
+  // The Blood app queries read_parquet('files/readings.parquet') on connect.
+  await host.drain()
+  await host.dropFile('readings.parquet')
+} finally {
+  await host.close()
+}
+```
+
+Await each registration or removal before another file operation or `drain()`. Close active streams first. Use [range reads](remote-data.md) for larger remote Parquet objects.
+
+### File names and extensions
+
 - File names must match `/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/` (no leading dot, slash, backslash, URL, or NUL; max 255 bytes). SQL references them as `files/<name>`.
 - File operations fail if any connection has an open stream (`"Close active DuckDB streams before accessing files"`).
 - To overwrite an output buffer with `COPY`, pre-register the file name and pass `USE_TMP_FILE false` (for example `COPY (SELECT * FROM read_json_auto('files/orders.json')) TO 'files/result.parquet' (FORMAT PARQUET, USE_TMP_FILE false)`).

@@ -1,0 +1,207 @@
+/// Register uploaded CSV bytes as files/upload.csv, run one fixed query,
+/// and copy the grouped Arrow result into Blood-owned rows before returning.
+namespace files_web
+
+const NAME: str = "upload.csv"
+const SQL: str = """
+WITH raw AS (
+  SELECT department, cents
+  FROM read_csv('files/upload.csv',
+    header = true,
+    auto_detect = false,
+    delim = ',',
+    quote = '"',
+    escape = '"',
+    columns = {'department': 'VARCHAR', 'cents': 'VARCHAR'})
+),
+checked AS (
+  SELECT
+    CASE WHEN department IS NULL OR department = ''
+      THEN error('department must be nonempty')
+      ELSE department END AS department,
+    CASE WHEN regexp_full_match(cents, '[+-]?[0-9]+')
+      THEN cents::BIGINT
+      ELSE error('cents must be an integer') END AS cents
+  FROM raw
+)
+SELECT department, sum(cents)::BIGINT AS total
+FROM checked
+GROUP BY department
+ORDER BY department
+"""
+
+struct Row {
+    department: str
+    cents: i64
+}
+
+struct App {
+    client: duckdb.web.Client
+    conn: Option<duckdb.web.Connection> = .None
+    rows: Vec<Row> = []
+    error: str = ""
+    registration: u32 = 0
+}
+
+fn fail_text(mut app: App, message: str) {
+    app.rows.clear()
+    app.error = message.clone()
+}
+
+@export("files_open")
+pub fn open() -> u64 {
+    let app = App { client: duckdb.web.Client.new() }
+    let _ = app.client.connect() ?? return 0
+    std.hot.box_new<App>(move app)
+}
+
+@export("files_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<App>(handle) }
+
+fn valid_header(data: [u8]) -> bool {
+    let start: u64 = if data.len() >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf { 3 } else { 0 }
+    let header: [u8] = b"department,cents"
+    if data.len() < start + header.len() { return false }
+    if !data[start..start + header.len()].eq(header) { return false }
+    let end = start + header.len()
+    end == data.len() || data[end] == '\n' ||
+        (data[end] == '\r' && end + 1 < data.len() && data[end + 1] == '\n')
+}
+
+/// Copy the caller's CSV bytes into the DuckDB request queue synchronously.
+/// The host must be attached with files enabled and already connected.
+@export("files_upload")
+pub fn upload(handle: u64, data: [u8]) -> bool {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return false }
+    defer { std.hot.box_put<App>(handle, move app) }
+    if app.client.pending() != 0 { return false }
+    if app.conn is .None {
+        if app.error.is_empty() { fail_text(mut app, "DuckDB is not connected yet") }
+        return false
+    }
+    app.rows.clear()
+    app.error = ""
+    if data.len() == 0 {
+        fail_text(mut app, "CSV file is empty")
+        return false
+    }
+    if !valid_header(data) {
+        fail_text(mut app, "Expected CSV header department,cents")
+        return false
+    }
+    match try app.client.register_file(NAME, data) {
+        .Ok(request) => {
+            app.registration = request.id()
+            true
+        }
+        .Err(error) => {
+            fail_text(mut app, error.message())
+            false
+        }
+    }
+}
+
+fn start_query(mut app: App) fails { duckdb.web.Error } {
+    let conn = app.conn ?? fail .InvalidResponse
+    let _ = app.client.query(conn, SQL)?
+}
+
+// Validate the two-column grouped result and copy borrowed values into Blood.
+fn consume(mut app: App, data: [u8]) fails { duckdb.web.Error } {
+    let r = duckdb.web.reader(data)?
+    if r.schema().num_fields() != 2 { fail .InvalidScalar }
+    let fields = r.schema().fields
+    if fields[0].name != "department" || fields[1].name != "total" { fail .InvalidScalar }
+    let department_type_ok = match fields[0].data_type {
+        .Utf8 | .LargeUtf8 => true,
+        _ => false,
+    }
+    if !department_type_ok || !(fields[1].data_type is .Int64) { fail .InvalidScalar }
+    app.rows.clear()
+    while true {
+        let more = r.next_layout(data) ?? fail .InvalidArrow
+        let .Some(batch) = more else { break }
+        if batch.num_columns() != 2 { fail .InvalidArrow }
+        let departments = batch.binary_view(data, 0) ?? fail .InvalidArrow
+        let totals = batch.primitive_view(data, 1) ?? fail .InvalidScalar
+        for i in 0..batch.num_rows() {
+            if !departments.is_valid(i) || !totals.is_valid(i) { fail .InvalidScalar }
+            let department = std.bytes.to_str(departments.bytes_at(i)) ?? fail .InvalidArrow
+            app.rows.push(Row { department, cents: totals.i64_at(i) })
+        }
+    }
+}
+
+@export("duckdb_next")
+pub fn next(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    app.client.write_request(mut out)
+}
+
+@export("duckdb_receive")
+pub fn receive(handle: u64, id: u32, status: u32, resource: u32, data: [u8]) -> bool {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return false }
+    defer { std.hot.box_put<App>(handle, move app) }
+    let event = app.client.complete(id, status, resource, data) ?? return false
+    match event.outcome {
+        .Connected(conn) => { app.conn = .Some(conn) }
+        .Done => {
+            if id != app.registration { return false }
+            app.registration = 0
+            match try start_query(mut app) {
+                .Ok(_) => {}
+                .Err(error) => { fail_text(mut app, error.message()) }
+            }
+        }
+        .Result => {
+            match try consume(mut app, data) {
+                .Ok(_) => {}
+                .Err(error) => { fail_text(mut app, error.message()) }
+            }
+        }
+        .Failed(message) => {
+            app.registration = 0
+            fail_text(mut app, message)
+        }
+        _ => { return false }
+    }
+    true
+}
+
+fn copy_text(text: str, mut out: [u8]) -> u32 {
+    let bytes: [u8] = text
+    if out.len() < bytes.len() { return bytes.len().to_u32() }
+    let _ = std.slice.copy_bytes(mut out[0..bytes.len()], bytes)
+    bytes.len().to_u32()
+}
+
+@export("files_count")
+pub fn count(handle: u64) -> u64 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    app.rows.len()
+}
+
+@export("files_department")
+pub fn department(handle: u64, row: u64, mut out: [u8]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    let .Some(value) = app.rows.get_view(row) else { return 0 }
+    copy_text(value.department, mut out)
+}
+
+@export("files_cents")
+pub fn cents(handle: u64, row: u64) -> i64 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    let .Some(value) = app.rows.get_view(row) else { return 0 }
+    value.cents
+}
+
+@export("files_error")
+pub fn last_error(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    copy_text(app.error, mut out)
+}

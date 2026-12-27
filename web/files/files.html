@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Sales by department · Bloody Duck</title>
+  <link rel="icon" href="./duck.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./files.css">
+  <script type="module" src="./files.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img alt="" src="./duck.svg" width="36" height="36">Bloody <span>Duck</span></div>
+    <a href="./index.html">SQL examples</a>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>Sales by department</h1>
+      <p>Group sales and refunds by department. Try the sample or choose a CSV with the same two columns. Your file stays in this browser.</p>
+    </div>
+    <section class="editor" aria-label="Example CSV">
+      <div class="toolbar"><span>sample.csv</span><span>Up to 16 MiB</span></div>
+      <pre><code id="example"><span class="kw">department,cents</span>
+Books,<span class="num">1200</span>
+Coffee,<span class="num">550</span>
+Books,<span class="lit">-250</span>
+Coffee,<span class="num">425</span></code></pre>
+      <div class="controls">
+        <button id="run" disabled>Run sample</button>
+        <input type="file" id="file" accept=".csv,text/csv" disabled>
+        <label for="file">Choose CSV</label>
+      </div>
+    </section>
+    <p id="description">Use whole cents. Negative amounts count as refunds.</p>
+    <section class="results" aria-label="Grouped CSV results">
+      <div class="output"><h2>Net sales</h2><span id="status" role="status">Starting…</span></div>
+      <p id="source"></p>
+      <pre id="error" role="alert" hidden></pre>
+      <table hidden>
+        <thead><tr><th scope="col">Department</th><th scope="col">Net cents</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </section>
+    <noscript>Enable JavaScript to load the Blood and DuckDB Wasm modules.</noscript>
+  </main>
+  <footer>
+    <span>Blood <span class="sep">/</span> DuckDB <span class="sep">/</span> Wasm</span>
+    <a href="./NOTICE.txt">Licenses</a>
+  </footer>
+</body>
+</html>

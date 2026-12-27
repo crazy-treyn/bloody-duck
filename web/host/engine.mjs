@@ -125,6 +125,7 @@ export async function settleStreams(connections, generation) {
 /** Open an isolated in-memory database. Use trusted SQL and Arrow data. */
 export async function openEngine({
   maxBytes = 16 * MiB,
+  maxUploadBytes = maxBytes,
   files = false,
   extensions = [],
   remoteFiles = {},
@@ -134,6 +135,9 @@ export async function openEngine({
 } = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 64 * MiB) {
     throw RangeError('maxBytes must be an integer between 1 and 67108864')
+  }
+  if (!Number.isSafeInteger(maxUploadBytes) || maxUploadBytes < 1 || maxUploadBytes > 64 * MiB) {
+    throw RangeError('maxUploadBytes must be an integer between 1 and 67108864')
   }
   if (typeof files !== 'boolean') throw TypeError('files must be a boolean')
   if (typeof allowFullReads !== 'boolean') throw TypeError('allowFullReads must be a boolean')
@@ -274,7 +278,7 @@ export async function openEngine({
       })
     },
     async registerFile(name, bytes) {
-      const data = copyInput(bytes, maxBytes)
+      const data = copyInput(bytes, maxUploadBytes, maxUploadBytes === maxBytes ? 'maxBytes' : 'maxUploadBytes')
       return fileOperation(name, (path) => db.registerFileBuffer(path, data))
     },
     readFile(name) {

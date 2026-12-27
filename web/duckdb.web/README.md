@@ -3,21 +3,27 @@
 > [!WARNING]
 > Experimental and pre-1.0. Built for Blood 0.0.24 and the DuckDB-Wasm 2.0.1 engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. Pin the package and serve the matching runtime files together.
 
-Run SQL in a browser worker and read Arrow IPC in Blood. Install in the package that builds your Wasm application.
+Run SQL in a browser worker and read Arrow results from Blood. Start a new app with `sales_web`, or substitute `files_web` for the CSV example.
 
 ```sh
+blood new --lib sales_web
+cd sales_web
+blood toolchain use 0.0.24
+blood --version
 blood pkg add github:crazy-treyn/bloody-duck --branch pkg/wasm32 --path duckdb.web
 blood pkg info duckdb.web --json
 ```
 
-Open the reported `cache_path`. The **browser/** folder in the distribution is a complete static site with both a working demo and a small `sales.html` example. Copy it to your static host. Serve `.wasm` as `application/wasm`, using HTTPS or localhost. The demo reads a public Parquet object only when you run **Amazon S3**, and needs no installer, JavaScript package manager, CDN, AWS key or database server.
+Serve `browser/` inside the reported `cache_path` over HTTPS or localhost. The pages are ready to run.
+
+| Open | Try | Blood source under `cache_path` |
+| --- | --- | --- |
+| `/sales.html` | Get `Revenue: 750 cents` from a single query | `starter/app.blood` |
+| `/files.html` | Choose **Run sample** or a local `department,cents` CSV up to 16 MiB | `starter/files.blood` |
+| `/` | Stream Arrow batches or read a public Parquet file from S3 | See the web workspace |
+
+To change the query, [build a starter from source](../../docs/browser.md). The guide is included under `cache_path/docs/browser.md`. It covers the manifest, Wasm exports, upload limits, Arrow results and deployment. Keep the installed cache read-only.
+
+See the [web workspace](https://github.com/crazy-treyn/bloody-duck/tree/master/web) and [client source](src/).
 
 [Private S3 reads](https://github.com/crazy-treyn/bloody-duck/tree/master/web#read-a-private-s3-object-experimental) are experimental. Give `attach` or `openEngine` a short-lived GET URL in `presignedFiles`, or an `s3://` object in `remoteFiles` with its region and temporary credential provider in `s3`. Query `read_parquet('remote/sales.parquet')`. Only private reads load `duckdb-private.worker.js`. Scope access to individual keys and configure bucket CORS and the worker's `connect-src` policy. Never embed permanent credentials in a browser app. When a private grant changes, a new statement that starts on another connection of the same engine closes streams opened under the earlier grant; their pending and later `next` calls reject. Call `close()` on such a stream and run a new query. A new statement issued on the same connection as an open stream is rejected with `Close the active DuckDB stream first` before authentication or settlement runs; it does not close that stream, so close it explicitly first. A failed renewal rejects the statement with a sanitized error.
-
-To replace the sample with your own app, start with `blood new --lib sales_web` and `cd sales_web`, then add the package as above. Replace `lib.blood` with `starter/app.blood` from the installed package. Keep the dependency that `blood pkg add` wrote and include `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` in your **app** manifest for its exports. Use Blood with Clang's WebAssembly target and `wasm-ld` available. Build into your own copy of the site.
-
-```sh
-blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm
-```
-
-Open `/sales.html`. The expected output is `Revenue: 750 cents`. Keep `engine.js`, `duckdb-base.wasm`, `duckdb-browser-base.worker.js`, `duckdb-private.worker.js`, `NOTICE.txt` and any requested `extensions/` beside your own app. See the [browser guide](https://github.com/crazy-treyn/bloody-duck/tree/master/web) for the full example, asynchronous API, deployment policy, S3, tests and limitations. The source checkout has the [client code](src/) and builds these assets separately.
