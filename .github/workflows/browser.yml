@@ -10,10 +10,6 @@ on:
         description: Also verify public S3 Parquet reads from all three browsers
         type: boolean
         default: false
-      published:
-        description: Verify and run the matching published pkg/wasm32 site
-        type: boolean
-        default: false
       private_s3:
         description: Also exercise private S3 methods against a local S3-compatible store
         type: boolean
@@ -51,11 +47,10 @@ jobs:
           "$dest/blood" --version
           echo "$dest" >> "$GITHUB_PATH"
           clang --version
-          # Blood can resolve a versioned Wasm linker without a plain wasm-ld.
           for linker in wasm-ld-{23..16} wasm-ld; do
             if command -v "$linker"; then "$linker" --version; break; fi
           done
-      - name: Build and verify the package and a fresh Wasm application
+      - name: Build and verify the browser ZIP and fresh Wasm apps from master
         working-directory: web
         run: |
           set -euo pipefail
@@ -71,53 +66,26 @@ jobs:
           sha256sum -c bloody-duck-*-browser.zip.sha256
           unzip -q bloody-duck-*-browser.zip -d web/unpacked
           (cd web/unpacked && sha256sum -c SHA256SUMS)
-          diff -r web/package/duckdb.web/browser web/unpacked
-      - name: Fetch the published runtime
-        if: github.event_name == 'workflow_dispatch' && inputs.published
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: pkg/wasm32
-          path: build/web/published
-          persist-credentials: false
-      - name: Verify the published package against this source revision
-        if: github.event_name == 'workflow_dispatch' && inputs.published
-        working-directory: build/web
-        run: |
-          set -euo pipefail
-          git -C published rev-parse HEAD
-          grep -F "/tree/$GITHUB_SHA/web" published/duckdb.web/README.md
-          (cd published/duckdb.web && sha256sum -c SHA256SUMS)
-          (cd published/duckdb.web/browser && sha256sum -c SHA256SUMS)
-          # Blood invokes the host's LLVM tools. Different compiler versions
-          # can generate different app code. Run those exact binaries below.
-          diff -r --exclude=.git --exclude=app.wasm --exclude=sales.wasm --exclude=files.wasm --exclude=stream.wasm --exclude=SHA256SUMS package published
-          echo "PUBLISHED_SITE=/project/build/web/published/duckdb.web/browser" >> "$GITHUB_ENV"
       - name: Test the installed app on Chromium, Firefox and WebKit without network access
         run: |
           docker run --rm --network none --shm-size=1g \
             -v "$PWD/web:/project/web:ro" -v "$PWD/build/web:/project/build/web:ro" \
-            -e DUCKDB_WEB_SITE="${PUBLISHED_SITE:-/project/build/web/installed}" -w /project/web \
+            -e DUCKDB_WEB_SITE=/project/build/web/installed -w /project/web \
             "$PLAYWRIGHT" node checks/suite.mjs
       - name: Exercise private S3 methods against a local S3-compatible store
         if: github.event_name == 'workflow_dispatch' && inputs.private_s3
         run: |
           set -euo pipefail
-          if [[ -n "${PUBLISHED_SITE:-}" ]]; then
-            DUCKDB_WEB_SITE="$PWD/build/web/published/duckdb.web/browser"
-          else
-            DUCKDB_WEB_SITE="$PWD/build/web/installed"
-          fi
-          export DUCKDB_WEB_SITE
-          bash web/checks/private-s3.sh
+          DUCKDB_WEB_SITE="$PWD/build/web/installed" bash web/checks/private-s3.sh
       - name: Read public Parquet byte ranges directly from S3
         if: github.event_name == 'workflow_dispatch' && inputs.live
         run: |
           docker run --rm --shm-size=1g \
             -v "$PWD/web:/project/web:ro" -v "$PWD/build/web:/project/build/web:ro" \
-            -e DUCKDB_WEB_SITE="${PUBLISHED_SITE:-/project/build/web/unpacked}" -w /project/web \
+            -e DUCKDB_WEB_SITE=/project/build/web/unpacked -w /project/web \
             "$PLAYWRIGHT" node checks/remote.mjs
-      - name: Keep the tested static demo
-        if: github.event_name != 'pull_request' && !inputs.published
+      - name: Keep the tested browser bundle
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: build/bloody-duck-*-browser.zip

@@ -20,29 +20,28 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
 
 3. Check that the project reports `blood 0.0.24`. See [compiler setup](../../docs/errors.md#compiler-version-and-stale-locks) if it reports a different version.
 
-4. Install the platform package. Run the command for your target.
-
-   **Linux x86-64**
+4. Add `duckdb` from `v0.1.0` and fetch the verified DuckDB v2.0.1 static archives once per machine:
 
    ```sh
-   blood pkg add github:crazy-treyn/bloody-duck --branch pkg/linux-x64 --path duckdb --allow-ffi
+   blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path pkg/duckdb --allow-ffi
    ```
 
-   **macOS 15+ on Apple Silicon**
+   **Linux x86-64 or macOS 15+ Apple Silicon**
 
    ```sh
-   blood pkg add github:crazy-treyn/bloody-duck --branch pkg/macos-arm64 --path duckdb --allow-ffi
+   export LIBRARY_PATH="$(curl -fsSL https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.1.0/scripts/install-duckdb.sh | bash -s -- --print-dir)"
    ```
 
    **Windows x64** (x64 Developer PowerShell)
 
    ```powershell
-   blood pkg add github:crazy-treyn/bloody-duck --branch pkg/windows-x64 --path duckdb --allow-ffi
+   curl.exe -fsSL https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.1.0/scripts/install-duckdb.ps1 -o install-duckdb.ps1
+   $env:LIB = "$(& .\install-duckdb.ps1 -PrintDir);$env:LIB"
    ```
 
-   Commit `package.blood` and `package.lock` so new checkouts can restore the same revision with `blood pkg fetch`. Each lock selects one platform.
+   Commit `package.blood` and `package.lock` so new checkouts can restore the same revision with `blood pkg fetch`. One lockfile works across Linux, macOS, and Windows.
 
-5. Replace the generated `main.blood` with [main.blood](main.blood). You can also copy `starter/quickstart.blood` from the `cache_path` shown by `blood pkg info duckdb --json`.
+5. Replace the generated `main.blood` with [main.blood](main.blood).
 
 6. Check and run the program.
 

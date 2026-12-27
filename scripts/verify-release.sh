@@ -87,7 +87,7 @@ DUCKDB_LINK=shared ./scripts/test-native.sh
 ./scripts/test-ownership.sh
 echo "External consumer filesystem isolation enabled = $DUCKDB_TEST_ISOLATED"
 ./scripts/test-consumer.sh
-python3 scripts/package-client.py --test
+DUCKDB_LIB_DIR="$(./scripts/install-duckdb.sh --print-dir)" python3 tests/installation.py
 ./scripts/test-docs.sh
 ./research/probe/run.sh
 

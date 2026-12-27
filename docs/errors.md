@@ -2,7 +2,7 @@
 
 Find Bloody Duck error messages and failure codes by symptom, with causes and fixes for native apps, adapters and browser apps.
 
-This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.24 and DuckDB 2.0.1.
+This project is experimental and pre-1.0 (`v0.1.0`). It is pinned to Blood 0.0.24 and DuckDB 2.0.1.
 
 ## Error model at a glance
 

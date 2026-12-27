@@ -2,21 +2,21 @@
 
 A guide and reference for running DuckDB inside a browser Web Worker with Blood (`duckdb.web`), Arrow IPC, and the JavaScript host (`engine.js`).
 
-This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.24 and DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` `1.33.1-dev136.0`.
+This project is experimental and pre-1.0 (`v0.1.0`). It is pinned to Blood 0.0.24 and DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` `1.33.1-dev136.0`.
 
-To try a prebuilt page, serve the installed `browser/` directory over HTTPS or localhost. To edit the Blood code, use Blood 0.0.24, Clang with the WebAssembly target, and LLD. The browser package needs no `--allow-ffi`. Try the build before installing extra tools. A compiler launcher may supply `wasm-ld` even if your shell cannot find it. If the build reports a missing linker, put LLVM’s `wasm-ld` on `PATH` and retry.
+To try a prebuilt page, unpack `bloody-duck-0.1.0-browser.zip` from the `v0.1.0` GitHub Release and serve it over HTTPS or localhost. To edit the Blood code, use Blood 0.0.24, Clang with the WebAssembly target, and LLD. The browser package needs no `--allow-ffi`. Try the build before installing extra tools. A compiler launcher may supply `wasm-ld` even if your shell cannot find it. If the build reports a missing linker, put LLVM’s `wasm-ld` on `PATH` and retry.
 
 ## Install and build
 
-Each starter includes editable Blood source and a working page.
+Each starter includes editable Blood source in this repository and a working page in the browser ZIP.
 
-| Library | Source under `cache_path` | Build output | What to check |
+| Library | Starter source on `v0.1.0` | Build output | What to check |
 | --- | --- | --- | --- |
-| `sales_web` | `starter/app.blood` | `site/sales.wasm` | `/sales.html` shows `Revenue: 750 cents` |
-| `files_web` | `starter/files.blood` | `site/files.wasm` | `/files.html` groups a local CSV by department |
-| `stream_web` | `starter/stream.blood` | `site/stream.wasm` | `/stream.html` streams a local Parquet file and calculates a mean |
+| `sales_web` | `web/example/app.blood` | `site/sales.wasm` | `/sales.html` shows `Revenue: 750 cents` |
+| `files_web` | `web/files/app.blood` | `site/files.wasm` | `/files.html` groups a local CSV by department |
+| `stream_web` | `web/stream/app.blood` | `site/stream.wasm` | `/stream.html` streams a local Parquet file and calculates a mean |
 
-On Linux or macOS, start in an empty directory. Choose `starter=sales`, `starter=files` or `starter=stream`. The commands below use Python 3 to read the package location.
+On Linux or macOS, start in an empty directory. Choose `starter=sales`, `starter=files` or `starter=stream`.
 
 ```sh
 starter=sales
@@ -24,21 +24,18 @@ blood new --lib "${starter}_web"
 cd "${starter}_web"
 blood toolchain use 0.0.24
 blood --version
-blood pkg add github:crazy-treyn/bloody-duck --branch pkg/wasm32 --path duckdb.web
-cache=$(blood pkg info duckdb.web --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["cache_path"])')
+blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path web/duckdb.web
+curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.0/bloody-duck-0.1.0-browser.zip -o browser.zip
+unzip -q browser.zip -d site
 ```
 
-The installed `browser/` folder is a complete prebuilt site. `index.html` runs the interactive demo. For a fresh starter, work on a **copy**. These commands replace the generated `lib.blood` and remove the prebuilt target and its checksums so a failed build cannot look like success.
+The unpacked `site/` folder is a complete prebuilt site (`index.html` runs the interactive demo). Remove the prebuilt target and `SHA256SUMS` so a failed build cannot look like success, then fetch the matching starter source into `lib.blood`:
 
 ```sh
-mkdir site
-cp -R "$cache/browser/." site/
-chmod -R u+rwX site/
 rm "site/$starter.wasm" site/SHA256SUMS
-source_file=$starter
-if [ "$starter" = sales ]; then source_file=app; fi
-cp "$cache/starter/$source_file.blood" lib.blood
-chmod u+w lib.blood
+dir=$starter
+if [ "$starter" = sales ]; then dir=example; fi
+curl -fsSL "https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.1.0/web/$dir/app.blood" -o lib.blood
 ```
 
 Keep the Git dependency in your app's `package.blood`. Add **one** of these lines inside `Package { … }`. These symbols are Wasm exports. The package needs no `--allow-ffi`.

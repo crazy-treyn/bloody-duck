@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Bloody Duck is unreleased. We publish security fixes on `master` only. There are no supported release versions or published native bundles.
+Bloody Duck `0.1.0` is experimental and pre-1.0. We publish security fixes on `master` and new release tags.
 
 ## Report a vulnerability
 

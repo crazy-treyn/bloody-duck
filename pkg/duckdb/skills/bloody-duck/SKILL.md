@@ -25,7 +25,7 @@ Both packages include this skill. To install a local copy on Linux or macOS, def
 ```sh
 copy_bloody_duck_skill() (
     case "$2" in .agents/skills|.claude/skills) ;; *) return 2 ;; esac
-    info=$(blood pkg info "$1" --json) || return 1
+    info=$(blood pkg info duckdb --json) || return 1
     cache=$(printf '%s' "$info" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cache_path"])') || return 1
     src="$cache/skills/bloody-duck"
     dst="$2/bloody-duck"
@@ -35,12 +35,7 @@ copy_bloody_duck_skill() (
 )
 ```
 
-Run one command for the installed package and agent.
-
-| Package | Claude Code | Agents using `.agents` |
-| --- | --- | --- |
-| Native | `copy_bloody_duck_skill duckdb .claude/skills` | `copy_bloody_duck_skill duckdb .agents/skills` |
-| Browser | `copy_bloody_duck_skill duckdb.web .claude/skills` | `copy_bloody_duck_skill duckdb.web .agents/skills` |
+For native projects, run `copy_bloody_duck_skill duckdb .claude/skills` (Claude Code) or `copy_bloody_duck_skill duckdb .agents/skills` (`.agents` clients). For browser-only projects, download `SKILL.md` directly from `https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.1.0/pkg/duckdb/skills/bloody-duck/SKILL.md`.
 
 ### Tutorials
 
@@ -55,13 +50,16 @@ Run one command for the installed package and agent.
 
 ## Native quickstart
 
-After [setup](#setup-and-tutorials), run the command for your target. Git fetches the driver and static libraries together. No separate DuckDB installation is needed.
+After [setup](#setup-and-tutorials), add `duckdb` from `v0.1.0` and fetch the verified DuckDB v2.0.1 static libraries once per machine. `blood check` and `blood lint` work even before `LIBRARY_PATH` / `LIB` is set.
 
-| Build target | Command |
+```sh
+blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path pkg/duckdb --allow-ffi
+```
+
+| Build target | Fetch DuckDB v2.0.1 static libraries |
 | --- | --- |
-| Linux x86-64 glibc, AVX2, Clang 16+, libstdc++ headers | `blood pkg add github:crazy-treyn/bloody-duck --branch pkg/linux-x64 --path duckdb --allow-ffi` |
-| macOS 15+ Apple Silicon, Xcode Command Line Tools | `blood pkg add github:crazy-treyn/bloody-duck --branch pkg/macos-arm64 --path duckdb --allow-ffi` |
-| Windows x64, AVX2, Clang 16+, LLD, MSVC and Windows SDK in x64 Developer PowerShell | `blood pkg add github:crazy-treyn/bloody-duck --branch pkg/windows-x64 --path duckdb --allow-ffi` |
+| Linux x86-64 glibc (AVX2, Clang 16+, libstdc++ headers) or macOS 15+ Apple Silicon | `export LIBRARY_PATH="$(curl -fsSL https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.1.0/scripts/install-duckdb.sh \| bash -s -- --print-dir)"` |
+| Windows x64 (AVX2, Clang 16+, LLD, MSVC + Windows SDK, x64 Developer PowerShell) | `curl.exe -fsSL https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.1.0/scripts/install-duckdb.ps1 -o install-duckdb.ps1; $env:LIB = "$(& .\install-duckdb.ps1 -PrintDir);$env:LIB"` |
 
 Use `duckdb` directly without an import. Provide `{ duckdb.Engine }` in the test or entry point. Close each linear handle exactly once with `defer` immediately after opening it.
 
@@ -91,7 +89,7 @@ test "bind an order and read it back" {
 }
 ```
 
-In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `try` on a fallible helper. Return 0 on success and report the error before returning 1 on failure. Find runnable examples in `cache_path/starter/quickstart.blood` and `starter/typed.blood`. In a new app, copy one to `main.blood` and match its namespace to the package name. Keep or adapt its tests when changing the query. `std.os.args()` starts at the first user argument. A `duckdb.Error` carries `message` and `code`: positive for DuckDB, −2 for driver checks, or `duckdb.CLOSED`, `duckdb.POOL_TIMEOUT` and `duckdb.CANCELLED` from a pool.
+In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `try` on a fallible helper. Return 0 on success and report the error before returning 1 on failure. Find runnable examples in [examples/quickstart/main.blood](https://github.com/crazy-treyn/bloody-duck/blob/v0.1.0/examples/quickstart/main.blood) and [examples/typed/main.blood](https://github.com/crazy-treyn/bloody-duck/blob/v0.1.0/examples/typed/main.blood). In a new app, copy one to `main.blood` and match its namespace to the package name. Keep or adapt its tests when changing the query. `std.os.args()` starts at the first user argument. A `duckdb.Error` carries `message` and `code`: positive for DuckDB, −2 for driver checks, or `duckdb.CLOSED`, `duckdb.POOL_TIMEOUT` and `duckdb.CANCELLED` from a pool.
 
 ## Choose a native operation
 
@@ -182,27 +180,25 @@ test "count each region in parallel" {
 
 ## Optional native adapters
 
-In a new project, resolve one package commit for the driver and any adapters. The commands below use Linux. On macOS use `pkg/macos-arm64`. On Windows use the full SHA from `git ls-remote` for `pkg/windows-x64` in both `--rev` flags.
+Add optional adapters from the same release tag (`@v0.1.0`). One `package.lock` works across Linux, macOS, and Windows.
 
 ```sh
-rev=$(git ls-remote --exit-code https://github.com/crazy-treyn/bloody-duck.git refs/heads/pkg/linux-x64 | cut -f1)
-blood pkg add github:crazy-treyn/bloody-duck --rev "$rev" --path duckdb --allow-ffi
+# Driver
+blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path pkg/duckdb --allow-ffi
 ```
 
-Add only the adapters you need, using the same `rev` in the same shell.
+Add only the adapters you need:
 
 ```sh
 # Typed SQL
 blood pkg add sql --caps Clock
-blood pkg add github:crazy-treyn/bloody-duck --rev "$rev" --path duckdb.sql --allow-ffi --caps Clock
+blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path pkg/sql-duckdb --name duckdb.sql --allow-ffi --caps Clock
 ```
 
 ```sh
 # Arrow
-blood pkg add github:crazy-treyn/bloody-duck --rev "$rev" --path duckdb.arrow --allow-ffi
+blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path pkg/arrow --name duckdb.arrow --allow-ffi
 ```
-
-Keep one platform and revision per lockfile. When adding an adapter later, match the existing driver. If its branch advanced, read `source.commit` from `blood pkg info duckdb --json`, replace each DuckDB `branch` with that `rev` in the manifest, run `blood pkg lock` and use `--rev` for the adapter. Reserve `blood pkg update` for intentional upgrades.
 
 ### Typed rows with sql.Db
 
@@ -263,34 +259,35 @@ test "read list values through borrowed Arrow columns" {
 
 ## Verify a native app
 
-Run `blood check`, `blood test` and `blood lint`. Include empty, NULL and rollback cases as appropriate. For binaries, run the actual query and `blood build --release`. Keep the manifest and lockfile together. Large native archives can disable test caching. For link failures check the target, compiler, cached `native/` directory and space in the temporary directory. See `docs/errors.md` in the installed package. [Building from source](https://github.com/crazy-treyn/bloody-duck#build-from-source) is a separate workflow.
+Run `blood check`, `blood test` and `blood lint` (with `LIBRARY_PATH` or `LIB` pointing at the verified DuckDB v2.0.1 static libraries for link/run steps). Include empty, NULL and rollback cases as appropriate. For binaries, run the actual query and `blood build --release`. Keep the manifest and lockfile together. For link failures check `LIBRARY_PATH` / `LIB`, compiler version, and space in the temporary directory. See [docs/errors.md](https://github.com/crazy-treyn/bloody-duck/blob/v0.1.0/docs/errors.md). [Building from source](https://github.com/crazy-treyn/bloody-duck#build-from-source) is a separate workflow.
 
 ## Browser Wasm
 
-After [setup](#setup-and-tutorials), install the browser package without `--allow-ffi`. The prebuilt examples need no local linker. For custom builds, try `blood build` before installing extra tools. A launcher can supply `wasm-ld` even when the shell cannot find it. If linking fails, check Clang’s Wasm target and LLD.
+After [setup](#setup-and-tutorials), install `duckdb.web` from `v0.1.0` (no `--allow-ffi` needed) and unpack the matching browser runtime ZIP (`bloody-duck-0.1.0-browser.zip`) from the `v0.1.0` GitHub Release. For custom builds, try `blood build` before installing extra tools. A launcher can supply `wasm-ld` even when the shell cannot find it. If linking fails, check Clang’s Wasm target and LLD.
 
 ```sh
-blood pkg add github:crazy-treyn/bloody-duck --branch pkg/wasm32 --path duckdb.web
-blood pkg info duckdb.web --json
+blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path web/duckdb.web
+curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.0/bloody-duck-0.1.0-browser.zip -o browser.zip
+unzip -q browser.zip -d site
 ```
 
-The returned `cache_path` contains `docs/browser.md`, `starter/` with Blood source and `browser/` with matching workers, runtime, notices and prebuilt examples. On localhost run `python3 -m http.server 8000 --bind 127.0.0.1 --directory "$cache/browser"` with `cache` set to that path. Verify `/sales.html` shows `Revenue: 750 cents`. Report this as a packaged demo check. Preserve existing projects and run their own checks separately.
+The unpacked `site/` contains matching workers, runtime, notices, extensions and prebuilt examples. On localhost run `python3 -m http.server 8000 --bind 127.0.0.1 --directory site`. Verify `/sales.html` shows `Revenue: 750 cents`. Report this as a packaged demo check. Preserve existing projects and run their own checks separately.
 
 ### Build a starter from source
 
-| New library | Copy to `lib.blood` | Export pattern | Output | Page |
+| New library | Starter source on `v0.1.0` | Export pattern | Output | Page |
 | --- | --- | --- | --- | --- |
-| `sales_web` | `starter/app.blood` | `sales_*` | `site/sales.wasm` | `/sales.html` |
-| `files_web` | `starter/files.blood` | `files_*` | `site/files.wasm` | `/files.html` |
-| `stream_web` | `starter/stream.blood` | `stream_*` | `site/stream.wasm` | `/stream.html` |
+| `sales_web` | `web/example/app.blood` | `sales_*` | `site/sales.wasm` | `/sales.html` |
+| `files_web` | `web/files/app.blood` | `files_*` | `site/files.wasm` | `/files.html` |
+| `stream_web` | `web/stream/app.blood` | `stream_*` | `site/stream.wasm` | `/stream.html` |
 
-1. Use the project matching your starter. Pin and install as above. Copy the contents of `browser/` to a fresh `site/`. On Unix use `chmod -R u+rwX site`. Remove `SHA256SUMS` and the chosen prebuilt Wasm file only from that copy.
-2. Replace the generated `lib.blood` with the matching starter source. Keep the Git dependency and add `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` in `package.blood`. Substitute `files_*` for CSV or `stream_*` for Parquet.
+1. Use the project matching your starter. Pin `0.0.24`, add `web/duckdb.web`, and unpack `bloody-duck-0.1.0-browser.zip` into `site/`. Remove `site/SHA256SUMS` and the chosen prebuilt Wasm file (`site/sales.wasm`, `site/files.wasm`, or `site/stream.wasm`).
+2. Replace `lib.blood` with the matching starter source from `https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.1.0/<starter>`. Keep the Git dependency and add `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` in `package.blood`. Substitute `files_*` for CSV or `stream_*` for Parquet.
 3. Run `blood check`, `blood test` and `blood lint`. Build with `blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm` with the chosen library and output. Serve `site/` with same-origin workers and `application/wasm`. Check the matching page in a real browser.
 
 ### Custom apps
 
-For a site without demo pages, copy only the runtime files in `cache_path/docs/deployment.md`. See `docs/browser.md` beside it for the column types, Wasm exports and JS calls.
+For a site without demo pages, keep only the runtime files listed in [docs/deployment.md](https://github.com/crazy-treyn/bloody-duck/blob/v0.1.0/docs/deployment.md). See [docs/browser.md](https://github.com/crazy-treyn/bloody-duck/blob/v0.1.0/docs/browser.md) for the column types, Wasm exports and JS calls.
 
 - Import `loadApplication` and `attach` from `./engine.js`. Use one `duckdb.web.Client` per host. Await `host.drain()` after queueing work. Close the host before dropping the Blood handle.
 - For local uploads follow `starter/files.blood` and `browser/files.js`. Enable `{ files: true }`, copy at most 16 MiB per Blood payload and free the temporary allocation in `finally`. After `register_file("upload.csv", bytes)` completes with `.Done`, query `files/upload.csv`. Enable `extensions: ['parquet']` for Parquet or `['json']` for JSON.

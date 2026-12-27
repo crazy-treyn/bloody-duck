@@ -14,34 +14,33 @@ The native client uses the unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`). T
 
 | Component | Version / pin | Notes |
 | --- | --- | --- |
-| Bloody Duck | `0.1.0` | Experimental and unreleased. No release tag, GitHub Release, or prebuilt native bundles are published. |
+| Bloody Duck | `0.1.0` | Experimental (`v0.1.0`). Single `master` source repository with GitHub Release assets for the browser Wasm ZIP and Windows `/MD` static libraries. |
 | Node.js (web workspace/tests) | `>= 22.16` | Build/test only. |
 | Python (maintainer tools) | `>= 3.9` | Source-checkout build and packaging scripts only. |
 
 ## Target matrix
 
-| Target | Package branch | Compiler and tools | Runtime dependencies | Verified in CI | Not yet verified |
+| Target | Package path (`master` / `@v0.1.0`) | Compiler and tools | Runtime dependencies | Verified in CI | Not yet verified |
 | --- | --- | --- | --- | --- | --- |
-| Linux x86-64 (glibc, AVX2) | `pkg/linux-x64` | Clang 16+ and libstdc++ development files | System glibc and libstdc++ for ordinary package builds; source checkout also supports static glibc builds | Yes (`scripts/ci-linux.sh`: static/shared tests, native bridge, cache, ownership, consumer, docs, and package-client checks) | Non-AVX2 CPUs; ASan/UBSan/TSan run only in `scripts/verify-release.sh`, not in CI workflows |
-| macOS 15+ Apple Silicon | `pkg/macos-arm64` | Xcode Command Line Tools (ARM64 terminal) | Apple system runtimes | Yes (CI build and checks; ad hoc signature only) | Developer ID / notarization; desktop verification; Intel macOS |
-| Windows x64 (AVX2) | `pkg/windows-x64` | LLVM Clang 16+, LLD, and Visual Studio C++ Build Tools with the Windows SDK, in an x64 Developer PowerShell | Microsoft C runtime (`/MD` for package builds); standalone source bundle links static `/MT` | Yes (Windows Server runner only) | Windows 10/11 desktop; publisher signature |
-| Browser Wasm | `pkg/wasm32` | Blood 0.0.24 with Clang WebAssembly target and `wasm-ld` (no `--allow-ffi` needed for `duckdb.web`) | HTTPS or `localhost`, `.wasm` as `application/wasm`, `.js` as `text/javascript`, CSP, same-origin workers and extensions | Yes (Chromium, Firefox, WebKit in Playwright container `mcr.microsoft.com/playwright:v1.66.1-noble`; manual dispatch checks live public S3) | Automated CI for private Amazon S3 credentials/STS; persistent storage (disabled) |
+| Linux x86-64 (glibc, AVX2) | `pkg/duckdb` (+ `install-duckdb.sh`) | Clang 16+ and libstdc++ development files | System glibc and libstdc++ for ordinary package builds; source checkout also supports static glibc builds | Yes (`scripts/ci-linux.sh`: static/shared tests, native bridge, cache, ownership, consumer, docs, and installation checks) | Non-AVX2 CPUs; ASan/UBSan/TSan run only in `scripts/verify-release.sh`, not in CI workflows |
+| macOS 15+ Apple Silicon | `pkg/duckdb` (+ `install-duckdb.sh`) | Xcode Command Line Tools (ARM64 terminal) | Apple system runtimes | Yes (CI build and checks; ad hoc signature only) | Developer ID / notarization; Intel macOS |
+| Windows x64 (AVX2) | `pkg/duckdb` (+ `install-duckdb.ps1`) | LLVM Clang 16+, LLD, and Visual Studio C++ Build Tools with the Windows SDK, in an x64 Developer PowerShell | Microsoft C runtime (`/MD` via `install-duckdb.ps1`); standalone source bundle links static `/MT` | Yes (Windows Server runner only) | Windows 10/11 desktop; publisher signature |
+| Browser Wasm | `web/duckdb.web` (+ release browser ZIP) | Blood 0.0.24 with Clang WebAssembly target and `wasm-ld` (no `--allow-ffi` needed for `duckdb.web`) | HTTPS or `localhost`, `.wasm` as `application/wasm`, `.js` as `text/javascript`, CSP, same-origin workers and extensions | Yes (Chromium, Firefox, WebKit in Playwright container `mcr.microsoft.com/playwright:v1.66.1-noble`; manual dispatch checks live public S3) | Automated CI for private Amazon S3 credentials/STS; persistent storage (disabled) |
 
 For installation commands on each target, see the [quickstart](../examples/quickstart/README.md) and [README](../README.md#install-in-your-application).
 
-## Package branches and lockfiles
+## Single-branch packages and lockfiles
 
-- Each generated platform branch (`pkg/linux-x64`, `pkg/macos-arm64`, `pkg/windows-x64`, `pkg/wasm32`) ships precompiled artifacts for one target so builds fetch only what they need. Do not edit these branches directly.
-- One `package.lock` selects one platform. Blood 0.0.24 has no target selector for Git dependencies. Keep separate manifest/lock pairs for concurrent multi-target builds.
-- Keep all DuckDB dependencies (`duckdb`, `duckdb.arrow`, `duckdb.sql`) on the same branch or exact Git commit SHA.
-- Blood package trees must be at most 256 MiB, and individual GitHub blobs must be under 100 MiB.
+- All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web`) live on `master` with zero prebuilt binaries in Git.
+- One `package.lock` works across Linux, macOS, and Windows because the platform static archives are fetched outside Git (`scripts/install-duckdb.sh` / `scripts/install-duckdb.ps1`) and passed via `LIBRARY_PATH` or `LIB`.
+- Pin all Bloody Duck dependencies (`duckdb`, `duckdb.arrow`, `duckdb.sql`) to the same release tag (for example `@v0.1.0`).
 
 ## Source-checkout build tools
 
 Application packages already include compiled DuckDB archives and do not need Python, compiler wrappers, or extra downloads. Building from the source checkout on `master` additionally requires:
 
 - **All platforms:** Blood 0.0.24, Git, curl, and Python 3 (`python3` on Unix, `python` on Windows; maintainer tools require Python 3.9+).
-- **Linux x86-64:** Clang 16+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock`, and binutils. Local Linux repacking also uses `llvm-readelf`, `llvm-objcopy`, `llvm-ar`, and `llvm-nm`.
+- **Linux x86-64:** Clang 16+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock`, and binutils.
 - **macOS 15+ Apple Silicon:** Xcode Command Line Tools.
 - **Windows x64:** LLVM Clang 16+, LLD (`clang.exe` and `lld-link.exe` on `PATH`), Visual Studio C++ Build Tools with the Windows SDK, `pwsh`, and `dumpbin.exe` (used by `scripts/build-native.py`).
 

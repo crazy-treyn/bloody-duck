@@ -47,8 +47,8 @@ REQUIRED = {
     "research": "architecture.md",
     "research/probe": ".gitignore lib.blood package.blood reference.c run.sh",
     "scripts": (
-        "build-native.py build-windows-engine.ps1 check-abi.py compact-linux.sh measure-size.sh "
-        "package-client.py package-release.py client-libraries.json repack_windows.py ci-linux.sh test-cache.sh "
+        "build-native.py build-windows-engine.ps1 check-abi.py install-duckdb.ps1 install-duckdb.sh measure-size.sh "
+        "package-release.py ci-linux.sh test-cache.sh "
         "test-consumer.sh test-docs.sh test-engine-tsan.sh test-native.sh test-ownership.sh test.sh verify-release.sh "
         "shared-clang static-clang windows-clang.c with-duckdb.ps1 with-duckdb.sh"
     ),

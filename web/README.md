@@ -19,20 +19,21 @@ blood new --lib sales_web
 cd sales_web
 blood toolchain use 0.0.24
 blood --version
-blood pkg add github:crazy-treyn/bloody-duck --branch pkg/wasm32 --path duckdb.web
-blood pkg info duckdb.web --json
+blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path web/duckdb.web
+curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.0/bloody-duck-0.1.0-browser.zip -o browser.zip
+unzip -q browser.zip -d site
 ```
 
-Serve `browser/` inside the reported `cache_path` over HTTPS or localhost. The pages are ready to run.
+Serve `site/` over HTTPS or localhost. The pages are ready to run.
 
-| Open | Try | Blood source under `cache_path` |
+| Open | Try | Starter source in this repo |
 | --- | --- | --- |
-| `/sales.html` | Get `Revenue: 750 cents` from a single query | `starter/app.blood` |
-| `/files.html` | Choose **Run sample** or a local `department,cents` CSV up to 16 MiB | `starter/files.blood` |
-| `/stream.html` | Average 1.2 million sample readings or stream a local Parquet file up to 64 MiB | `starter/stream.blood` |
-| `/` | Stream Arrow batches or read a public Parquet file from S3 | See the web workspace |
+| `/sales.html` | Get `Revenue: 750 cents` from a single query | `web/example/app.blood` |
+| `/files.html` | Choose **Run sample** or a local `department,cents` CSV up to 16 MiB | `web/files/app.blood` |
+| `/stream.html` | Average 1.2 million sample readings or stream a local Parquet file up to 64 MiB | `web/stream/app.blood` |
+| `/` | Stream Arrow batches or read a public Parquet file from S3 | `web/demo/app.blood` |
 
-To change the query, [build a starter from source](../docs/browser.md). The installed `docs/` directory includes `browser.md` for the build and API, `deployment.md` for the runtime files to ship, and guides to remote data, errors and supported platforms. Keep the installed cache read-only.
+To change the query, [build a starter from source](../docs/browser.md).
 
 ## Build your app
 

@@ -35,9 +35,9 @@ npm run test:install
 
 Run `bash scripts/test-docs.sh` from the repository root after changing documentation. Changes to web docs must pass this check.
 
-## Generated package branches
+## Single-branch layout
 
-The `pkg/linux-x64`, `pkg/macos-arm64`, `pkg/windows-x64` and `pkg/wasm32` branches are generated distributions. Do not edit these branches by hand. Make changes on `master`; maintainers publish the package trees with the tools in [RELEASING.md](RELEASING.md).
+All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web`) live on `master` with zero prebuilt binaries in Git. Release archives (`bloody-duck-0.1.0-browser.zip` and `duckdb-2.0.1-windows-x64-md.tar.gz`) are published on GitHub Releases as described in [RELEASING.md](RELEASING.md).
 
 ## Tests and pull requests
 
