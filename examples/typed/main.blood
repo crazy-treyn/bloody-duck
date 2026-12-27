@@ -94,3 +94,32 @@ pub fn main() -> u8 {
         }
     }
 }
+
+test "typed report totals sales as of the default date" {
+    provide { duckdb.Engine, duckdb.sql.Memory } {
+        let text = report(DEFAULT_AS_OF)?
+        assert text.contains("3 sales, total $87.75")
+    }
+}
+
+test "typed report filters by the as-of date" {
+    provide { duckdb.Engine } {
+        provide { duckdb.sql.Memory } {
+            let boundary = report("2026-01-05")?
+            assert boundary.contains("1 sale, total $42.50")
+        }
+        provide { duckdb.sql.Memory } {
+            let empty = report("2025-12-31")?
+            assert empty.contains("0 sales, total $0.00")
+        }
+    }
+}
+
+test "typed report surfaces the native invalid-date diagnostic" {
+    provide { duckdb.Engine, duckdb.sql.Memory } {
+        let outcome = sales_report("2026-02-30")
+        let .Err(message) = outcome else { assert false; return }
+        assert message.contains("Conversion Error")
+        assert message.contains("2026-02-30")
+    }
+}

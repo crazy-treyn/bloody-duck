@@ -61,6 +61,12 @@ In an existing project, check the package and workspace pins before changing ver
 
 ## Setup, linking, and extensions
 
+If a native build fails during linking, check the compiler output and the free space and user quota in the temporary directory. A full `/tmp` can hide the underlying Clang diagnostic. On Linux or macOS, retry with a private temporary directory on a volume with space. This changes only the test process.
+
+```sh
+scratch=$(mktemp -d "$HOME/blood-build.XXXXXXXX") && TMPDIR="$scratch" blood test
+```
+
 Native validation messages written by the client return `duckdb.Error` with `code = -2`, except the pool codes [below](#pools-and-parallel-tasks). A call that fails without DuckDB error text keeps its original code and reports `"DuckDB call failed ($code)"`, as described in the next table. Where a quoted message shows a Blood interpolation token such as `$code`, `$arity`, `$expected`, `$supplied`, `$name`, `$col`, `$kind`, `$fmt`, or `${field.name}`, the actual runtime value replaces the token (for example `"Expected 1 bound parameter(s), got 0"`).
 
 | Message | Trigger | Fix |

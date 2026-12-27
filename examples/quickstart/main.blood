@@ -31,3 +31,11 @@ pub fn main() -> u8 {
         }
     }
 }
+
+test "quickstart reports the sales total" {
+    provide { duckdb.Engine } {
+        let text = report()?
+        assert text.contains("Total: 750 cents\n")
+        assert text.ends_with("Bloody Duck OK\n")
+    }
+}

@@ -42,12 +42,13 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
 
    Commit `package.blood` and `package.lock` so new checkouts can restore the same revision with `blood pkg fetch`. Each lock selects one platform.
 
-5. Replace the contents of `main.blood` with [main.blood](main.blood).
+5. Replace the generated `main.blood` with [main.blood](main.blood). You can also copy `starter/quickstart.blood` from the `cache_path` shown by `blood pkg info duckdb --json`.
 
 6. Check and run the program.
 
    ```sh
    blood check
+   blood test
    blood run
    ```
 

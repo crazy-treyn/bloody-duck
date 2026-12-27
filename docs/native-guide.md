@@ -481,6 +481,53 @@ test "native guide: read typed NDJSON and write Parquet" {
 }
 ```
 
+### Require integer cents in NDJSON
+
+A declared `BIGINT` column can round `399.7` to `400` and convert `"399"` to `399`. When the feed must contain JSON integers, check the raw type before casting. DuckDB can report positive integers as `UBIGINT`. Casting to `BIGINT` then checks the signed range.
+
+This import stages validated rows in a temporary table. A bad row fails the whole insert. Export the staged rows only after the import succeeds, so the file is read just once.
+
+```blood
+test "native guide: validate strict integer cents before writing Parquet" {
+    provide { duckdb.Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        duckdb.enable_json()?
+        duckdb.enable_parquet()?
+        let tmp = std.r#test.TempDir.with_prefix("duckdb-native-strict-cents")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let folder = std.r#test.TempDir.path(tmp)
+        let source = std.path.join(folder, "orders.ndjson")
+        let target = std.path.join(folder, "orders.parquet")
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+
+        let _ = conn.exec("CREATE TEMP TABLE checked_orders(cents BIGINT NOT NULL)")?
+        let ingest = """
+            INSERT INTO checked_orders
+            SELECT CASE WHEN json_type(json, '$.cents') IN ('BIGINT', 'UBIGINT')
+                        THEN json_extract_string(json, '$.cents')::BIGINT
+                        ELSE error('expected integer cents') END
+            FROM read_ndjson_objects(?)
+            """
+        let invalid: Vec<str> = [
+            "{\"cents\":399.7}", "{\"cents\":\"399\"}", "{}", "{\"cents\":null}",
+            "{\"cents\":9223372036854775808}", "{\"cents\":"
+        ]
+        for row in invalid {
+            std.sys.write_text(source, "{\"cents\":250}\n$row\n")?
+            assert (try conn.exec_params(ingest, [.Text(source.clone())])) is .Err(_)
+        }
+        assert conn.scalar_i64("SELECT count(*) FROM checked_orders")? == 0
+
+        std.sys.write_text(source, "{\"cents\":250}\n{\"cents\":-399}\n")?
+        let _ = conn.exec_params(ingest, [.Text(source.clone())])?
+        let _ = conn.exec_params("COPY checked_orders TO (?) (FORMAT PARQUET)", [.Text(target.clone())])?
+        assert conn.scalar_i64_params("SELECT sum(cents)::BIGINT FROM read_parquet(?)", [.Text(target.clone())])? == -149
+    }
+}
+```
+
 ### Reject malformed CSV with a known layout
 
 DuckDB can infer a dialect that treats double quotes as ordinary text, even with `strict_mode=true`. If a feed promises quoted fields, specify its dialect and columns. The same query below reads an embedded comma and escaped quotes, then rejects a missing closing quote.

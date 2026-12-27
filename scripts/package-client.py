@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from urllib.parse import urljoin
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = {("linux", "x86_64"): "linux-x64", ("darwin", "arm64"): "macos-arm64",
@@ -71,6 +72,29 @@ def copy_libraries(src, dst, target):
     (dst.parent / "SHA256SUMS").write_bytes("".join(entries).encode("ascii"))
 
 
+def include_guides(source, driver, revision):
+    # Use the same audited inputs as the driver. Keep the starters outside
+    # src/ so consumers compile only the code they copy into their project.
+    (driver / "starter").mkdir()
+    for name in ("quickstart", "typed"):
+        (driver / "starter" / f"{name}.blood").write_bytes(source[Path("examples", name, "main.blood")])
+
+    guides = ("native-guide.md", "native-api.md", "adapters.md", "errors.md", "platforms.md")
+    docs_url = f"https://github.com/crazy-treyn/bloody-duck/blob/{revision}/docs/"
+
+    def resolve(match):
+        href = match[1]
+        if href.partition("#")[0] in guides:
+            return match[0]
+        return f"]({urljoin(docs_url, href)})"
+
+    (driver / "docs").mkdir()
+    for name in guides:
+        page = source[Path("docs", name)].decode()
+        content = re.sub(r"\]\((?!#)([^:)\s]+)\)", resolve, page)
+        (driver / "docs" / name).write_bytes(content.encode())
+
+
 def assemble(folder, target, libraries, revision):
     # Reuse the checked source-archive inventory. Exclude local stores, build
     # tools and client setup scripts, including any untracked package files.
@@ -104,6 +128,7 @@ def assemble(folder, target, libraries, revision):
             if out.suffix in (".py", ".sh", ".ps1") or data.startswith(b"#!"):
                 raise SystemExit(f"Unexpected executable in consumer package: {path}")
             out.write_bytes(data)
+    include_guides(source, folder / "duckdb", revision)
     copy_libraries(libraries, folder / "duckdb/native", target)
     for name in ("LICENSE", "package.lock"):
         (folder / name).write_bytes(source[Path(name)])
@@ -137,7 +162,8 @@ the changes from `blood pkg update` before adding an adapter, or pin all three
 to the driver's existing commit. See the [upgrade guide](https://github.com/crazy-treyn/bloody-duck/tree/{revision}#optional-adapters).
 
 [Source and guide](https://github.com/crazy-treyn/bloody-duck/tree/{revision}) ·
-[Sales example](examples/sales/main.blood) · [Typed CLI](https://github.com/crazy-treyn/bloody-duck/blob/{revision}/examples/typed/main.blood) ·
+[Native guide](duckdb/docs/native-guide.md) · [Quickstart](duckdb/starter/quickstart.blood) ·
+[Sales example](examples/sales/main.blood) · [Typed CLI](duckdb/starter/typed.blood) ·
 [Agent skill](duckdb/skills/bloody-duck/SKILL.md) ·
 [Library checksums](duckdb/SHA256SUMS) · [Client license](LICENSE) ·
 [DuckDB license](duckdb/src/duckdb/LICENSE) · [Third-party notices](duckdb/DuckDB-THIRD-PARTY-NOTICES.txt)

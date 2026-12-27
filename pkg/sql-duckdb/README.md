@@ -28,6 +28,37 @@ test "read typed rows from DuckDB" {
 
 Replace `duckdb.sql.Memory` with `duckdb.sql.Open("sales.duckdb")` for a persistent database. For a workspace app, depend on `duckdb` and `duckdb.sql` with `allow_ffi: true`, and on `sql` with `source: .Blood`. Grant `caps: [.Clock]` on both `duckdb.sql` and `sql`. From a source checkout of the repository (not the installed package), run the [integration tests](adapter_tests.blood) from the repository root with `./scripts/with-duckdb.sh blood test --release pkg/sql-duckdb`.
 
+## Optional lookups
+
+Use `query_opt<T>()?` for a lookup that returns zero or one row. A missing row yields `.None`. Escape the Blood keyword `region` as `r#region` in the struct. The SQL column keeps its original name.
+
+```blood
+@derive(sql.Row)
+pub struct RegionSeats {
+    pub r#region: str
+    pub seats: i64
+}
+
+test "look up an optional region with a reserved field name" {
+    provide { duckdb.Engine, duckdb.sql.Memory } {
+        sql.exec_script("""
+            CREATE TABLE regions(code VARCHAR, region VARCHAR, seats BIGINT);
+            INSERT INTO regions VALUES ('north', 'North', 12)
+        """)?
+        let code = "north"
+        let found = sql"SELECT region, seats FROM regions WHERE code = $code".query_opt<RegionSeats>()?
+        let .Some(north) = found else { assert false; return }
+        assert north.r#region == "North"
+        assert north.seats == 12
+        let missing_code = "west"
+        let missing = sql"SELECT region, seats FROM regions WHERE code = $missing_code".query_opt<RegionSeats>()?
+        assert missing is .None
+    }
+}
+```
+
+For a required row, `query_one<T>()?` returns `sql.Error.NotFound` on an empty result. Both lookups fail with `sql.Error.Decode` for duplicates. For any number of rows, `query_as<T>()?` returns a `Vec<T>`.
+
 ## Run a typed CLI
 
 In a new `typed_sales` app, install the three packages above. Copy [main.blood](https://github.com/crazy-treyn/bloody-duck/blob/master/examples/typed/main.blood) into the package root. If your app has another name, match the namespace to your manifest's entry point.
@@ -49,7 +80,7 @@ Sales as of 2026-01-31
 
 - `main` provides `std.sys.Host` for arguments and output. The inner `provide { duckdb.Engine, duckdb.sql.Memory }` opens one database and connection. Failure to open exits with code 2.
 - `Sale` uses `@derive(sql.Row)` with `Option<str>` for the nullable note. Bind dates as text, filter with `CAST($as_of AS DATE)` and select `sold_on::VARCHAR` for the string field.
-- Try `blood run -- 2026-02-30`. The CLI prints DuckDB's conversion error and exits with code 1. Read `duckdb.sql.Diagnostics.last_error()` inside the layer before it closes. This also helps when a missing input file maps to `sql.Error.Connection`.
+- Try `blood run -- 2026-02-30`. The CLI prints DuckDB's conversion error and exits with code 1. DuckDB diagnostics show numbered parameters in binding order, so `$as_of` can appear as `$1`. Read `duckdb.sql.Diagnostics.last_error()` inside the layer before it closes. This also helps when a missing input file maps to `sql.Error.Connection`.
 
 ## Behavior and limits
 

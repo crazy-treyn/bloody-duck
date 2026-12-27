@@ -112,6 +112,10 @@ class Installation(unittest.TestCase):
         self.assertFalse(any(p.suffix in {".py", ".sh", ".ps1"} for p in mount.rglob("*")))
         skill = "skills/bloody-duck/SKILL.md"
         self.assertEqual((mount / skill).read_bytes(), (ROOT / "pkg/duckdb" / skill).read_bytes())
+        for guide in ("native-guide.md", "native-api.md", "adapters.md", "errors.md", "platforms.md"):
+            text = (mount / "docs" / guide).read_text(encoding="utf-8")
+            for href in re.findall(r"\]\((?!#)([^:)\s]+)\)", text):
+                self.assertTrue((mount / "docs" / href.partition("#")[0]).is_file(), href)
 
         self.assertEqual(self.blood("run"), "Revenue: 750 cents\n")
         self.assertIn("passed=2 failed=0 skipped=0 refused=0", self.blood("test"))
@@ -149,6 +153,21 @@ class Installation(unittest.TestCase):
         self.blood("run", "--release")
         self.assertTrue((self.app / "sales.parquet").read_bytes().startswith(b"PAR1"))
 
+    def check_starter(self, example, namespace):
+        mount = self.app / json.loads(self.blood("pkg", "info", "duckdb", "--json"))["cache_path"]
+        starter = mount / "starter" / f"{example}.blood"
+        self.assertEqual(starter.read_bytes(), (ROOT / "examples" / example / "main.blood").read_bytes())
+        source = starter.read_text(encoding="utf-8")
+        (self.app / "main.blood").write_text(source.replace(f"namespace {namespace}", "namespace consumer"),
+                                             encoding="utf-8")
+        self.blood("check")
+        self.assertRegex(self.blood("test"), r"picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0")
+
+    def test_quickstart_with_driver_only(self):
+        self.add("duckdb", "--allow-ffi")
+        self.check_starter("quickstart", "quickstart")
+        self.assertIn("Total: 750 cents\nBloody Duck OK\n", self.blood("run"))
+
     def test_typed_cli_with_pinned_driver_and_adapter(self):
         # Follow the skill's initial install with one immutable revision.
         for name in ("duckdb", "duckdb.sql"):
@@ -159,10 +178,7 @@ class Installation(unittest.TestCase):
             info = json.loads(self.blood("pkg", "info", name, "--json"))
             self.assertEqual(info["source"]["commit"], self.rev)
             self.assertTrue(info["allow_ffi"])
-        source = (ROOT / "examples/typed/main.blood").read_text(encoding="utf-8")
-        (self.app / "main.blood").write_text(source.replace("namespace typed_sales", "namespace consumer"),
-                                             encoding="utf-8")
-        self.blood("check")
+        self.check_starter("typed", "typed_sales")
         output = self.blood("run")
         self.assertIn("2026-01-05 | O'Brien | $42.50 | paid", output)
         self.assertIn("2026-01-12 | Acme Co | $27.00 | -", output)
