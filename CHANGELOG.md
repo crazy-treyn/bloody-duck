@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-27
+
+### Changed
+
+- Pin the native and browser packages, lockfiles, CI workflows, and documentation to Blood 0.0.25 (DuckDB remains at 2.0.1).
+
 ## [0.1.0] - 2026-12-26
 
 First experimental release targeting Blood 0.0.24 and DuckDB 2.0.1. Single `master` source repository (zero binaries in Git) with `v0.1.0` GitHub Release assets for the browser Wasm bundle and Windows `/MD` static libraries; Linux and macOS fetch official DuckDB static releases directly.

@@ -7,7 +7,7 @@ Bloody Duck is an **unofficial DuckDB client for Blood**. Embed DuckDB in a sing
 [Set up with an AI agent](#ai-agents) · [Install the native package](#install-in-your-application) · [Try the browser demo](#browser-wasm) · [Performance](#performance-and-scope)
 
 > [!WARNING]
-> **Experimental (`v0.1.0`).** The native client uses unstable DuckDB APIs, and [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. Pin your dependencies and back up important data.
+> **Experimental (`v0.1.1`).** The native client uses unstable DuckDB APIs, and [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. Pin your dependencies and back up important data.
 
 [Blood and DuckDB versions](docs/platforms.md#pinned-versions) · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/bloody-duck/SKILL.md)
 
@@ -42,14 +42,14 @@ Building a browser app? Skip to [Browser Wasm](#browser-wasm).
 
 For a native app, you need [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Git, `curl` and the tools listed for your platform. Bloody Duck keeps zero prebuilt binaries in Git—like Blood's official `kzg` and `blas.cblas` packages, you fetch the pinned DuckDB v2.0.1 static archives once and point the linker at them with `LIBRARY_PATH` (or `LIB` on Windows).
 
-For a new app, pin Blood in the project and add `duckdb` from `v0.1.0`.
+For a new app, pin Blood in the project and add `duckdb` from `v0.1.1`.
 
 ```sh
 blood new my_app
 cd my_app
 blood toolchain use 0.0.25
 blood --version
-blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path pkg/duckdb --allow-ffi
+blood pkg add github:crazy-treyn/bloody-duck@v0.1.1 --path pkg/duckdb --allow-ffi
 ```
 
 In an existing app, [check the compiler and project pin](docs/errors.md#compiler-version-and-stale-locks) before adding packages.
@@ -81,13 +81,13 @@ export LIBRARY_PATH="$HOME/Library/Caches/duckdb-v2.0.1"
 ```powershell
 $dir = "$env:LOCALAPPDATA\duckdb-v2.0.1-md"
 New-Item -ItemType Directory -Force $dir | Out-Null
-curl.exe -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.0/duckdb-2.0.1-windows-x64-md.tar.gz -o "$dir\duckdb.tar.gz"
+curl.exe -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.1/duckdb-2.0.1-windows-x64-md.tar.gz -o "$dir\duckdb.tar.gz"
 if ((Get-FileHash "$dir\duckdb.tar.gz" -Algorithm SHA256).Hash -ne '1B757DAAFA0A6919536C63D0BB1DF7C58577228B6810BC0181B1F54DE2C9CCBB') { throw 'Checksum mismatch' }
 tar.exe -xzf "$dir\duckdb.tar.gz" -C $dir
 $env:LIB = "$dir;$env:LIB"
 ```
 
-Linux and macOS pull official static archives directly from `github.com/duckdb/duckdb/releases/tag/v2.0.1`. Windows pulls the `/MD`-compatible static archive from the Bloody Duck `v0.1.0` GitHub Release (matching Blood's Windows runtime). CI exercises Windows on Windows Server only; Windows 10/11 desktop is not yet verified.
+Linux and macOS pull official static archives directly from `github.com/duckdb/duckdb/releases/tag/v2.0.1`. Windows pulls the `/MD`-compatible static archive from the Bloody Duck `v0.1.1` GitHub Release (matching Blood's Windows runtime). CI exercises Windows on Windows Server only; Windows 10/11 desktop is not yet verified.
 
 Blood makes the `duckdb` namespace available immediately. `--allow-ffi` authorizes native calls. `blood check` and `blood lint` work even without `LIBRARY_PATH` / `LIB` set. Commit `package.blood` and `package.lock` so checkouts restore the same revision with `blood pkg fetch`.
 
@@ -116,19 +116,19 @@ If Blood warns that the native archives are too large for the test cache, the te
 
 ### Optional adapters
 
-The driver works by itself. Add optional adapters from the **same release tag** (`@v0.1.0`).
+The driver works by itself. Add optional adapters from the **same release tag** (`@v0.1.1`).
 
 For [Arrow](pkg/arrow/README.md), add the adapter. Blood resolves its Arrow dependency automatically.
 
 ```sh
-blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path pkg/arrow --name duckdb.arrow --allow-ffi
+blood pkg add github:crazy-treyn/bloody-duck@v0.1.1 --path pkg/arrow --name duckdb.arrow --allow-ffi
 ```
 
 For [typed SQL](pkg/sql-duckdb/README.md), try the [sales CLI](examples/typed/main.blood). Grant `Clock` to Blood SQL and its adapter.
 
 ```sh
 blood pkg add sql --caps Clock
-blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path pkg/sql-duckdb --name duckdb.sql --allow-ffi --caps Clock
+blood pkg add github:crazy-treyn/bloody-duck@v0.1.1 --path pkg/sql-duckdb --name duckdb.sql --allow-ffi --caps Clock
 ```
 
 All packages live on `master` and share the same release tag, so one `package.lock` works across Linux, macOS, and Windows.
@@ -152,14 +152,14 @@ The [external application](tests/consumer/main.blood) uses all three packages wi
 
 ## Browser Wasm
 
-For a new browser app, add `duckdb.web` from `v0.1.0` and download the matching browser runtime ZIP (`bloody-duck-0.1.0-browser.zip`) from the [v0.1.0 GitHub Release](https://github.com/crazy-treyn/bloody-duck/releases/tag/v0.1.0).
+For a new browser app, add `duckdb.web` from `v0.1.1` and download the matching browser runtime ZIP (`bloody-duck-0.1.1-browser.zip`) from the [v0.1.1 GitHub Release](https://github.com/crazy-treyn/bloody-duck/releases/tag/v0.1.1).
 
 ```sh
 blood new --lib sales_web
 cd sales_web
 blood toolchain use 0.0.25
-blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path web/duckdb.web
-curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.0/bloody-duck-0.1.0-browser.zip -o browser.zip
+blood pkg add github:crazy-treyn/bloody-duck@v0.1.1 --path web/duckdb.web
+curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.1/bloody-duck-0.1.1-browser.zip -o browser.zip
 unzip -q browser.zip -d site
 ```
 

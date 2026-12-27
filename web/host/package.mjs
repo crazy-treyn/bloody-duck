@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const build = join(root, 'build')
 const output = join(build, 'web')
-const name = 'bloody-duck-0.1.0-browser.zip'
+const name = 'bloody-duck-0.1.1-browser.zip'
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
 const revision = process.argv[2] || 'master'
