@@ -265,6 +265,8 @@ pub fn Reader.write_ipc_stream(
     options: arrow.IpcWriteOptions,
     sink: |[u8]| -> () from { sink } fails E,
 ) -> u64 needs { duckdb.Engine } fails { duckdb.Error, arrow.Error, E } {
+    if r.failed { fail duckdb.Error { code: -2, message: "Arrow reader cannot resume after a failed batch" } }
+    errdefer { r.failed = true }
     let wire = std.bytes.Bytes.with_capacity(1024u64)
     let _ = arrow.write_schema_message(mut wire, r.schema, options)?
     sink(wire.view_of())?

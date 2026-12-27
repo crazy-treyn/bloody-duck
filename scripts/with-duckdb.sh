@@ -19,7 +19,9 @@ case "$host" in
     fi
     digest=adaada35202db67d010b06277320aa700f1313d9997b549a948349c9fd749a41
     asset=duckdb-static-libs-osx-arm64.tar.gz
-    name="static-osx-arm64-$digest"
+    # Include the archive-layout generation so existing 4-library macOS caches
+    # cleanly extract the 6-library layout without manual intervention.
+    name="static-osx-arm64-ext-$digest"
     base="${XDG_CACHE_HOME:-$HOME/Library/Caches}/bloody-duck"
     # Link the DuckDB archives statically alongside Apple's dynamic system libraries.
     compiler=shared-clang

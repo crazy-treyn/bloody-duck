@@ -21,6 +21,7 @@ typedef struct {
     bool prefetched;
     bool streaming;
     bool finished;
+    idx_t changed_rows;
     idx_t width;
     idx_t length;
     column *columns;
@@ -36,6 +37,19 @@ void bloodduck_batch_free(batch *b) {
 
 bool bloodduck_batch_unfinished(batch *b) {
     return b && b->streaming && !b->finished;
+}
+
+int32_t bloodduck_batch_finish(batch *b, duckdb_v2_result_handle result, idx_t *changed,
+                               duckdb_v2_error_info_handle *err) {
+    if (!b || !result || !changed) return -2;
+    *changed = 0;
+    if (b->chunk) duckdb_v2_data_chunk_destroy(&b->chunk);
+    b->prefetched = false;
+    b->finished = true;
+    idx_t drained = 0;
+    CHECK(duckdb_v2_result_drain(result, &drained, err));
+    *changed = drained ? drained : b->changed_rows;
+    return 0;
 }
 
 static int32_t decimal_param(duckdb_v2_logical_type_handle type, idx_t index, uint8_t *out,
@@ -61,7 +75,27 @@ static int32_t init_schema(batch *b, duckdb_v2_result_handle result, duckdb_v2_e
     if (!b->streaming) {
         CHECK(duckdb_v2_result_fetch_chunk(result, &b->chunk, err));
         b->prefetched = true;
-        if (!b->chunk) b->finished = true;
+        if (!b->chunk) {
+            b->finished = true;
+        } else {
+            DUCKDB_V2_RESULT_TYPE rtype = DUCKDB_V2_RESULT_TYPE_NOTHING;
+            if (!duckdb_v2_result_get_result_type(result, &rtype, NULL) &&
+                rtype == DUCKDB_V2_RESULT_TYPE_CHANGED_ROWS) {
+                idx_t sz = 0, cols = 0;
+                if (!duckdb_v2_data_chunk_get_size(b->chunk, &sz, NULL) && sz >= 1 &&
+                    !duckdb_v2_data_chunk_get_vector_count(b->chunk, &cols, NULL) && cols >= 1) {
+                    duckdb_v2_vector_handle v = NULL;
+                    duckdb_v2_value_handle val = NULL;
+                    int64_t n = 0;
+                    if (!duckdb_v2_data_chunk_get_vector(b->chunk, 0, &v, NULL) &&
+                        !duckdb_v2_vector_get_value(v, 0, &val, NULL)) {
+                        if (!duckdb_v2_value_get_bigint(val, &n, NULL) && n > 0)
+                            b->changed_rows = (idx_t)n;
+                        duckdb_v2_value_destroy(&val);
+                    }
+                }
+            }
+        }
     }
     CHECK(duckdb_v2_result_get_schema(result, &b->schema, err));
     CHECK(duckdb_v2_schema_get_count(b->schema, &b->width, err));
@@ -116,17 +150,14 @@ static int32_t init_views(batch *b, idx_t n, duckdb_v2_error_info_handle *err) {
         CHECK(duckdb_v2_vector_get_vector_type(c->vector, &encoding, err));
         if (encoding == DUCKDB_V2_VECTOR_TYPE_OTHER) {
             CHECK(duckdb_v2_vector_flatten(c->vector, err));
-            c->encoding = DUCKDB_V2_VECTOR_TYPE_FLAT;
-        } else {
-            c->encoding = encoding;
-            if (encoding == DUCKDB_V2_VECTOR_TYPE_DICTIONARY) {
-                duckdb_v2_vector_view discarded;
-                CHECK(duckdb_v2_vector_get_view(c->vector, &discarded, err));
-            }
+        } else if (encoding == DUCKDB_V2_VECTOR_TYPE_DICTIONARY) {
+            duckdb_v2_vector_view discarded;
+            CHECK(duckdb_v2_vector_get_view(c->vector, &discarded, err));
         }
     }
     for (idx_t i = 0; i < b->width; ++i) {
         column *c = &b->columns[i];
+        CHECK(duckdb_v2_vector_get_vector_type(c->vector, &c->encoding, err));
         CHECK(duckdb_v2_vector_get_view(c->vector, &c->view, err));
         if (c->view.count != n) return -4;
     }

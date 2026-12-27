@@ -78,6 +78,7 @@ pub fn Error.kind(e: Error) -> ErrorKind {
         CLOSED => .Closed
         POOL_TIMEOUT => .Timeout
         CANCELLED => .Cancelled
+        -1 => .OutOfMemory
         3001 => .Busy
         3002 => .OutOfMemory
         3003 => .Connection
@@ -99,6 +100,7 @@ pub fn Error.kind(e: Error) -> ErrorKind {
 // Extract and unescape JSON exception_message when SET errors_as_json = true,
 // returning the original message unchanged for plain text diagnostics.
 priv fn error_body(message: str) -> str {
+    if !message.starts_with("{") { return message.clone() }
     let marker = "\"exception_message\":\""
     let idx = message.find(marker) catch { std.NotFound { .. } => return message.clone() }
     let start = idx + marker.len()
@@ -144,7 +146,7 @@ pub fn Error.is_conflict(e: Error) -> bool {
     }
     body.contains("Conflict on ") || body.contains("write-write conflict") ||
         body.contains("Write-write conflict") || body.contains("conflict on ") ||
-        body.contains("another transaction")
+        body.contains("Transaction conflict:") || body.contains("another transaction")
 }
 
 /// Tasks can borrow a database and open one connection each.
@@ -240,25 +242,27 @@ pub fn open_read_only(path: str) -> Database needs { Engine } fails { Error } {
     open_with(path, Config { read_only: true, external_access: false })?
 }
 
-priv fn format_directory_list(dirs: [str]) -> str fails { Error } {
-    let out = "["
-    for i in 0..dirs.len {
-        if dirs[i].contains("\0") { fail invalid("NUL in allowed directory") }
-        if i > 0 { out.push(",") }
-        out.push("'")
-        out.push(dirs[i].replace("'", "''"))
-        out.push("'")
-    }
-    out.push("]")
-    out
-}
-
 priv fn set_instance_option(db: u64, key: str, value: str) needs { Engine } fails { Error } {
     let err: u64 = 0
     provide { std.mem.Arena } {
         let k = std.ffi.CStr.from_str(key) catch { std.Malformed { .. } => fail invalid("NUL in config option name") }
         let v = std.ffi.CStr.from_str(value) catch { std.Malformed { .. } => fail invalid("NUL in config option value") }
         checked(Engine.config_set(db, k, v, mut err), mut err)?
+    }
+}
+
+priv fn set_instance_directories(db: u64, dirs: [str]) needs { Engine } fails { Error } {
+    let packed = std.bytes.Bytes.new()
+    for i in 0..dirs.len {
+        if dirs[i].is_empty() { fail invalid("Empty allowed directory") }
+        if dirs[i].contains("\0") { fail invalid("NUL in allowed directory") }
+        packed.push_str(dirs[i])
+        packed.push_byte(0)
+    }
+    let err: u64 = 0
+    provide { std.mem.Arena } {
+        let k = std.ffi.CStr.from_str("allowed_directories") catch { std.Malformed { .. } => fail invalid("NUL in config option name") }
+        checked(Engine.config_set_str_list(db, k, packed.view_of(), mut err), mut err)?
     }
 }
 
@@ -288,15 +292,14 @@ pub fn open_with(path: str, config: Config) -> Database needs { Engine } fails {
         let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail invalid("NUL in database path") }
         checked(Engine.attach(db, name, config.read_only, mut err), mut err)?
     }
-    if !config.disabled_filesystems.is_empty() {
-        set_instance_option(db, "disabled_filesystems", config.disabled_filesystems)?
-    }
     if !config.allowed_directories.is_empty() {
-        let list = format_directory_list(config.allowed_directories.view_of())?
-        set_instance_option(db, "allowed_directories", list)?
+        set_instance_directories(db, config.allowed_directories.view_of())?
     }
     if defer_disable_external {
         set_instance_option(db, "enable_external_access", "false")?
+    }
+    if !config.disabled_filesystems.is_empty() {
+        set_instance_option(db, "disabled_filesystems", config.disabled_filesystems)?
     }
     if config.lock_configuration {
         set_instance_option(db, "lock_configuration", "true")?
@@ -454,14 +457,11 @@ pub fn Connection.exec_script(conn: Connection, sql: str) needs { Engine } fails
 }
 
 /// Execute a script sequentially, returning the 1-based ordinal of the failing
-/// statement (or 0 for script-level parse or transaction-guard failures).
+/// statement (or 0 for script-level validation or transaction-guard failures).
 pub fn Connection.exec_script_indexed(conn: Connection, sql: str) needs { Engine } fails { ScriptError } {
     ensure_session(conn.owner) catch { Error { code, message } => fail ScriptError { statement: 0, error: Error { code, message: move message } } }
     if conn.in_tx {
-        let has_tx = conn.script_has_transaction_control(sql) catch {
-            Error { code, message } => fail ScriptError { statement: 0, error: Error { code, message: move message } }
-        }
-        if has_tx {
+        if scan_script_tx_control(conn, sql)? {
             fail ScriptError { statement: 0, error: invalid("Cannot issue transaction control inside tx") }
         }
     }
@@ -550,21 +550,35 @@ pub fn Connection.is_transaction_control(conn: Connection, sql: str) -> bool nee
     transaction_statement(stmt)?
 }
 
-/// Inspect a script without executing it or invalidating an active transaction.
-pub fn Connection.script_has_transaction_control(conn: Connection, sql: str) -> bool needs { Engine } fails { Error } {
-    ensure_session(conn.owner)?
+priv fn scan_script_tx_control(conn: Connection, sql: str) -> bool needs { Engine } fails { ScriptError } {
+    ensure_session(conn.owner) catch { Error { code, message } => fail ScriptError { statement: 0, error: Error { code, message: move message } } }
     let it: u64 = 0
     let err: u64 = 0
-    provide { std.mem.Arena } {
-        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail invalid("NUL in SQL") }
-        checked(Engine.parse(conn.handle, text, false, mut it, mut err), mut err)?
+    let parsed = try {
+        provide { std.mem.Arena } {
+            let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail invalid("NUL in SQL") }
+            checked(Engine.parse(conn.handle, text, false, mut it, mut err), mut err)?
+        }
     }
+    if move parsed is .Err(error) { fail ScriptError { statement: 0, error: move error } }
     defer { let _ = Engine.free_iterator(mut it) }
+    let ordinal: u64 = 0
     loop {
         let stmt: u64 = 0
-        checked(Engine.next(it, mut stmt, mut err), mut err)?
+        let next_res = try checked(Engine.next(it, mut stmt, mut err), mut err)
+        if move next_res is .Err(error) { fail ScriptError { statement: ordinal + 1, error: move error } }
         if stmt == 0 { return false }
+        ordinal += 1
         defer { let _ = Engine.free_statement(mut stmt) }
-        if transaction_statement(stmt)? { return true }
+        let tx_res = try transaction_statement(stmt)
+        match move tx_res {
+            .Ok(is_tx) => if is_tx { return true }
+            .Err(error) => fail ScriptError { statement: ordinal, error: move error }
+        }
     }
+}
+
+/// Inspect a script without executing it or invalidating an active transaction.
+pub fn Connection.script_has_transaction_control(conn: Connection, sql: str) -> bool needs { Engine } fails { Error } {
+    scan_script_tx_control(conn, sql) catch { ScriptError { error, .. } => fail error }
 }

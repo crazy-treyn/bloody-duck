@@ -164,7 +164,7 @@ Codes are `-2` unless shown.
 | --- | --- | --- |
 | `"Unsupported Arrow field or extension metadata"` / `"Invalid Arrow field name"` / `"Invalid Arrow format"` / `"Invalid Arrow child layout or length"` / `"Invalid or unsupported Arrow buffer layout"` / `"Missing Arrow buffer callback"` / `"Unsupported Arrow layout"` / `"Arrow buffer size changed"` | Low-level `ArrowStream` encountered an invalid or unsupported Arrow layout. | Check schema/extension types and avoid holding borrowed buffer slices past the callback. |
 | `"Unsupported Arrow format d:38,0 for HUGEINT or UHUGEINT. Cast to DECIMAL(38,0) when in range or VARCHAR for all digits."` | DuckDB exported `HUGEINT`/`UHUGEINT` through Arrow `d:38,0`. | Cast explicitly to `DECIMAL(38,0)` or `VARCHAR` in SQL. |
-| `"Arrow reader cannot resume after a failed batch"` | Calling `next_view`/`next_batch` after a batch error. | Close the reader and rerun the query. |
+| `"Arrow reader cannot resume after a failed batch"` | Calling `next_view`/`next_batch`/`write_ipc_stream` after a batch or sink error. | Close the reader and rerun the query. |
 | `"Unsupported Arrow format $fmt"` (and nested/decimal/buffer/dictionary variants) | Unsupported or malformed Arrow schema or buffer. | Cast unsupported types (such as maps/unions/extensions) in SQL before exporting. |
 | `"Empty or NUL-containing Arrow destination identifier"` / `"Unsupported Arrow extension in column ${field.name}"` / `"Unsupported decimal precision or scale in column $name"` / `"Unsupported Arrow input type in column $name"` / `"Arrow input requires 1 to 65535 columns"` | Invalid table/schema/catalog identifier, extension, decimal, type, or column count on `duckdb.arrow.append` / `append_into`. | Match supported Arrow types and column limits; strip extension metadata first. |
 | `"Too many expanded Arrow columns"` / `"Too many Arrow child values in one chunk"` / `"Arrow dictionary or scattered binary column exceeds the gather limit"` / `"Arrow primitive gather exceeds its limit"` | An input batch exceeds the staging limits of `duckdb.arrow.append`. | Split the input batch into smaller Arrow batches before appending. (`batch_size` applies to reader queries only; `append` takes a single batch.) |
@@ -176,14 +176,14 @@ Codes are `-2` unless shown.
 
 | DuckDB code | `sql.Error` variant |
 | --- | --- |
-| `3001` | `Busy` |
-| `1001`–`1006`, `3003` | `Connection` |
+| `3001`, `POOL_TIMEOUT` (`-7`) | `Busy` |
+| `1001`–`1006`, `3003`, `CLOSED` (`-6`) | `Connection` |
 | `2003`, `4001`–`4006` | `Decode` |
 | `5001`, `5002` | `Syntax { at: 0 }` |
 | `6002` | `Transaction` |
 | `6003` | `Constraint` |
-| `2001`, `2002`, `2004`, `3004`, `3005`, `5003`, `5009`–`5011`, `6001`, `7001`–`7003`, or negative | `Usage` |
-| Other | `Internal` |
+| `2001`, `2002`, `2004`, `2005`, `3004`–`3006`, `5003`, `5009`–`5011`, `6001`, `7001`–`7003`, or other negative driver codes (except `-1`, `-6`, `-7`, `-8`) | `Usage` |
+| Other (including `-1`, `3002`, `8002`, `8003`, `CANCELLED` `-8`) | `Internal` |
 
 Local adapter rules:
 - Savepoint calls and nested `sql.InTx`/`sql.tx` return `Usage`; a second direct `Db.begin` while active returns `Busy`.

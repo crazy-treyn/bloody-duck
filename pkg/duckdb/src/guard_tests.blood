@@ -50,6 +50,27 @@ test "commit conflict on caller enabling json diagnostics" {
         assert (try conn.exec("INSERT INTO items VALUES (1)")) is .Err(_)
         assert (try conn.exec("SELECT 1")) is .Err(e) && e.code == 6002 && !e.is_conflict()
         conn.rollback_if_active()?
+        // Schema-alter transaction conflict ("Transaction conflict: ...") IS retryable
+        // under both JSON and plain-text diagnostics.
+        for use_json in [true, false] {
+            let mode = if use_json { "true" } else { "false" }
+            let _ = conn.exec("SET errors_as_json = $mode")?
+            let _ = other.exec("SET errors_as_json = $mode")?
+            let _ = conn.exec("DROP TABLE IF EXISTS alter_conflict")?
+            let _ = conn.exec("CREATE TABLE alter_conflict(v BIGINT)")?
+            let _ = conn.exec("INSERT INTO alter_conflict VALUES (1)")?
+            conn.exec_script("BEGIN")?
+            assert conn.scalar_i64("SELECT v FROM alter_conflict")? == 1
+            let _ = other.exec("ALTER TABLE alter_conflict ADD COLUMN extra BIGINT DEFAULT 0")?
+            assert (try conn.exec("UPDATE alter_conflict SET v = 2")) is .Err(e) && e.is_conflict()
+            conn.rollback_if_active()?
+        }
+        // Plain-text duplicate-key error containing JSON-like payload is NOT a conflict.
+        let fake_dup = Error {
+            code: 6002,
+            message: "TransactionContext Error: Failed to commit: constraint violation: duplicate key \"exception_message\":\"another transaction\"",
+        }
+        assert !fake_dup.is_conflict()
         assert conn.scalar_i64("SELECT i FROM items")? == 1
         assert inner_transaction(mut conn)? == 1
         assert other.scalar_i64("SELECT count(*) FROM items")? == 2

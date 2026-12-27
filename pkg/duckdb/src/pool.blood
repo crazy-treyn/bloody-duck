@@ -17,15 +17,21 @@ pub struct PoolStats {
     pub opened: u64
 }
 
+priv struct PoolState {
+    // Emptied by shutdown. A checkout holds its own reference while it connects,
+    // so the last one to let go closes the database.
+    priv db: Option<std.sync.Shared<Database>>
+    priv active: u64
+    priv db_closed: bool
+}
+
 priv struct PoolCore {
     // One token per free slot. Closing the channel wakes every waiter.
     priv permits: std.sync.Channel<bool>
-    // Closed once shutdown has occurred and all active checkouts have finished.
+    // Closed once shutdown has finished releasing the database and all active
+    // checkouts have closed their connections.
     priv drained: std.sync.Channel<bool>
-    // Emptied by shutdown. A checkout holds its own reference while it connects,
-    // so the last one to let go closes the database.
-    priv database: std.sync.Mutex<Option<std.sync.Shared<Database>>>
-    priv active: std.sync.Atomic<u64>
+    priv state: std.sync.Mutex<PoolState>
     priv in_use: std.sync.Atomic<u64>
     priv opened: std.sync.Atomic<u64>
     priv timeout_ms: u64
@@ -64,8 +70,11 @@ pub fn Pool.new(move db: Database, config: PoolConfig) -> Pool needs { Engine } 
     Pool { core: std.sync.Shared.new(PoolCore {
         permits: move permits,
         drained: std.sync.Channel.new<bool>(1),
-        database: std.sync.Mutex.new(Option<std.sync.Shared<Database>>.Some(std.sync.Shared.new(move db))),
-        active: std.sync.Atomic.new(0),
+        state: std.sync.Mutex.new(PoolState {
+            db: Option<std.sync.Shared<Database>>.Some(std.sync.Shared.new(move db)),
+            active: 0,
+            db_closed: false,
+        }),
         in_use: std.sync.Atomic.new(0),
         opened: std.sync.Atomic.new(0),
         timeout_ms: config.acquire_timeout_ms,
@@ -114,12 +123,17 @@ pub fn Pool.shutdown(pool: Pool) needs { Engine } {
     std.sync.Shared.with(pool.core) { core: PoolCore => core_shutdown(core) }
 }
 
-/// Refuse new checkouts, wake waiting ones, and block until all running
-/// checkouts have released their connections. Do not call from inside `Pool.with`.
-pub fn Pool.shutdown_and_wait(pool: Pool) needs { Engine } {
-    std.sync.Shared.with(pool.core) { core: PoolCore =>
+/// Refuse new checkouts, wake waiting ones, and block until the pool's database
+/// handle and all running checkouts have closed. Fails with `CANCELLED` if the
+/// calling scope is cancelled before draining finishes. Do not call inside `Pool.with`.
+pub fn Pool.shutdown_and_wait(pool: Pool) needs { Engine } fails { Error } {
+    let drained = std.sync.Shared.with(pool.core) { core: PoolCore =>
         core_shutdown(core)
         let _ = core.drained.recv() catch { std.sync.ChannelClosed { .. } => false }
+        core.drained.is_closed()
+    }
+    if !drained {
+        fail Error { code: CANCELLED, message: "Cancelled while waiting for pool shutdown" }
     }
 }
 
@@ -135,10 +149,11 @@ priv fn pool_acquire(pool: Pool) -> Connection needs { Engine } fails { Error } 
 }
 
 priv fn leave_active(core: PoolCore) {
-    if core.active.fetch_sub(1, .SeqCst) == 1 {
-        let closed = core.database.with { mut s: Option<std.sync.Shared<Database>> => s is .None }
-        if closed { core.drained.close() }
+    let done = core.state.with { mut st: PoolState =>
+        st.active -= 1
+        st.db_closed && st.active == 0
     }
+    if done { core.drained.close() }
 }
 
 priv fn pool_release(pool: Pool, move conn: Connection) needs { Engine } {
@@ -193,9 +208,9 @@ priv fn core_acquire(core: PoolCore) -> Connection needs { Engine } fails { Erro
 }
 
 priv fn core_connect(core: PoolCore) -> Connection needs { Engine } fails { Error } {
-    let slot = core.database.with { mut s: Option<std.sync.Shared<Database>> =>
-        let got = share_open(s)
-        if got is .Some(_) { let _ = core.active.fetch_add(1, .SeqCst) }
+    let slot = core.state.with { mut st: PoolState =>
+        let got = share_open(st.db)
+        if got is .Some(_) { st.active += 1 }
         got
     }
     // A closed channel still delivers its last permits, so shutdown shows here too.
@@ -216,20 +231,27 @@ priv fn database_release(move db: std.sync.Shared<Database>) needs { Engine } {
     std.sync.Shared.release_with(move db) { move d: Database => d.close() }
 }
 
-// Close the database outside the lock.
+// Close the database outside the lock, then signal drained only after the pool's
+// own reference has been released and all active checkouts have finished.
 priv fn core_shutdown(core: PoolCore) needs { Engine } {
     core.permits.close()
-    let (slot, empty) = core.database.with { mut s: Option<std.sync.Shared<Database>> =>
-        let old = std.mem.replace(mut s, .None)
-        (move old, core.active.load(.SeqCst) == 0)
+    let slot = core.state.with { mut st: PoolState =>
+        std.mem.replace(mut st.db, .None)
     }
-    if move slot is .Some(db) { database_release(move db) }
-    if empty { core.drained.close() }
+    if move slot is .Some(db) {
+        database_release(move db)
+        let done = core.state.with { mut st: PoolState =>
+            st.db_closed = true
+            st.active == 0
+        }
+        if done { core.drained.close() }
+    }
 }
 
 priv fn core_free(move core: PoolCore) needs { Engine } {
-    let PoolCore { permits, drained, database, .. } = move core
+    let PoolCore { permits, drained, state, .. } = move core
     std.sync.Channel.release(move permits)
     std.sync.Channel.release(move drained)
-    if move std.sync.Mutex.into_inner(move database) is .Some(db) { database_release(move db) }
+    let PoolState { db, .. } = std.sync.Mutex.into_inner(move state)
+    if move db is .Some(d) { database_release(move d) }
 }

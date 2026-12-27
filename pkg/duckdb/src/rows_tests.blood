@@ -148,5 +148,23 @@ test "closing unfinished heavy cursors and streams aborts without blocking and f
             let _ = Cursor.finish(move c)?
         }
         assert conn.scalar_i64("SELECT count(*) FROM tx_log WHERE v = 99")? == 1
+
+        // Cursor.finish reports accurate changed-row counts for DML both before and after next().
+        {
+            let c = conn.scan("INSERT INTO tx_log SELECT i FROM range(7) t(i)")?
+            assert Cursor.finish(move c)? == 7
+        }
+        {
+            let c = conn.scan("INSERT INTO tx_log SELECT i FROM range(4) t(i)")?
+            let stepped = try c.next()
+            if stepped is .Ok(ok) {
+                assert ok
+                assert Cursor.finish(move c)? == 4
+            } else {
+                Cursor.close(move c)
+                assert false
+            }
+        }
+        assert conn.scalar_i64("SELECT count(*) FROM tx_log")? == 13
     }
 }

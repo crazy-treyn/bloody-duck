@@ -331,6 +331,23 @@ test "bounded write_ipc_stream exports multi-batch streams and rejects Arrow 1.4
         }
         assert count == 120 && total == 7140
 
+        // Sink failure marks reader failed so retrying cannot emit another schema or silently drop batches.
+        {
+            let r2 = query(mut conn, "SELECT i FROM range(120) t(i)", 25)?
+            defer Reader.close(move r2)
+            let calls: u64 = 0
+            let failed: Option<u64> = try r2.write_ipc_stream(arrow.IpcWriteOptions {}) { _bytes: [u8] =>
+                calls += 1
+                if calls == 2 { fail duckdb.Error { code: -2, message: "sink failed" } }
+            }
+            assert failed is .None
+            let retry_bytes: u64 = 0
+            let retry: Option<u64> = try r2.write_ipc_stream(arrow.IpcWriteOptions {}) { bytes: [u8] =>
+                retry_bytes += bytes.len
+            }
+            assert retry is .None && retry_bytes == 0
+        }
+
         // Arrow output version 1.4 emits BinaryView (vz), which fails closed cleanly.
         let _ = conn.exec("SET arrow_output_version = '1.4'")?
         match move (try query(mut conn, "SELECT '\\x01'::BLOB AS b", 10)) {
