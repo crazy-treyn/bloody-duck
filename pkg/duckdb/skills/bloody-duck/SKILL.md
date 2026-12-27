@@ -9,8 +9,8 @@ Use `duckdb` for native apps and `duckdb.web` for browser Wasm. This experimenta
 
 ## Setup and tutorials
 
-1. Pick [native](#native-quickstart) by default or [Wasm](#browser-wasm) for a browser. Inspect the existing `package.blood`, enclosing `workspace.blood` and `package.lock`. In an empty directory, create the requested app with `blood new my_app` or `blood new --lib sales_web` and enter it.
-2. Use [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24). For a new project, install the compiler if needed (`blood toolchain install 0.0.24` on Linux or macOS) and run `blood toolchain use 0.0.24` to pin it locally. **Check both `blood --version` and the manifest pin before adding packages.** Version output alone can miss a conflicting pin. Report any mismatch. Leave global settings alone.
+1. Check for [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) before creating a project. If `blood` is missing, install the compiler for your platform and put it on `PATH`. With an existing launcher on Linux or macOS, use `blood toolchain install 0.0.24` if needed. Leave global defaults alone.
+2. Inspect `package.blood`, any enclosing `workspace.blood` and `package.lock`. For a new [native](#native-quickstart) app run `blood new my_app`. For [Wasm](#browser-wasm) run `blood new --lib sales_web`, substituting `files_web` for CSV or `stream_web` for Parquet. Enter the new project and run `blood toolchain use 0.0.24`. **Check both `blood --version` and the manifest pin before adding packages.** Report any mismatch.
 3. On a fresh checkout with a lockfile, run `blood pkg fetch`. If it refers back to itself after an intentional compiler change, confirm the version, run `blood pkg lock` then `blood pkg fetch` and review the lockfile diff. Keep the `.blood` store.
 4. Install only missing packages. With SQL or Arrow, [pin the driver and adapter together](#optional-native-adapters) from the start. Run the checks for the chosen target and report the results. Offer tutorials and a local copy of this skill.
 
@@ -18,14 +18,31 @@ To inspect an installed package, run `blood pkg info duckdb --json` and substitu
 
 If the Blood language skill is missing from your agent, read `SKILL.md` at the “Agent skill” path printed by `blood toolchain use`. The default compiler points to `~/.blood/default/share/skill/SKILL.md`. Use the project version when it differs.
 
-Bloody Duck ships its own skill, which package installation leaves in the cache. To install it for this project on Linux or macOS, use `duckdb.web` for a browser app and `.claude/skills` for Claude Code. Keep any existing skill intact.
+### Copy the Bloody Duck skill into a project
+
+Both packages include this skill. To install a local copy on Linux or macOS, define this function in the project root. It leaves the package cache and any existing copy intact.
 
 ```sh
-cache=$(blood pkg info duckdb --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["cache_path"])')
-skills=.agents/skills
-mkdir -p "$skills" && mkdir "$skills/bloody-duck" &&
-  cp -R "$cache/skills/bloody-duck/." "$skills/bloody-duck/" && chmod -R u+rwX "$skills/bloody-duck"
+copy_bloody_duck_skill() (
+    case "$2" in .agents/skills|.claude/skills) ;; *) return 2 ;; esac
+    info=$(blood pkg info "$1" --json) || return 1
+    cache=$(printf '%s' "$info" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cache_path"])') || return 1
+    src="$cache/skills/bloody-duck"
+    dst="$2/bloody-duck"
+    test -f "$src/SKILL.md" || return 1
+    mkdir -p "$2" && mkdir "$dst" &&
+        cp -R "$src/." "$dst/" && chmod -R u+rwX "$dst"
+)
 ```
+
+Run one command for the installed package and agent.
+
+| Package | Claude Code | Agents using `.agents` |
+| --- | --- | --- |
+| Native | `copy_bloody_duck_skill duckdb .claude/skills` | `copy_bloody_duck_skill duckdb .agents/skills` |
+| Browser | `copy_bloody_duck_skill duckdb.web .claude/skills` | `copy_bloody_duck_skill duckdb.web .agents/skills` |
+
+### Tutorials
 
 **If asked for a tutorial**, offer these choices, then load only the one picked and build it with the user step by step:
 
@@ -92,7 +109,7 @@ In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `t
 - Open a file once with `duckdb.open(path)?`. For parallel work see [below](#run-queries-in-parallel). Close cursors and Arrow readers before reusing the connection.
 - To cancel, pass `let control = conn.control()?` to another task and call `control.interrupt()?`. A control is copyable and needs no close. Once the session has ended, `interrupt` returns `false` and `progress` returns `.None`.
 - Call `duckdb.enable_parquet()?` or `duckdb.enable_json()?` before the first open. CSV needs no registration. Bind paths as in `conn.scalar_i64_params("SELECT count(*) FROM read_parquet(?)", [.Text(path.clone())])?`.
-- For known CSV layouts specify `auto_detect=false`, delimiter, quote, escape and column types. Automatic dialect detection can accept an unmatched quote. Typed NDJSON can coerce `399.7` into `400`. For strict JSON integers check `json_type` before casting. Bind export paths with `COPY (…) TO (?)`. See [checked CSV and NDJSON to Parquet](https://github.com/crazy-treyn/bloody-duck/blob/master/docs/native-guide.md#read-and-write-parquet-csv-and-json).
+- For known CSV layouts specify `auto_detect=false`, delimiter, quote, escape and column types. Automatic dialect detection can accept an unmatched quote. Explicit columns match by position, so validate header names in order before importing a known feed. Typed NDJSON can coerce `399.7` into `400`. For strict JSON integers check `json_type` before casting. Bind export paths with `COPY (…) TO (?)`. See [checked CSV and NDJSON to Parquet](https://github.com/crazy-treyn/bloody-duck/blob/master/docs/native-guide.md#read-and-write-parquet-csv-and-json).
 - Even in memory, the engine can access host files. For apps without file imports or exports, consider `duckdb.open_with(path, duckdb.Config { external_access: false })?`. Read-only mode alone still allows exports.
 
 ## Reuse statements and group writes
@@ -278,7 +295,7 @@ For a site without demo pages, copy only the runtime files in `cache_path/docs/d
 - Import `loadApplication` and `attach` from `./engine.js`. Use one `duckdb.web.Client` per host. Await `host.drain()` after queueing work. Close the host before dropping the Blood handle.
 - For local uploads follow `starter/files.blood` and `browser/files.js`. Enable `{ files: true }`, copy at most 16 MiB per Blood payload and free the temporary allocation in `finally`. After `register_file("upload.csv", bytes)` completes with `.Done`, query `files/upload.csv`. Enable `extensions: ['parquet']` for Parquet or `['json']` for JSON.
 - For larger files follow `starter/stream.blood` and `browser/stream.js`. Set `maxUploadBytes` on `attach` (up to 64 MiB). Call `await host.registerFile(name, bytes)` before the query and `await host.dropFile(name)` after consuming it. Await each file call between drains. Results and Blood payloads still have a 16 MiB ceiling.
-- Match `client.complete` events to request IDs. Handle `.Failed(message)` and consume `.Result` or `.Batch` bytes inside the callback. Read Arrow with `duckdb.web.reader(data)`, `next_layout` and the typed views. Check nulls before access. Keep the cursor from `.Opened(cursor)` and check the schema with `duckdb.web.reader(data)` before the first batch. Request another batch with `next(cursor)`. A stream ends automatically on `.End` or a failed `next`. Use `close_stream` only to stop early.
+- Match `client.complete` events to request IDs. Handle `.Failed(message)` and consume `.Result` or `.Batch` bytes inside the callback. Read Arrow with `duckdb.web.reader(data)`, `next_layout` and the typed views. For SQL `BOOLEAN`, use `duckdb.web.is_boolean(field)` and `duckdb.web.bool_view(batch, data, i)?.get(row)?` to handle `arrow.bool8` and packed booleans. Check nulls before access. Keep the cursor from `.Opened(cursor)` and check the schema with `duckdb.web.reader(data)` before the first batch. Request another batch with `next(cursor)`. A stream ends automatically on `.End` or a failed `next`. Use `close_stream` only to stop early.
 - Use `exec` or `exec_prepared` for writes without output. Check transaction state before retrying after delivery failure. For `insert_arrow` match names in table order or stage and insert `BY NAME`. See the [browser guide](https://github.com/crazy-treyn/bloody-duck/blob/master/docs/browser.md).
 
 ### Remote Parquet in the browser
