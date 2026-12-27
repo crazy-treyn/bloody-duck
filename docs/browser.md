@@ -194,6 +194,7 @@ Stream concurrency rules:
 | `Outcome` | `Connected(conn)`, `Prepared(stmt)`, `Opened(stream)`, `Result`, `Batch`, `File`, `Done`, `End`, `Cancelled`, `CancelRefused`, `Failed(str)`. |
 | `Error` | `QueueFull`, `IdExhausted`, `HeaderTooLarge`, `DataTooLarge`, `InvalidText`, `InvalidFileName`, `UnsafeInteger`, `InvalidDouble`, `InvalidArrow`, `InvalidScalar`, `UnknownRequest`, `InvalidResponse`. |
 | Arrow helpers | `reader(ipc: [u8]) -> arrow.StreamReader`, `scalar_i64(ipc) -> i64` (1×1 non-null `Int64`, no extension metadata), `scalar_bigint(ipc) -> std.bigint.BigInt` (8–64-bit ints and 16-byte `arrow.opaque` DuckDB `hugeint`/`uhugeint`). |
+| Boolean columns | `is_boolean(field) -> bool` checks the logical type. `bool_view(batch, data, i)?` borrows the column and `get(row)?` returns an `Option<bool>`. |
 
 Every submit method returns a `Request` or a local `duckdb.web.Error`. Handle `.Failed(message)` in `duckdb_receive` for SQL, I/O, and host errors; a successfully drained queue can contain failed commands. Returning `false` from `duckdb_receive` signals a broken protocol and stops the host (`"Blood refused completion for request <id>"`).
 
@@ -260,11 +261,22 @@ The page renders the first 200 departments. To filter the whole result, add `WHE
 
 Change the SQL projection first. Match its column order and types in `consume`, update the stored fields and `@export` getters, then read those exports in the page script. For example, changing a `BIGINT` sum to a `DOUBLE` mean changes the JS value from `BigInt` to `Number`.
 
-Check `batch.schema().fields[i].data_type` and `view.is_valid(row)` before reading a value. For primitive views also check `byte_width()`. Each view below takes `(data, i)`. Preserve missing values with `Option<T>` and expose validity separately when a JS getter needs it.
+For a SQL `BOOLEAN`, the bundled DuckDB worker uses [`arrow.bool8`](https://arrow.apache.org/docs/format/CanonicalExtensions.html#bit-boolean), an `Int8` column with an extension tag. Check `duckdb.web.is_boolean(field)` when the schema arrives, including for an empty result. The helper below accepts both this representation and packed Arrow booleans. It rejects ordinary `TINYINT` columns and keeps SQL `NULL` distinct from `false`.
+
+```text
+let flags = duckdb.web.bool_view(batch, data, i)?
+for row in 0..batch.num_rows() {
+    if flags.get(row)? is .Some(flag) {
+        present += 1
+        if flag { enabled += 1 }
+    }
+}
+```
+
+For other columns check `batch.schema().fields[i].data_type` and `view.is_valid(row)` before reading a value. For primitive views also check `byte_width()`. Each view below takes `(data, i)`. Preserve missing values with `Option<T>` and expose validity separately when a JS getter needs it.
 
 | SQL | Arrow type | Batch view | Read a present value |
 | --- | --- | --- | --- |
-| `BOOLEAN` | `.Boolean` | `bool_view` | `value(row)` |
 | `INTEGER` | `.Int32` | `primitive_view`, 4 bytes | `i32_at(row)` |
 | `BIGINT` | `.Int64` | `primitive_view`, 8 bytes | `i64_at(row)` |
 | `DOUBLE` | `.Float64` | `primitive_view`, 8 bytes | `f64_at(row)` |

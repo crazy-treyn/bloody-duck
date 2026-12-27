@@ -34,6 +34,21 @@ priv fn fixed_wire(move metadata: Vec<arrow.MetadataEntry>, low: u64, high: u64,
     single_column(move field, arrow.Array.FixedSizeBinary(move column))?
 }
 
+priv fn annotated_wire(move kind: arrow.DataType, move metadata: Vec<arrow.MetadataEntry>)
+    -> std.bytes.Bytes fails { arrow.Error } {
+    let field = arrow.Field { name: "x", data_type: kind.clone(), nullable: false, metadata: move metadata }
+    let bytes: [u8; 16] = [0xff; 16]
+    let column = arrow.PrimitiveArray.from_parts(move kind, arrow.Buffer.from_slice(bytes), arrow.NullBuffer.none(1), 0, 1)?
+    single_column(move field, .Primitive(move column))?
+}
+
+priv fn first_layout(ipc: [u8]) -> arrow.BatchLayout fails { Error } {
+    let r = reader(ipc) ?? fail .InvalidArrow
+    let layout = r.next_layout(ipc) ?? fail .InvalidArrow
+    let .Some(batch) = layout else { fail .InvalidArrow }
+    move batch
+}
+
 test "integer scalars preserve signed minima, unsigned maxima and the high limb of SUM(BIGINT)" {
     let signed = opaque_metadata("arrow.opaque", r#"{"type_name":"hugeint","vendor_name":"DuckDB"}"#)
     let unsigned = opaque_metadata("arrow.opaque", r#"{"vendor_name":"DuckDB", "type_name":"uhugeint"}"#)
@@ -120,4 +135,92 @@ test "an early EOS or a body overlapping the EOS cannot silently change a scalar
     let conn = open_test(mut c)?
     assert (try c.insert_arrow(conn, "values", two.view_of(), true)) is .Err(.InvalidArrow)
     assert c.pending() == 0
+}
+
+test "packed boolean IPC exposes bits and null validity through BoolView" {
+    let field = arrow.Field.new("flag", .Boolean, true)
+    let values: [u8; 2] = [0xb6, 0x01]
+    let valid: [u8; 2] = [0xbb, 0x03]
+    let nulls = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice(valid), 0, 10)?
+    let column = arrow.BooleanArray.from_parts(arrow.Buffer.from_slice(values), move nulls, 0, 10)?
+    let wire = single_column(move field, .Boolean(move column))?
+    let batch = first_layout(wire.view_of())?
+    assert is_boolean(batch.schema().fields[0])
+    let view = bool_view(batch, wire.view_of(), 0)?
+    assert view.get(0)? == .Some(false)
+    assert view.get(1)? == .Some(true)
+    assert view.get(2)? is .None
+    assert view.get(3)? == .Some(false)
+    assert view.get(4)? == .Some(true)
+    assert view.get(5)? == .Some(true)
+    assert view.get(6)? is .None
+    assert view.get(7)? == .Some(true)
+    assert view.get(8)? == .Some(true)
+    assert view.get(9)? == .Some(false)
+    assert (try view.get(10)) is .Err(.InvalidArrow)
+}
+
+test "arrow.bool8 Int8 IPC treats nonzero bytes as true and honors null validity" {
+    let field = arrow.Field {
+        name: "flag",
+        data_type: .Int8,
+        nullable: true,
+        metadata: opaque_metadata("arrow.bool8", ""),
+    }
+    let bytes: [u8; 9] = [0x00, 0x01, 0xff, 0x02, 0x00, 0xff, 0x80, 0x00, 0x7f]
+    let valid: [u8; 2] = [0xcf, 0x01]
+    let nulls = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice(valid), 0, 9)?
+    let column = arrow.PrimitiveArray.from_parts(.Int8, arrow.Buffer.from_slice(bytes), move nulls, 0, 9)?
+    let wire = single_column(move field, .Primitive(move column))?
+    let batch = first_layout(wire.view_of())?
+    assert is_boolean(batch.schema().fields[0])
+    let view = bool_view(batch, wire.view_of(), 0)?
+    assert view.get(0)? == .Some(false)
+    assert view.get(1)? == .Some(true)
+    assert view.get(2)? == .Some(true)
+    assert view.get(3)? == .Some(true)
+    assert view.get(4)? is .None
+    assert view.get(5)? is .None
+    assert view.get(6)? == .Some(true)
+    assert view.get(7)? == .Some(false)
+    assert view.get(8)? == .Some(true)
+    assert (try view.get(9)) is .Err(.InvalidArrow)
+}
+
+test "boolean views reject TINYINT, other extensions, wrong physical types and bad indexes" {
+    let annotations: Vec<Vec<arrow.MetadataEntry>> = [
+        [],
+        opaque_metadata("arrow.uuid", ""),
+        opaque_metadata("arrow.bool", ""),
+        opaque_metadata("arrow.bool8", "{}"),
+        [arrow.MetadataEntry { key: "ARROW:extension:metadata", value: "" }],
+        [
+            arrow.MetadataEntry { key: "ARROW:extension:name", value: "arrow.bool8" },
+            arrow.MetadataEntry { key: "ARROW:extension:metadata", value: "" },
+            arrow.MetadataEntry { key: "ARROW:extension:name", value: "arrow.bool8" },
+        ],
+    ]
+    for entries in annotations {
+        let wire = annotated_wire(.Int8, entries.clone())?
+        let batch = first_layout(wire.view_of())?
+        assert !is_boolean(batch.schema().fields[0])
+        assert (try bool_view(batch, wire.view_of(), 0)) is .Err(.InvalidArrow)
+    }
+    let kinds: Vec<arrow.DataType> = [.Int16, .UInt8]
+    for kind in kinds {
+        let wire = annotated_wire(kind.clone(), opaque_metadata("arrow.bool8", ""))?
+        let batch = first_layout(wire.view_of())?
+        assert !is_boolean(batch.schema().fields[0])
+        assert (try bool_view(batch, wire.view_of(), 0)) is .Err(.InvalidArrow)
+    }
+    let field = arrow.Field.new("flag", .Boolean, false)
+    let bits: [u8; 1] = [1]
+    let column = arrow.BooleanArray.from_parts(arrow.Buffer.from_slice(bits), arrow.NullBuffer.none(1), 0, 1)?
+    let wire = single_column(move field, .Boolean(move column))?
+    let batch = first_layout(wire.view_of())?
+    assert (try bool_view(batch, wire.view_of(), 1)) is .Err(.InvalidArrow)
+    assert (try bool_view(batch, wire.view_of(), std.u64.MAX)) is .Err(.InvalidArrow)
+    let view = bool_view(batch, wire.view_of(), 0)?
+    assert (try view.get(1)) is .Err(.InvalidArrow)
+    assert (try view.get(std.u64.MAX)) is .Err(.InvalidArrow)
 }

@@ -16,6 +16,7 @@ Nothing has been released yet. Version 0.1.0 is unreleased: there is no release 
 - Borrowed Arrow column aggregates, checked visitors, null counts and owned dictionary keys and labels.
 - Standalone tests in every starter, with native and browser guides available in the package cache.
 - Browser Parquet starter that streams Arrow batches to Blood and aggregates nullable temperatures.
+- Browser `duckdb.web.bool_view` reads nullable SQL booleans from DuckDB's `arrow.bool8` columns and packed Arrow booleans.
 - Browser CSV starter with grouped totals and local file handling. The JavaScript host can register larger inputs directly with an explicit upload limit.
 - Browser Wasm engine with Arrow results, plus bundled JSON and Parquet extensions.
 - Public HTTPS and S3 reads.

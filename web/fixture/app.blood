@@ -13,6 +13,7 @@ struct State {
     rows: u64 = 0
     auto_read: bool = false
     exact: bool = false
+    aggregate_once: bool = false
     bytes: std.bytes.Bytes
 }
 
@@ -37,6 +38,11 @@ priv fn request(mut s: State, action: str, text: str) -> duckdb.web.Request fail
     let conn = s.conn ?? fail .InvalidResponse
     match action {
         "query" => s.client.query(conn, text)?
+        "aggregate" => {
+            let req = s.client.query(conn, text)?
+            s.aggregate_once = true
+            req
+        }
         "bigint" => {
             let req = s.client.query(conn, text)?
             s.exact = true
@@ -89,12 +95,23 @@ pub fn submit(handle: u64, op: [u8], data: [u8]) -> u32 {
 
 priv fn aggregate(mut s: State, data: [u8]) fails { duckdb.web.Error } {
     let r = duckdb.web.reader(data)?
-    if r.schema().num_fields() != 1 || !(r.schema().fields[0].data_type is .Int64) {
-        fail .InvalidScalar
-    }
+    if r.schema().num_fields() != 1 { fail .InvalidScalar }
+    let flags = duckdb.web.is_boolean(r.schema().fields[0])
+    if !flags && !(r.schema().fields[0].data_type is .Int64) { fail .InvalidScalar }
     while true {
         let more = r.next_layout(data) ?? fail .InvalidArrow
         let .Some(batch) = more else { break }
+        if flags {
+            // Count present and true separately so NULL cannot pass as false.
+            let values = duckdb.web.bool_view(batch, data, 0)?
+            for row in 0..batch.num_rows() {
+                if values.get(row)? is .Some(flag) {
+                    s.rows += 1
+                    if flag { s.result += 1 }
+                }
+            }
+            continue
+        }
         let values = batch.primitive_view(data, 0) ?? fail .InvalidArrow
         let total = arrow.sum_i64_view(values) ?? fail .InvalidArrow
         s.result += total ?? 0
@@ -134,6 +151,12 @@ pub fn receive(handle: u64, id: u32, status: u32, resource: u32, data: [u8]) -> 
                     .Ok(value) => { s.status = value.to_str() }
                     .Err(error) => { s.status = error.message() }
                 }
+            } else if s.aggregate_once {
+                s.aggregate_once = false
+                s.result = 0
+                s.rows = 0
+                aggregate(mut s, data) ?? return false
+                s.status = "result"
             } else {
                 s.status = "result"
                 s.result = duckdb.web.scalar_i64(data) ?? return false
@@ -165,6 +188,7 @@ pub fn receive(handle: u64, id: u32, status: u32, resource: u32, data: [u8]) -> 
         .Failed(message) => {
             s.auto_read = false
             s.exact = false
+            s.aggregate_once = false
             s.status = message.clone()
         }
     }

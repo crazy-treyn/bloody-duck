@@ -120,3 +120,64 @@ pub fn scalar_bigint(ipc: [u8]) -> std.bigint.BigInt fails { Error } {
         _ => fail .InvalidScalar
     }
 }
+
+/// Recognize packed booleans and DuckDB's arrow.bool8 without confusing
+/// an ordinary TINYINT or another extension with the same physical storage.
+pub fn is_boolean(field: arrow.Field) -> bool {
+    let packed = field.data_type is .Boolean
+    if !packed && !(field.data_type is .Int8) { return false }
+    let name = false
+    let metadata = false
+    for entry in field.metadata {
+        if entry.key == "ARROW:extension:name" {
+            if name || entry.value != "arrow.bool8" { return false }
+            name = true
+        } else if entry.key == "ARROW:extension:metadata" {
+            if metadata || !entry.value.is_empty() { return false }
+            metadata = true
+        } else if entry.key.starts_with("ARROW:extension:") {
+            return false
+        }
+    }
+    if packed { !name && !metadata } else { name && metadata }
+}
+
+priv enum BoolStorage {
+    Packed(arrow.BoolView)
+    Bool8(arrow.PrimitiveView)
+}
+
+/// A nullable Boolean column borrowed from the current IPC bytes.
+pub struct BoolView {
+    priv storage: BoolStorage
+}
+
+/// Use the same IPC bytes that produced the layout. Arrow checks the buffers.
+pub fn bool_view(batch: arrow.BatchLayout, data: [u8], column: u64) -> BoolView from { data } fails { Error } {
+    let schema = batch.schema()
+    if column >= batch.num_columns() || column >= schema.num_fields() { fail .InvalidArrow }
+    let field = schema.fields[column]
+    if !is_boolean(field) { fail .InvalidArrow }
+    if field.data_type is .Boolean {
+        let bits = batch.bool_view(data, column) ?? fail .InvalidArrow
+        return BoolView { storage: .Packed(move bits) }
+    }
+    let bytes = batch.primitive_view(data, column) ?? fail .InvalidArrow
+    BoolView { storage: .Bool8(move bytes) }
+}
+
+/// Return None for a SQL NULL. A nonzero bool8 byte represents true.
+pub fn BoolView.get(v: BoolView, row: u64) -> Option<bool> fails { Error } {
+    match v.storage {
+        .Packed(bits) => {
+            if row >= bits.len() { fail .InvalidArrow }
+            if !bits.is_valid(row) { return .None }
+            .Some(bits.value(row))
+        }
+        .Bool8(bytes) => {
+            if row >= bytes.len() { fail .InvalidArrow }
+            if !bytes.is_valid(row) { return .None }
+            .Some(bytes.raw_values()[row] != 0)
+        }
+    }
+}

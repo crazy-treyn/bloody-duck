@@ -125,6 +125,11 @@ export async function testClient() {
       '-170141183460469231731687303715884105728'
     )
     await run('bigint', 'SELECT true', /integer/i)
+    const flags = 'SELECT CASE WHEN i % 4 = 3 THEN NULL ELSE i % 4 = 0 END AS flag FROM range(5000) t(i)'
+    await run('aggregate', flags, 'result')
+    check(total() === 1250n && rows() === 3750n, 'nullable BOOLEAN result')
+    await run('scan', flags, 'end')
+    check(total() === 1250n && rows() === 3750n, 'nullable BOOLEAN stream')
     await scalar('SELECT 1::BIGINT /*' + 'x'.repeat(8192) + '*/', 1n)
     await run('stream', 'SELECT i FROM range(10000) t(i)', 'opened')
     check(rows() === 0n, 'no prefetch')
