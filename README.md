@@ -32,23 +32,18 @@ The agent installs the native package and runs a test query. For a browser app, 
 
 ## Install in your application
 
-Building a browser app? Skip to [Browser Wasm](#browser-wasm).
+Requires [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Git, `curl`, and a C/C++ toolchain. Building for the browser? Skip to [Browser Wasm](#browser-wasm).
 
-For a native app, you need [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Git, `curl` and the tools listed for your platform. Download the pinned DuckDB v2.0.1 static archives once and point the linker at them with `LIBRARY_PATH` (or `LIB` on Windows).
-
-For a new app, pin Blood in the project and add `duckdb` from `v0.1.2`.
+1. **Add the package:**
 
 ```sh
 blood new my_app
 cd my_app
 blood toolchain use 0.0.25
-blood --version
 blood pkg add github:crazy-treyn/bloody-duck@v0.1.2 --path pkg/duckdb --allow-ffi
 ```
 
-In an existing app, [check the compiler and project pin](docs/errors.md#compiler-version-and-stale-locks) before adding packages.
-
-Download and verify the DuckDB v2.0.1 static libraries once per machine, then point `LIBRARY_PATH` (or `LIB` on Windows) at that directory:
+2. **Download DuckDB v2.0.1 static libraries** (once per machine) and set `LIBRARY_PATH` (or `LIB` on Windows):
 
 **Linux x86-64** (AVX2, glibc, Clang 16+, libstdc++ headers)
 
@@ -70,7 +65,7 @@ tar -xzf /tmp/duckdb.tar.gz -C ~/Library/Caches/duckdb-v2.0.1
 export LIBRARY_PATH="$HOME/Library/Caches/duckdb-v2.0.1"
 ```
 
-**Windows x64** (AVX2, LLVM Clang 16+, LLD, Visual Studio C++ Build Tools + Windows SDK, in an x64 Developer PowerShell)
+**Windows x64** (AVX2, Clang 16+, LLD, Visual Studio C++ Build Tools + Windows SDK, x64 Developer PowerShell)
 
 ```powershell
 $dir = "$env:LOCALAPPDATA\duckdb-v2.0.1-md"
@@ -81,9 +76,7 @@ tar.exe -xzf "$dir\duckdb.tar.gz" -C $dir
 $env:LIB = "$dir;$env:LIB"
 ```
 
-Linux and macOS pull official static archives directly from `github.com/duckdb/duckdb/releases/tag/v2.0.1`. Windows pulls the `/MD`-compatible static archive from the Bloody Duck `v0.1.2` GitHub Release (matching Blood's Windows runtime). CI exercises Windows on Windows Server only; Windows 10/11 desktop is not yet verified.
-
-Blood makes the `duckdb` namespace available immediately. `--allow-ffi` authorizes native calls. `blood check` and `blood lint` work even without `LIBRARY_PATH` / `LIB` set. Commit `package.blood` and `package.lock` so checkouts restore the same revision with `blood pkg fetch`.
+`blood check` and `blood lint` work even without `LIBRARY_PATH` / `LIB` set. Commit `package.blood` and `package.lock` so checkouts restore with `blood pkg fetch`.
 
 ## First query
 
@@ -110,24 +103,18 @@ If Blood warns that the native archives are too large for the test cache, the te
 
 ### Optional adapters
 
-The driver works by itself. Add optional adapters from the **same release tag** (`@v0.1.2`).
-
-For [Arrow](pkg/arrow/README.md), add the adapter. Blood resolves its Arrow dependency automatically.
+Add optional adapters from the same release tag (`@v0.1.2`):
 
 ```sh
+# Arrow (zero-copy views, owned batches, nested appends)
 blood pkg add github:crazy-treyn/bloody-duck@v0.1.2 --path pkg/arrow --name duckdb.arrow --allow-ffi
-```
 
-For [typed SQL](pkg/sql-duckdb/README.md), try the [sales CLI](examples/typed/main.blood). Grant `Clock` to Blood SQL and its adapter.
-
-```sh
+# Typed SQL (Blood sql.Db adapter; requires Clock)
 blood pkg add sql --caps Clock
 blood pkg add github:crazy-treyn/bloody-duck@v0.1.2 --path pkg/sql-duckdb --name duckdb.sql --allow-ffi --caps Clock
 ```
 
-All packages live on `master` and share the same release tag, so one `package.lock` works across Linux, macOS, and Windows.
-
-The [external application](tests/consumer/main.blood) uses all three packages with a Parquet round trip. See the [native guide](docs/native-guide.md) for files, config, prepared statements, transactions, chunked scans, formats, cancellation, [parallel queries](docs/native-guide.md#run-queries-in-parallel) and errors.
+See [pkg/arrow](pkg/arrow/README.md), [pkg/sql-duckdb](pkg/sql-duckdb/README.md), the [typed sales CLI](examples/typed/main.blood), and the [native guide](docs/native-guide.md) for full examples.
 
 ## Documentation
 
