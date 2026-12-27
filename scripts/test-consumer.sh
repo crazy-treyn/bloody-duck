@@ -7,7 +7,7 @@ case "${DUCKDB_LINK:-}" in
     *) echo "DUCKDB_LINK must be static or shared" >&2; exit 2 ;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-# Keep the consumer outside this workspace. Blood 0.0.23 refuses whitespace
+# Keep the consumer outside this workspace. Blood 0.0.24 refuses whitespace
 # and percent escapes in local Git URLs.
 tmp=$(cd "${TMPDIR:-/tmp}" && pwd -P)
 if [[ ! $tmp =~ ^/[a-zA-Z0-9._/-]+$ || $tmp == "$root" || $tmp == "$root"/* ]]; then

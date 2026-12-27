@@ -74,7 +74,7 @@ try {
   await source('web/package.lock', 'package.lock')
   await add(
     'workspace.blood',
-    'Workspace {\n    toolchain: "0.0.23"\n    members: ["duckdb.web", "example"]\n}\n'
+    'Workspace {\n    toolchain: "0.0.24"\n    members: ["duckdb.web", "example"]\n}\n'
   )
   for (const name of ['app.blood', 'package.blood', 'sales.html', 'sales.js']) {
     await source('web/example/' + name, 'example/' + name)

@@ -5,13 +5,13 @@ description: Use Bloody Duck to embed DuckDB in Blood applications. Use for duck
 
 # Bloody Duck
 
-Use `duckdb` for native apps and `duckdb.web` for browser Wasm. This experimental client targets Blood 0.0.23 and DuckDB 2.0.1. Native code uses the unstable v2 C API.
+Use `duckdb` for native apps and `duckdb.web` for browser Wasm. This experimental client targets Blood 0.0.24 and DuckDB 2.0.1. Native code uses the unstable v2 C API.
 
 ## Setup and tutorials
 
 When the user asks for setup, follow these steps.
 
-1. Check `blood --version`. If Blood is missing, point the user to [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23).
+1. Check `blood --version`. If Blood is missing, point the user to [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24).
 2. In an existing app, check `package.blood`, any enclosing `workspace.blood` and `package.lock`. Respect the project's pins. Run `blood pkg fetch` on a fresh checkout.
 3. Follow the [native quickstart](#native-quickstart) unless the project or request targets [browser Wasm](#browser-wasm). Create a project only if there isn't one. Add only missing packages, including any [requested native adapters](#optional-native-adapters).
 4. Run the check for that target and report what passed or failed. Offer tutorials and ask whether to install this skill in the project.

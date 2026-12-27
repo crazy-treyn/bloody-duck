@@ -4,7 +4,7 @@ Development happens on `master`. Keep pull requests small and include tests and 
 
 ## Build and test
 
-Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git, curl and the toolchain for your target from the [build instructions](README.md#build-from-source).
+Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Git, curl and the toolchain for your target from the [build instructions](README.md#build-from-source).
 
 Native checks from the repository root:
 

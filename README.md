@@ -34,7 +34,7 @@ The agent installs the native package and runs a test query. For a browser app, 
 
 Building a browser app? Skip to [Browser Wasm](#browser-wasm).
 
-For a native app, you need [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and the tools listed for your platform. The package includes DuckDB.
+For a native app, you need [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Git and the tools listed for your platform. The package includes DuckDB.
 
 If you already have a Blood project, open its package directory. Otherwise, create one.
 
@@ -113,7 +113,7 @@ The [external application](tests/consumer/main.blood) uses all three packages wi
 
 ### Using multiple targets
 
-Each branch packages one architecture so a Linux build only fetches Linux libraries. When switching targets, change the branch on all DuckDB dependencies together, run `blood pkg lock`, and review the resulting lockfile. Keep separate manifest and lock pairs for concurrent builds across targets. Blood 0.0.23 has no target selector for Git dependencies.
+Each branch packages one architecture so a Linux build only fetches Linux libraries. When switching targets, change the branch on all DuckDB dependencies together, run `blood pkg lock`, and review the resulting lockfile. Keep separate manifest and lock pairs for concurrent builds across targets. Blood 0.0.24 has no target selector for Git dependencies.
 
 ## Documentation
 
@@ -153,13 +153,13 @@ The [sales example](examples/sales/main.blood) opens an in-memory database, inse
 
 These instructions are for contributors building the source checkout on `master`. Applications using the [platform packages](#install-in-your-application) already have all the DuckDB libraries they need.
 
-Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git, curl, Python 3 (`python3` on Unix, `python` on Windows; 3.9+ for maintainer tools) and the corresponding toolchain.
+Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Git, curl, Python 3 (`python3` on Unix, `python` on Windows; 3.9+ for maintainer tools) and the corresponding toolchain.
 
 | Target | Build requirements |
 | --- | --- |
 | Linux x86-64 with AVX2 | Clang 16+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock` and binutils |
 | macOS 15+ on Apple Silicon | Xcode Command Line Tools and an ARM64 terminal |
-| Windows x64 with AVX2 | LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK. Tested in CI on Windows Server only; Windows 10/11 desktop is not yet verified. Blood's [Windows support](https://github.com/anomalyco/blood/blob/v0.0.23/docs/windows-bootstrap.md) is experimental. |
+| Windows x64 with AVX2 | LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK. Tested in CI on Windows Server only; Windows 10/11 desktop is not yet verified. Blood's [Windows support](https://github.com/anomalyco/blood/blob/v0.0.24/docs/windows-bootstrap.md) is experimental. |
 
 ### Linux and macOS
 
@@ -211,13 +211,13 @@ LD_LIBRARY_PATH="$PWD/build" ./build/sales-dev
 
 | Sales application, release build | Executable | Gzip transfer | Separate DuckDB library |
 | --- | ---: | ---: | ---: |
-| Static core | 54.2 MiB | 19.3 MiB | None |
-| Static with JSON | 55.0 MiB | 19.6 MiB | None |
-| Static with Parquet | 56.8 MiB | 20.3 MiB | None |
-| Static with both | 57.5 MiB | 20.6 MiB | None |
-| Shared core | 172 KiB | 84 KiB | 92.1 MiB |
+| Static core | 54.4 MiB | 19.3 MiB | None |
+| Static with JSON | 55.2 MiB | 19.6 MiB | None |
+| Static with Parquet | 56.9 MiB | 20.3 MiB | None |
+| Static with both | 57.7 MiB | 20.6 MiB | None |
+| Shared core | 306 KiB | 125 KiB | 92.1 MiB |
 
-Measured from the source checkout with Blood 0.0.23 and Clang 23.1.5 on Linux x86-64. Results vary with the application and toolchain. The [size check](scripts/measure-size.sh) runs every variant, checks output and inspects ELF dependencies. A static glibc executable may still depend on the host for services such as account or name lookup. The release test runs a static Parquet, SQL and Arrow consumer in a filesystem with no installed libraries, extension cache or network when Bubblewrap is available.
+Measured from the source checkout with Blood 0.0.24 and Clang 23.1.3 on Linux x86-64. Results vary with the application and toolchain. The [size check](scripts/measure-size.sh) runs every variant, checks output and inspects ELF dependencies. A static glibc executable may still depend on the host for services such as account or name lookup. The release test runs a static Parquet, SQL and Arrow consumer in a filesystem with no installed libraries, extension cache or network when Bubblewrap is available.
 
 Use `blood check` for quick feedback without linking. The normal application build links a cached DuckDB archive. It never recompiles DuckDB's C++ sources. Reproduce clean builds, small edits and the link portion separately with `./bench/compile.py --samples 5`.
 

@@ -2,7 +2,7 @@
 
 A guide and API reference for choosing and combining the three native packages: `duckdb` (core driver), `duckdb.arrow` (Arrow interchange), and `duckdb.sql` (Blood `sql.Db` adapter).
 
-This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.23 and DuckDB 2.0.1.
+This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.24 and DuckDB 2.0.1.
 
 The native `duckdb` driver has no dependency on either adapter. Add only the adapters your application needs.
 

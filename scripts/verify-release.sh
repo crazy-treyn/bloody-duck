@@ -43,8 +43,8 @@ cmp "$archive.sha256" "$second.sha256"
 python3 tests/native_bundle.py
 version=$(blood --version)
 echo "$version"
-if [[ $version != 'blood 0.0.23 '* ]]; then
-    echo 'The release requires Blood 0.0.23' >&2
+if [[ $version != 'blood 0.0.24 '* ]]; then
+    echo 'The release requires Blood 0.0.24' >&2
     exit 1
 fi
 blood pkg fetch

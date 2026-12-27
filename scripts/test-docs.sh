@@ -10,7 +10,7 @@ mkdir "$work/docs"
 cp -R pkg package.lock "$work/"
 cat > "$work/workspace.blood" <<'BLOOD'
 Workspace {
-    toolchain: "0.0.23"
+    toolchain: "0.0.24"
     members: ["pkg/duckdb", "pkg/sql-duckdb", "pkg/arrow", "docs"]
 }
 BLOOD

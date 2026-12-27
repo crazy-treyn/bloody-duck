@@ -22,8 +22,8 @@ for (const dir of process.env.PATH.split(delimiter)) {
     if (error.code !== 'ENOENT') throw error
   }
 }
-if (!compiler || !execFileSync(compiler, ['--version'], { encoding: 'utf8' }).startsWith('blood 0.0.23 ')) {
-  throw Error('Expected Blood 0.0.23 on PATH')
+if (!compiler || !execFileSync(compiler, ['--version'], { encoding: 'utf8' }).startsWith('blood 0.0.24 ')) {
+  throw Error('Expected Blood 0.0.24 on PATH')
 }
 const blood = (...args) => execFileSync(compiler, args, { cwd: root, stdio: 'inherit' })
 blood('pkg', 'fetch')
