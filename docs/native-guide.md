@@ -276,11 +276,9 @@ test "native guide: atomic writes, scoped reads, and rollback with tx" {
         }?
         assert inserted == 2
 
-        let failed = try {
-            conn.tx { tx: duckdb.Connection =>
-                let _ = tx.exec("INSERT INTO balance VALUES (999)")?
-                tx.exec("INSERT INTO missing_table VALUES (1)")?
-            }?
+        let failed: Result<u64, duckdb.Error> = try conn.tx { tx: duckdb.Connection =>
+            let _ = tx.exec("INSERT INTO balance VALUES (999)")?
+            tx.exec("INSERT INTO missing_table VALUES (1)")?
         }
         assert failed is .Err(_)
         assert conn.scalar_i64("SELECT count(*) FROM balance")? == 2
@@ -405,20 +403,20 @@ test "native guide: read chunks with each_chunk and Cursor" {
 
 The native package ([pkg/duckdb/package.blood](../pkg/duckdb/package.blood)) statically links `core_functions_extension`, `parquet_extension`, and `json_extension`. No runtime downloads are required.
 
-| Format | Registration | Write SQL | Read SQL |
+| Format | Registration | Write SQL (bind path as `?`) | Read SQL |
 | --- | --- | --- | --- |
-| Parquet | Call `duckdb.enable_parquet()?` before opening the first database. | `COPY ... TO 'path.parquet' (FORMAT PARQUET)` | `read_parquet(?)` |
-| JSON | Call `duckdb.enable_json()?` before opening the first database. | `COPY ... TO 'path.json' (FORMAT JSON)` | `read_json(?)` |
-| CSV | Core function; no extra call needed. | `COPY ... TO 'path.csv' (FORMAT CSV, HEADER)` | `read_csv(?)` |
+| Parquet | Call `duckdb.enable_parquet()?` before opening the first database. | `COPY ... TO (?) (FORMAT PARQUET)` | `read_parquet(?)` |
+| JSON | Call `duckdb.enable_json()?` before opening the first database. | `COPY ... TO (?) (FORMAT JSON)` | `read_json(?)`, `read_ndjson(?)` |
+| CSV | Core function; no extra call needed. | `COPY ... TO (?) (FORMAT CSV, HEADER)` | `read_csv(?)` |
 
-Registration for `enable_json()` and `enable_parquet()` is process-wide and applies to subsequently opened instances. Failure returns `"Could not register JSON"` or `"Could not register Parquet"`.
+Registration is process-wide and applies to databases opened afterward. Failure returns `"Could not register JSON"` or `"Could not register Parquet"`.
 
-Where files may be written and read:
+### File access and paths
 
 - By default, `external_access` is `true`—even for an in-memory database. DuckDB can read, write, and attach files anywhere the process has OS permission.
 - `read_only: true` prevents writes to the attached database file, but still allows `COPY ... TO`, temporary tables, and attachments when `external_access` is `true`.
-- `external_access: false` in `duckdb.Config` sets `enable_external_access = false`, which blocks `COPY`, `read_parquet`, `read_csv`, and `read_json` filesystem access.
-- Bind file paths as parameters (`read_parquet(?)`) when reading. When writing with `COPY ... TO '...'`, escape single quotes in the path (`path.replace("'", "''")`).
+- `external_access: false` in `duckdb.Config` sets `enable_external_access = false`, which blocks `COPY`, `read_parquet`, `read_csv`, `read_json`, and `read_ndjson` filesystem access.
+- Bind paths as parameters in both directions. The parentheses in `COPY ... TO (?)` let you pass a path containing spaces or apostrophes without escaping it by hand.
 
 ```blood
 test "native guide: round-trip Parquet, CSV, and JSON files" {
@@ -428,13 +426,9 @@ test "native guide: round-trip Parquet, CSV, and JSON files" {
 
         let tmp = std.r#test.TempDir.with_prefix("duckdb-native-formats")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let parquet_path = std.path.join(std.r#test.TempDir.path(tmp), "sales.parquet")
-        let csv_path = std.path.join(std.r#test.TempDir.path(tmp), "sales.csv")
-        let json_path = std.path.join(std.r#test.TempDir.path(tmp), "sales.json")
-
-        let parquet_sql = parquet_path.replace("'", "''")
-        let csv_sql = csv_path.replace("'", "''")
-        let json_sql = json_path.replace("'", "''")
+        let parquet_path = std.path.join(std.r#test.TempDir.path(tmp), "today's sales.parquet")
+        let csv_path = std.path.join(std.r#test.TempDir.path(tmp), "today's sales.csv")
+        let json_path = std.path.join(std.r#test.TempDir.path(tmp), "today's sales.json")
 
         let db = duckdb.open_memory()?
         defer duckdb.Database.close(move db)
@@ -444,14 +438,79 @@ test "native guide: round-trip Parquet, CSV, and JSON files" {
         let _ = conn.exec("CREATE TABLE sales(id BIGINT, cents BIGINT)")?
         let _ = conn.exec("INSERT INTO sales VALUES (1, 250), (2, 500)")?
 
-        let _ = conn.exec("COPY sales TO '$parquet_sql' (FORMAT PARQUET)")?
-        let _ = conn.exec("COPY sales TO '$csv_sql' (FORMAT CSV, HEADER)")?
-        let _ = conn.exec("COPY sales TO '$json_sql' (FORMAT JSON)")?
+        let _ = conn.exec_params("COPY sales TO (?) (FORMAT PARQUET)", [.Text(parquet_path.clone())])?
+        let _ = conn.exec_params("COPY sales TO (?) (FORMAT CSV, HEADER)", [.Text(csv_path.clone())])?
+        let _ = conn.exec_params("COPY sales TO (?) (FORMAT JSON)", [.Text(json_path.clone())])?
 
         assert conn.scalar_i64_params("SELECT sum(cents)::BIGINT FROM read_parquet(?)", [.Text(parquet_path.clone())])? == 750
         assert conn.scalar_i64_params("SELECT sum(cents)::BIGINT FROM read_csv(?)", [.Text(csv_path.clone())])? == 750
         assert conn.scalar_i64_params("SELECT sum(cents)::BIGINT FROM read_json(?)", [.Text(json_path.clone())])? == 750
         assert conn.scalar_i64("SELECT json_array_length('[1,2,3]')::BIGINT")? == 3
+    }
+}
+```
+
+### Convert newline-delimited JSON to Parquet
+
+Declare the input types with `columns` so an unusual first record cannot change the inferred schema. Bind the input path first and the output path second.
+
+```blood
+test "native guide: read typed NDJSON and write Parquet" {
+    provide { duckdb.Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        duckdb.enable_json()?
+        duckdb.enable_parquet()?
+
+        let tmp = std.r#test.TempDir.with_prefix("duckdb-native-ndjson")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let folder = std.r#test.TempDir.path(tmp)
+        let source = std.path.join(folder, "today's orders.ndjson")
+        let target = std.path.join(folder, "today's orders.parquet")
+        std.sys.write_text(source, "{\"id\":1,\"cents\":250}\n{\"id\":2,\"cents\":500}\n")?
+
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+
+        let _ = conn.exec_params(
+            "COPY (SELECT * FROM read_ndjson(?, columns={'id': 'BIGINT', 'cents': 'BIGINT'})) TO (?) (FORMAT PARQUET)",
+            [.Text(source.clone()), .Text(target.clone())]
+        )?
+        assert conn.scalar_i64_params("SELECT sum(cents)::BIGINT FROM read_parquet(?)", [.Text(target.clone())])? == 750
+    }
+}
+```
+
+### Reject malformed CSV with a known layout
+
+DuckDB can infer a dialect that treats double quotes as ordinary text, even with `strict_mode=true`. If a feed promises quoted fields, specify its dialect and columns. The same query below reads an embedded comma and escaped quotes, then rejects a missing closing quote.
+
+```blood
+test "native guide: explicit CSV dialect accepts punctuation and rejects truncation" {
+    provide { duckdb.Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("duckdb-native-csv")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let folder = std.r#test.TempDir.path(tmp)
+        let valid_path = std.path.join(folder, "valid.csv")
+        let broken_path = std.path.join(folder, "broken.csv")
+        std.sys.write_text(valid_path, "id,note\n1,\"hello, world\"\n2,\"it's \"\"fine\"\"\"\n")?
+        std.sys.write_text(broken_path, "id,note\n1,\"truncated\n")?
+
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+
+        let query = """
+            SELECT note FROM read_csv(?, auto_detect=false, header=true,
+                delim=',', quote='"', escape='"', strict_mode=true,
+                columns={'id': 'BIGINT', 'note': 'VARCHAR'}) ORDER BY id
+            """
+        let rows = conn.query(query, [.Text(valid_path.clone())])?
+        assert rows.rows.len() == 2
+        if rows.rows[0][0] is .Text(a) { assert a == "hello, world" } else { assert false }
+        if rows.rows[1][0] is .Text(b) { assert b == "it's \"fine\"" } else { assert false }
+        assert (try conn.query(query, [.Text(broken_path.clone())])) is .Err(_)
     }
 }
 ```
