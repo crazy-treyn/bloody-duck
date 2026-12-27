@@ -47,6 +47,18 @@ test "errors guide: inspect DuckDB and local error codes" {
 }
 ```
 
+## Compiler version and stale locks
+
+Check `blood --version` and the `toolchain` field in `package.blood` or the enclosing `workspace.blood`. Blood 0.0.24 can print the launcher version even when a command refuses an older project pin. A filtered test can pass under an older compiler even when `blood check` fails with `argument_arity_mismatch` in `Pool.open`. For a new project, install Blood 0.0.24 if missing and pin it locally. On Windows use the [official installer](https://github.com/anomalyco/blood/releases/tag/v0.0.24) for the first step.
+
+```sh
+blood toolchain install 0.0.24
+blood toolchain use 0.0.24
+blood --version
+```
+
+In an existing project, check the package and workspace pins before changing versions. After a compiler change, `blood pkg fetch` can report `dependency pins, capabilities or FFI rejected; run blood pkg fetch` if the lockfile still points to older Blood packages. Confirm the intended compiler is active, run `blood pkg lock` and then `blood pkg fetch`. Review the `package.lock` diff. Keep the existing `.blood` store.
+
 ## Setup, linking, and extensions
 
 Native validation messages written by the client return `duckdb.Error` with `code = -2`, except the pool codes [below](#pools-and-parallel-tasks). A call that fails without DuckDB error text keeps its original code and reports `"DuckDB call failed ($code)"`, as described in the next table. Where a quoted message shows a Blood interpolation token such as `$code`, `$arity`, `$expected`, `$supplied`, `$name`, `$col`, `$kind`, `$fmt`, or `${field.name}`, the actual runtime value replaces the token (for example `"Expected 1 bound parameter(s), got 0"`).
@@ -180,7 +192,9 @@ Local adapter rules:
 | `"DuckDB web request header exceeds 1 MiB"` / `"DuckDB web payload exceeds 16 MiB"` | Header > 1,048,576 bytes or payload > 16,777,216 bytes (excluding 4-byte frame length). | Split batches or reduce query/payload size. |
 | `"Expected UTF-8 without NUL and a nonempty table name"` / `"Invalid or unsupported Arrow IPC stream"` / `"Expected one non-null value of the requested integer type"` / `"No matching in-flight DuckDB web request"` / `"Unexpected DuckDB web response"` | Blood client `InvalidText`, `InvalidArrow`, `InvalidScalar`, `UnknownRequest`, or `InvalidResponse`. | Provide valid UTF-8/nonempty table name, valid IPC framing, 1×1 non-null integer scalar, and matching request/response protocol frames. |
 | `"The Blood bridge supports at most 16 MiB per response"` / `"maxBytes must be an integer between 1 and 67108864"` / `"files must be a boolean"` / `"allowFullReads must be a boolean"` | `attach` rejects `maxBytes` > 16 MiB; direct `openEngine` accepts integer `1..67,108,864`; boolean option type check failed. | Keep `maxBytes <= 16777216` with `attach` and pass valid option types. |
-| `"DuckDB data exceeds maxBytes (" + limit + ")"` | Response, file, upload, or Arrow stream batch (schema + batch) exceeded `maxBytes` (e.g. `"DuckDB data exceeds maxBytes (16777216)"`). | Use smaller Arrow batches or files, or raise `maxBytes` (up to 64 MiB for direct JS `openEngine`). |
+| `"DuckDB data exceeds maxBytes (…)"` | A result, upload, file read or stream batch exceeded the configured limit. Project fewer columns, aggregate, or stream the data. |
+| `"DuckDB data exceeds maxUploadBytes (…)"` | The file exceeds the host's input limit. For larger local files, see [direct registration](browser.md#larger-local-files). |
+| `"Await the active file operation before continuing"` / `"Cannot access files during an active drain"` | Await one host file operation at a time, between completed `drain()` calls. |
 | `"Expected a simple ASCII file name without a path or URL"` / `"Expected a simple file name without a path or URL"` | File buffer name or remote/private alias fails `/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/`. | Pass a simple name (no leading dot, slash, backslash, URL, or NUL). Local buffers are `files/<name>`; remote/private aliases are `remote/<name>`. |
 | `"DuckDB is closed"` / `"Enable files to use in-memory file buffers"` / `"No such DuckDB file: <name>"` / `"Invalid DuckDB file size"` / `"DuckDB file size changed while reading"` | Calling operations on a closed engine, using file APIs with `files: false`, unknown file name, or corrupted/changed buffer size. | Keep the engine open, set `files: true`, register the file first, and avoid concurrent buffer changes. |
 | `"DuckDB resource limit reached"` / `"Invalid or closed DuckDB <kind>"` | Host exceeded `MAX_RESOURCES = 1,024` live resources, exhausted the resource ID range, or received an invalid or closed handle. | Close unused connections, statements, and streams. |

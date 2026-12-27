@@ -36,12 +36,16 @@ Building a browser app? Skip to [Browser Wasm](#browser-wasm).
 
 For a native app, you need [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Git and the tools listed for your platform. The package includes DuckDB.
 
-If you already have a Blood project, open its package directory. Otherwise, create one.
+For a new app, pin Blood in the project. On Linux or macOS, `blood toolchain install 0.0.24` installs the compiler if needed.
 
 ```sh
 blood new my_app
 cd my_app
+blood toolchain use 0.0.24
+blood --version
 ```
+
+In an existing app, [check the compiler and project pin](docs/errors.md#compiler-version-and-stale-locks) before adding packages.
 
 Run **one** of the following commands for your target.
 
@@ -69,7 +73,7 @@ Blood makes the `duckdb` namespace available immediately. `--allow-ffi` authoriz
 
 ## First query
 
-Paste this test below your namespace in `main.blood`, then run `blood test`.
+Paste this test below your namespace in `main.blood`, then run `blood check` and `blood test`.
 
 ```blood
 test "total sales" {
@@ -100,7 +104,7 @@ For [Arrow](pkg/arrow/README.md), add the adapter. Blood resolves its Arrow depe
 blood pkg add github:crazy-treyn/bloody-duck --branch pkg/linux-x64 --path duckdb.arrow --allow-ffi
 ```
 
-For [typed SQL](pkg/sql-duckdb/README.md), grant `Clock` to Blood SQL and its adapter.
+For [typed SQL](pkg/sql-duckdb/README.md), try the [sales CLI](examples/typed/main.blood). Grant `Clock` to Blood SQL and its adapter.
 
 ```sh
 blood pkg add sql --caps Clock
@@ -132,16 +136,23 @@ Each branch packages one architecture so a Linux build only fetches Linux librar
 
 ## Browser Wasm
 
-Open an existing Blood package or create one with `blood new --lib sales_web` and `cd sales_web`. Then install the browser package and locate the bundled demo.
+For a new browser app, start with these commands. In an existing Blood 0.0.24 package, skip to `blood pkg add`.
 
 ```sh
+blood new --lib sales_web
+cd sales_web
+blood toolchain use 0.0.24
 blood pkg add github:crazy-treyn/bloody-duck --branch pkg/wasm32 --path duckdb.web
 blood pkg info duckdb.web --json
 ```
 
-1. Find `cache_path` in the output. Serve the `browser/` directory inside it on localhost or over HTTPS.
-2. Open the page and choose **Local sales**. You should see a total of 750 cents.
-3. Try **Stream 1M rows** or **Amazon S3**. Only the S3 example fetches remote data. It reads a public Parquet file without an AWS key.
+Serve `browser/` inside the reported `cache_path` on localhost or over HTTPS.
+
+- Open `/sales.html` to check the packaged example. It should show `Revenue: 750 cents`.
+- Open `/files.html` to [group a local CSV by department](web/files/app.blood). The file stays in your browser.
+- Open `/` for streaming and Amazon S3 examples. The S3 query reads a public Parquet file without an AWS key.
+
+[Build either starter from Blood source](docs/browser.md#install-and-build) when you're ready to customize it.
 
 Blood sends SQL and consumes Arrow batches. DuckDB runs locally in a worker. For [private S3 reads](web/README.md#read-a-private-s3-object-experimental), give the host a short-lived presigned GET URL or a temporary credential provider. Blood queries a name like `remote/sales.parquet`. Only apps that configure private files load the private worker. Both [public](web/README.md#query-a-public-s3-object) and private objects require CORS and byte ranges. When a private grant changes, close streams opened under an earlier grant and run a new query; see [streams and grant changes](web/README.md#streams-and-grant-changes). See the [browser guide](web/README.md) for a [minimal app](web/example/app.blood), deployment and benchmarks.
 

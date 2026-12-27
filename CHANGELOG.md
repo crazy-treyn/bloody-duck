@@ -12,6 +12,9 @@ Nothing has been released yet. Version 0.1.0 is unreleased: there is no release 
 
 - Native DuckDB 2.0.1 engine embedded in executables for Linux x86-64, macOS arm64 and Windows x64.
 - `duckdb.arrow` and `duckdb.sql` adapters.
+- Typed sales CLI with date filters and DuckDB diagnostics.
+- Borrowed Arrow column aggregates, null counts and owned dictionary keys.
+- Browser CSV starter with grouped totals and local file handling. The JavaScript host can register larger inputs directly with an explicit upload limit.
 - Browser Wasm engine with Arrow results, plus bundled JSON and Parquet extensions.
 - Public HTTPS and S3 reads.
 - Experimental private S3 reads through presigned GET links and temporary credentials.
@@ -24,7 +27,7 @@ Nothing has been released yet. Version 0.1.0 is unreleased: there is no release 
 ### Changed
 
 - Renamed the project to Bloody Duck. Use `github:crazy-treyn/bloody-duck` for new installs and `$bloody-duck` for the agent skill. The Blood package names and namespaces are unchanged.
-- Require Blood 0.0.23. Blood 0.0.23 fixes miscompiles present in 0.0.21 and 0.0.22 and moves its build cache out of the repository.
+- Pin the native and browser packages to Blood 0.0.24. DuckDB remains at 2.0.1.
 - `ArrowStream.with_buffers` and `duckdb.arrow.ColumnView.visit` callbacks must return an owned value (`from {}`). Blood 0.0.23 rejects the previous `from { body }` contract across the native callback.
 - `Control` is a copyable reference that never keeps a database file open. Remove calls to `Control.close` and write `conn.control()?`. `interrupt` returns `false` and `progress` returns `.None` once the session has ended.
 - `Statement`, `Cursor`, `ColumnBatch` and `ArrowStream` can no longer move to another thread.

@@ -14,9 +14,13 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
    ```sh
    blood new quickstart
    cd quickstart
+   blood toolchain use 0.0.24
+   blood --version
    ```
 
-3. Install the platform package. Run the command for your target.
+3. Check that the project reports `blood 0.0.24`. See [compiler setup](../../docs/errors.md#compiler-version-and-stale-locks) if it reports a different version.
+
+4. Install the platform package. Run the command for your target.
 
    **Linux x86-64**
 
@@ -38,11 +42,12 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
 
    Commit `package.blood` and `package.lock` so new checkouts can restore the same revision with `blood pkg fetch`. Each lock selects one platform.
 
-4. Replace the contents of `main.blood` with [main.blood](main.blood).
+5. Replace the contents of `main.blood` with [main.blood](main.blood).
 
-5. Run the program. `blood run` and `blood build --release` run or build the application's `main`.
+6. Check and run the program.
 
    ```sh
+   blood check
    blood run
    ```
 
@@ -55,7 +60,3 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
    ```
 
 The Linux x86-64 steps were verified with Blood 0.0.24 on Linux x86-64. The macOS and Windows steps follow the documented commands in the project README and have not yet been run on a desktop Mac or Windows 10/11 machine.
-
-## Next steps
-
-For tests and `blood build --release`, see [First query](../../README.md#first-query). For browser Wasm applications, see the [browser guide](../../web/README.md).
