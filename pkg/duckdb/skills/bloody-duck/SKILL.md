@@ -20,7 +20,7 @@ If the Blood language skill is missing from your agent, read `SKILL.md` at the â
 
 ### Copy the Bloody Duck skill into a project
 
-Both packages include this skill. To install a local copy on Linux or macOS, define this function in the project root. It leaves the package cache and any existing copy intact.
+The native `duckdb` package includes this skill. To install a local copy on Linux or macOS, define this function in the project root. It leaves the package cache and any existing copy intact.
 
 ```sh
 copy_bloody_duck_skill() (
@@ -290,8 +290,8 @@ The unpacked `site/` contains matching workers, runtime, notices, extensions and
 For a site without demo pages, keep only the runtime files listed in [docs/deployment.md](https://github.com/crazy-treyn/bloody-duck/blob/v0.1.0/docs/deployment.md). See [docs/browser.md](https://github.com/crazy-treyn/bloody-duck/blob/v0.1.0/docs/browser.md) for the column types, Wasm exports and JS calls.
 
 - Import `loadApplication` and `attach` from `./engine.js`. Use one `duckdb.web.Client` per host. Await `host.drain()` after queueing work. Close the host before dropping the Blood handle.
-- For local uploads follow `starter/files.blood` and `browser/files.js`. Enable `{ files: true }`, copy at most 16 MiB per Blood payload and free the temporary allocation in `finally`. After `register_file("upload.csv", bytes)` completes with `.Done`, query `files/upload.csv`. Enable `extensions: ['parquet']` for Parquet or `['json']` for JSON.
-- For larger files follow `starter/stream.blood` and `browser/stream.js`. Set `maxUploadBytes` on `attach` (up to 64 MiB). Call `await host.registerFile(name, bytes)` before the query and `await host.dropFile(name)` after consuming it. Await each file call between drains. Results and Blood payloads still have a 16 MiB ceiling.
+- For local uploads follow `web/files/app.blood` and `web/files/files.js`. Enable `{ files: true }`, copy at most 16 MiB per Blood payload and free the temporary allocation in `finally`. After `register_file("upload.csv", bytes)` completes with `.Done`, query `files/upload.csv`. Enable `extensions: ['parquet']` for Parquet or `['json']` for JSON.
+- For larger files follow `web/stream/app.blood` and `web/stream/stream.js`. Set `maxUploadBytes` on `attach` (up to 64 MiB). Call `await host.registerFile(name, bytes)` before the query and `await host.dropFile(name)` after consuming it. Await each file call between drains. Results and Blood payloads still have a 16 MiB ceiling.
 - Match `client.complete` events to request IDs. Handle `.Failed(message)` and consume `.Result` or `.Batch` bytes inside the callback. Read Arrow with `duckdb.web.reader(data)`, `next_layout` and the typed views. For SQL `BOOLEAN`, use `duckdb.web.is_boolean(field)` and `duckdb.web.bool_view(batch, data, i)?.get(row)?` to handle `arrow.bool8` and packed booleans. Check nulls before access. Keep the cursor from `.Opened(cursor)` and check the schema with `duckdb.web.reader(data)` before the first batch. Request another batch with `next(cursor)`. A stream ends automatically on `.End` or a failed `next`. Use `close_stream` only to stop early.
 - Use `exec` or `exec_prepared` for writes without output. Check transaction state before retrying after delivery failure. For `insert_arrow` match names in table order or stage and insert `BY NAME`. See the [browser guide](https://github.com/crazy-treyn/bloody-duck/blob/master/docs/browser.md).
 

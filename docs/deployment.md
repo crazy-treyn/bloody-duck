@@ -8,7 +8,7 @@ For native executable deployment and static/shared linking, see [deployment and 
 
 ## Browser files to serve together
 
-Copy `browser/` from `blood pkg info duckdb.web --json` (`cache_path/browser/`) to your static host and keep these files together at the same origin:
+Unpack `bloody-duck-0.1.0-browser.zip` from the [v0.1.0 GitHub Release](https://github.com/crazy-treyn/bloody-duck/releases/tag/v0.1.0) and keep these runtime files together at the same origin:
 
 - `engine.js`
 - `duckdb-browser-base.worker.js`
@@ -22,12 +22,12 @@ Copy `browser/` from `blood pkg info duckdb.web --json` (`cache_path/browser/`) 
 For a custom app on Linux or macOS, start with an empty site directory. This copies the runtime without the bundled demo pages. Add your own entry page, script, styles and compiled Wasm. Omit `extensions` if the app uses neither JSON nor Parquet.
 
 ```sh
-cache=$(blood pkg info duckdb.web --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["cache_path"])')
+curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.0/bloody-duck-0.1.0-browser.zip -o browser.zip
+unzip -q browser.zip -d unpacked
 mkdir site
-cp "$cache/browser/engine.js" "$cache/browser/duckdb-base.wasm" "$cache/browser/NOTICE.txt" site/
-cp "$cache/browser/duckdb-browser-base.worker.js" "$cache/browser/duckdb-private.worker.js" site/
-cp -R "$cache/browser/extensions" site/
-chmod -R u+rwX site
+cp unpacked/engine.js unpacked/duckdb-base.wasm unpacked/NOTICE.txt site/
+cp unpacked/duckdb-browser-base.worker.js unpacked/duckdb-private.worker.js site/
+cp -R unpacked/extensions site/
 ```
 
 Do not serve from `file://`. Use HTTPS or `localhost`. No COOP/COEP headers or `SharedArrayBuffer` are required.
@@ -80,7 +80,7 @@ default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; sty
 
 ## Notices and packaging
 
-The browser build (`web/host/build.mjs`) concatenates the client `LICENSE`, the DuckDB `LICENSE`, DuckDB third-party notices, the Blood license and notices, and `web/notices/{README.md,JavaScript.txt,WebAssembly.txt}` into a single `NOTICE.txt` shipped at `duckdb.web/browser/NOTICE.txt`. Keep `NOTICE.txt` with your deployment.
+The browser build (`web/host/build.mjs`) concatenates the client `LICENSE`, the DuckDB `LICENSE`, DuckDB third-party notices, the Blood license and notices, and `web/notices/{README.md,JavaScript.txt,WebAssembly.txt}` into a single `NOTICE.txt` shipped at the root of `bloody-duck-0.1.0-browser.zip`. Keep `NOTICE.txt` with your deployment.
 
 ## Next
 

@@ -37,7 +37,7 @@ For installation commands on each target, see the [quickstart](../examples/quick
 
 ## Source-checkout build tools
 
-Application packages already include compiled DuckDB archives and do not need Python, compiler wrappers, or extra downloads. Building from the source checkout on `master` additionally requires:
+Native applications fetch verified DuckDB v2.0.1 static archives outside Git via `scripts/install-duckdb.sh` / `scripts/install-duckdb.ps1` (no Python or compiler wrappers needed), and browser applications unpack `bloody-duck-0.1.0-browser.zip` from the GitHub Release. Building from the source checkout on `master` additionally requires:
 
 - **All platforms:** Blood 0.0.24, Git, curl, and Python 3 (`python3` on Unix, `python` on Windows; maintainer tools require Python 3.9+).
 - **Linux x86-64:** Clang 16+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock`, and binutils.

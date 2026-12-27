@@ -14,7 +14,7 @@ The native `duckdb` driver has no dependency on either adapter. Add only the ada
 | `duckdb.arrow` | `duckdb.arrow` | Zero-copy borrowed Arrow views (`next_view`), owned `arrow.RecordBatch` reads (`next_batch`), and atomic batch appends (`append`) without IPC serialization | `--allow-ffi`; resolves Blood's `arrow` package | No `HUGEINT`/`UHUGEINT` (`d:38,0`), `MAP`, `UNION`, `INTERVAL`, or extension metadata. |
 | `duckdb.sql` | `duckdb.sql` | Applications already using Blood's `sql.Db` interface (`sql"..."`, `@derive(sql.Row)`, `sql.tx`) | `--allow-ffi --caps Clock`; also install `sql --caps Clock` | Materializes rows; no plan cache; owns a separate database and one connection, so queries run one at a time; narrow value decoding. |
 
-For install commands, see [optional adapters](../README.md#optional-adapters). Keep `duckdb`, `duckdb.arrow`, and `duckdb.sql` on the same platform branch or exact commit SHA (from `blood pkg info duckdb --json`).
+For install commands, see [optional adapters](../README.md#optional-adapters). Keep `duckdb`, `duckdb.arrow`, and `duckdb.sql` on the same release tag (for example `@v0.1.0`) or exact commit SHA (from `blood pkg info duckdb --json`).
 
 Key session rule: `duckdb.sql.Memory` and `duckdb.sql.Open(path)` open their own `duckdb.Database` and `duckdb.Connection` inside a `std.sync.Mutex<State>`. They do **not** share tables or connections with `duckdb.Engine` handles opened via `duckdb.open_memory()`. That one connection runs queries one at a time, even when several tasks share the layer. For parallel queries [use the native driver](native-guide.md#run-queries-in-parallel). A file opened via `duckdb.sql.Open(path)` follows the same canonical-path duplicate-open restriction as `duckdb.open(path)`.
 

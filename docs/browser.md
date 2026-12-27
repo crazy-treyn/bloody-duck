@@ -67,7 +67,7 @@ For a custom site, copy [only the runtime files](deployment.md#browser-files-to-
 
 Blood owns the query state and reads Arrow IPC results. The JS host owns the Web Worker and drives the request queue asynchronously.
 
-Each starter exports `duckdb_next` and `duckdb_receive` alongside its application symbols. The sales starter implements these callbacks in `starter/app.blood`.
+Each starter exports `duckdb_next` and `duckdb_receive` alongside its application symbols. The sales starter implements these callbacks in `web/example/app.blood`.
 
 ```text
 @export("duckdb_next")
@@ -214,7 +214,7 @@ When multiple requests can be active, keep the `request.id()` returned on submis
 **Reading a result or batch.** The `data` passed to `duckdb_receive` lasts only for that callback (see [Wasm ABI and buffer lifetimes](#wasm-abi-and-buffer-lifetimes)). Read it there or keep an owned copy. `.Result` can include multiple Arrow batches. Each `.Batch` has its own schema.
 
 1. Open `duckdb.web.reader(data)?` and iterate `reader.next_layout(data)?` until `.None`.
-2. Get `batch.binary_view(data, 0)?` for UTF-8 and `batch.primitive_view(data, 1)?` for numbers. Check field types, `byte_width()` and `is_valid(i)` before reading `bytes_at(i)` or `i64_at(i)`. See `consume` in `starter/files.blood` and [changing the result columns](#changing-the-result-columns) for each type and view.
+2. Get `batch.binary_view(data, 0)?` for UTF-8 and `batch.primitive_view(data, 1)?` for numbers. Check field types, `byte_width()` and `is_valid(i)` before reading `bytes_at(i)` or `i64_at(i)`. See `consume` in `web/files/app.blood` and [changing the result columns](#changing-the-result-columns) for each type and view.
 3. For nested or compressed data, or to retain a batch, use `reader.next_batch(data)?` instead. Name the `arrow` namespace directly only after `blood pkg add arrow`. Inferred view methods work with `duckdb.web` alone.
 
 Blood's Arrow reader cannot decode MAP, UNION or INTERVAL. Select the required fields, use `map_entries`, cast to `VARCHAR` or keep the raw IPC.
@@ -233,7 +233,7 @@ Enable `files: true` to register worker-local buffers. Files disappear when the 
 
 Run `/files.html` and choose **Run sample**. The sample returns 950 cents for Books and 975 for Coffee. For your own file use the exact header `department,cents` and signed integer cents. This example accepts up to 16 MiB per CSV.
 
-After creating the app with `files_open()` and attaching the host with `{ files: true }`, pass the bytes from the file picker as follows. See `browser/files.js` for the complete program, including errors, text results and cleanup.
+After creating the app with `files_open()` and attaching the host with `{ files: true }`, pass the bytes from the file picker as follows. See `web/files/files.js` for the complete program, including errors, text results and cleanup.
 
 ```js
 await host.drain() // finish connect
@@ -250,7 +250,7 @@ try {
 await host.drain() // registration and query
 ```
 
-In `starter/files.blood` the `.Done` response to registration starts the query. Check `files_error` even when `host.drain()` resolves because SQL failures arrive as `.Failed(message)`.
+In `web/files/app.blood` the `.Done` response to registration starts the query. Check `files_error` even when `host.drain()` resolves because SQL failures arrive as `.Failed(message)`.
 
 The page renders the first 200 departments. To filter the whole result, add `WHERE department = ?` before `GROUP BY` in the query. Prepare it with `client.prepare` and supply a `.Text` parameter to `client.execute` when `.Prepared` arrives.
 
@@ -286,7 +286,7 @@ Cast an untyped `NULL` in SQL, for example `NULL::BIGINT`, to obtain a typed nul
 
 Open `/stream.html` and choose **Run sample**. The starter creates a Parquet file in the worker with 1,200,000 readings. Blood counts 120,000 missing temperatures and averages the rest to 16.00 °C. For your own file use `observed_at TIMESTAMP` and `temperature_c DOUBLE`. Missing temperatures are excluded from the average. Non-finite readings or an overflowing sum fail the import.
 
-Read `starter/stream.blood` beside `browser/stream.js` to follow one upload.
+Read `web/stream/app.blood` beside `web/stream/stream.js` to follow one upload.
 
 1. Register the file before the first drain. On `.Connected(conn)`, queue `client.stream(conn, sql)`.
 2. On `.Opened(cursor)`, pass `data` to `duckdb.web.reader` to check the schema even for an empty file. Keep the cursor in the app state and call `client.next(cursor)`.

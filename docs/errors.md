@@ -71,7 +71,7 @@ Native validation messages written by the client return `duckdb.Error` with `cod
 
 | Message | Trigger | Fix |
 | --- | --- | --- |
-| `"Expected DuckDB v2.0.1. Check the linked library."` | Native startup detects a DuckDB library version other than `v2.0.1` (internal code `-5`, mapped to `code = -2`). | Link the pinned DuckDB 2.0.1 archive or refresh `blood pkg fetch`. |
+| `"Expected DuckDB v2.0.1. Check the linked library."` | Native startup detects a DuckDB library version other than `v2.0.1` (internal code `-5`, mapped to `code = -2`). | Re-run `scripts/install-duckdb.sh` / `scripts/install-duckdb.ps1` and check that `LIBRARY_PATH` / `LIB` points to the verified DuckDB v2.0.1 archive. |
 | `"DuckDB call failed ($code)"` | Any nonzero code (positive or negative, other than `-5`) returned without DuckDB error text. | Inspect `code` against [duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h) and check the failing call inputs. |
 | `"Could not register JSON"` / `"Could not register Parquet"` | `enable_json()` or `enable_parquet()` failed. | Call both before opening the first database and confirm the JSON/Parquet static libraries are linked. |
 | `"NUL in memory limit"` / `"NUL in database path"` / `"NUL in SQL"` | Embedded `\0` byte in `Config.memory_limit`, path, or SQL text. | Remove NUL bytes from paths, config values, and SQL strings. Bind binary data as `.Bytes` or `.Text` parameters instead. |
@@ -245,7 +245,7 @@ No. OPFS and persistent storage are disabled in the browser host.
 No. CI exercises Windows on Windows Server only; desktop Windows 10/11 has not yet been verified.
 
 **How do I upgrade or keep a pinned version?**
-Each platform branch is pinned to Blood 0.0.24 and DuckDB 2.0.1. To keep your current commit, replace `branch` with the `source.commit` SHA from `blood pkg info duckdb --json` across all DuckDB dependencies and run `blood pkg lock`. To upgrade intentionally, run `blood pkg update` and review the lockfile.
+Each release tag (such as `@v0.1.0`) is pinned to Blood 0.0.24 and DuckDB 2.0.1. To keep your current commit, replace `tag` with the `source.commit` SHA from `blood pkg info duckdb --json` across all DuckDB dependencies and run `blood pkg lock`. To upgrade intentionally, update the tag and run `blood pkg update`, then review the lockfile.
 
 ## Next
 

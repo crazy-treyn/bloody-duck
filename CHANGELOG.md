@@ -14,7 +14,7 @@ First experimental release targeting Blood 0.0.24 and DuckDB 2.0.1. Single `mast
 - `duckdb.arrow` and `duckdb.sql` adapters.
 - Typed sales CLI with date filters and DuckDB diagnostics.
 - Borrowed Arrow column aggregates, checked visitors, null counts and owned dictionary keys and labels.
-- Standalone tests in every starter, with native and browser guides available in the package cache.
+- Standalone tests in every starter, with native and browser guides under `docs/`.
 - Browser Parquet starter that streams Arrow batches to Blood and aggregates nullable temperatures.
 - Browser `duckdb.web.bool_view` reads nullable SQL booleans from DuckDB's `arrow.bool8` columns and packed Arrow booleans.
 - Browser CSV starter with grouped totals and local file handling. The JavaScript host can register larger inputs directly with an explicit upload limit.

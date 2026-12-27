@@ -50,7 +50,7 @@ npm run test:install
 
 `npm run build` builds the static demo and test fixtures under `build/web/`. `npm run package` rebuilds and stages only the reviewed files, with checksums and [third-party notices](web/notices/README.md). Supply the full Git revision to enforce clean source and pin the package guide. Omit it only for local experiments or an unpacked source archive. Verify the hash of `build/bloody-duck-0.1.0-browser.zip` and its extracted `SHA256SUMS`, including both workers, before distribution. `npm test` runs the Node unit checks and the offline browser suite with synthetic private grants. `npm run test:node` runs the Node unit checks alone; `npm run test:presigned` runs the live signed-link check described below.
 
-The installation check restores clean sales, CSV and Parquet apps offline, runs their Blood tests and rebuilds each Wasm module from the installed starter source. Use the workflow's pinned Playwright container, or install matching browser dependencies locally. These commands run from `web/` after the installation check.
+The installation check restores clean sales, CSV and Parquet apps offline, runs their Blood tests and rebuilds each Wasm module from the starter source in `web/{example,files,stream}/app.blood`. Use the workflow's pinned Playwright container, or install matching browser dependencies locally. These commands run from `web/` after the installation check.
 
 ```sh
 npx --no-install playwright install --with-deps chromium firefox webkit
