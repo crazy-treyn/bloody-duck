@@ -24,8 +24,19 @@ Serve `site/` over HTTPS or localhost. The pages are ready to run.
 | `/stream.html` | Average 1.2 million sample readings or stream a local Parquet file up to 64 MiB | `web/stream/app.blood` |
 | `/` | Stream Arrow batches or read a public Parquet file from S3 | `web/demo/app.blood` |
 
-To change the query, [build a starter from source](../../docs/browser.md).
+To change the query, [build a starter from source](../../docs/browser.md) ([GitHub](https://github.com/crazy-treyn/bloody-duck/blob/v0.1.1/docs/browser.md)).
 
-See the [web workspace](https://github.com/crazy-treyn/bloody-duck/tree/master/web) and [client source](src/).
+## Build a custom Wasm module
+
+- Add exported symbol patterns to `package.blood` (no `--allow-ffi` on the `duckdb.web` dependency and `caps: []`):
+  `ffi: Ffi { symbols: ["<prefix>_*", "duckdb_next", "duckdb_receive"] }`.
+- Store per-instance state (holding `duckdb.web.Client`) behind an opaque `u64` handle with `std.hot.box_new`, `std.hot.try_box_take`, `std.hot.box_put`, and `std.hot.try_box_drop`.
+- Export the two bridge entry points expected by `engine.js`:
+  - `@export("duckdb_next") pub fn next(handle: u64, mut out: [u8]) -> u32` calling `client.write_request(mut out)`
+  - `@export("duckdb_receive") pub fn receive(handle: u64, id: u32, status: u32, resource: u32, data: [u8]) -> bool` calling `client.complete(id, status, resource, data)`
+- Build with `blood build <pkg> --target wasm32-unknown-unknown --emit cdylib --release -o site/<app>.wasm` (compiled modules have zero Wasm imports).
+- In JS, import `loadApplication` and `attach` from `./engine.js`, passing `{ files: true, extensions: ['json', 'parquet'], maxUploadBytes }` as needed, then call `await host.drain()` after queueing work.
+
+See the [web workspace](https://github.com/crazy-treyn/bloody-duck/tree/master/web), [sales starter](https://github.com/crazy-treyn/bloody-duck/blob/v0.1.1/web/example/app.blood), and [client source](src/).
 
 [Private S3 reads](https://github.com/crazy-treyn/bloody-duck/tree/master/web#read-a-private-s3-object-experimental) are experimental. Give `attach` or `openEngine` a short-lived GET URL in `presignedFiles`, or an `s3://` object in `remoteFiles` with its region and temporary credential provider in `s3`. Query `read_parquet('remote/sales.parquet')`. Only private reads load `duckdb-private.worker.js`. Scope access to individual keys and configure bucket CORS and the worker's `connect-src` policy. Never embed permanent credentials in a browser app. When a private grant changes, a new statement that starts on another connection of the same engine closes streams opened under the earlier grant; their pending and later `next` calls reject. Call `close()` on such a stream and run a new query. A new statement issued on the same connection as an open stream is rejected with `Close the active DuckDB stream first` before authentication or settlement runs; it does not close that stream, so close it explicitly first. A failed renewal rejects the statement with a sanitized error.
