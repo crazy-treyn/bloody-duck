@@ -30,7 +30,7 @@ Read https://raw.githubusercontent.com/crazy-treyn/bloody-duck/master/pkg/duckdb
 
 The agent installs the native package and runs a test query. For a browser app, add “Use the browser Wasm package.” For a guided example, add “Then show me the tutorials.”
 
-If the raw link is unavailable, attach [SKILL.md](pkg/duckdb/skills/bloody-duck/SKILL.md) or use GitHub CLI with access to this repo.
+If the raw link is unavailable, attach [SKILL.md](pkg/duckdb/skills/bloody-duck/SKILL.md) or fetch it with GitHub CLI.
 
 ```sh
 gh api -H 'Accept: application/vnd.github.raw+json' repos/crazy-treyn/bloody-duck/contents/pkg/duckdb/skills/bloody-duck/SKILL.md

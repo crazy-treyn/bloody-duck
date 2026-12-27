@@ -65,7 +65,7 @@ Validation rules:
 | Field | Rule |
 | --- | --- |
 | `s3` object keys | Accepts only `region`, `credentials`, and `endpoint`. `credentials` must be a function. |
-| `region` | Max 32 chars, matching `/^(?:[a-z]{2}|eusc)(?:-[a-z]+)+-[1-9]\d*$/` (lowercase only). Cannot start with `us-iso-`, `us-isob-`, `us-isof-`, or `eu-isoe-`. |
+| `region` | Max 32 chars, matching `/^(?:[a-z]{2}\|eusc)(?:-[a-z]+)+-[1-9]\d*$/` (lowercase only). Cannot start with `us-iso-`, `us-isob-`, `us-isof-`, or `eu-isoe-`. |
 | Bucket | Matches `/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/`. Cannot contain `..`, look like an IPv4 address, start with `xn--`, `sthree-`, or `amzn-s3-demo-`, or end with `-s3alias`, `--ol-s3`, `--x-s3`, or `--table-s3`. |
 | Key | Max 1,024 chars. Each segment must match `/^[A-Za-z0-9._~-]+$/` and cannot be `.` or `..` (no globs or percent escapes). Use `presignedFiles` for other keys. |
 | Credentials result | `{ accessKeyId, secretAccessKey, sessionToken, expiration }`. Strings must be printable non-whitespace ASCII (`/^[\x21-\x7e]+$/`); `expiration` must be a future finite `Date`. |
