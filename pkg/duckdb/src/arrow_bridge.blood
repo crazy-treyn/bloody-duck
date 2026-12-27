@@ -49,12 +49,7 @@ pub fn Statement.arrow_stream(mut stmt: Statement, params: [Value], batch_size: 
 pub fn ArrowStream.close(move s: ArrowStream) needs { Engine } {
     let ArrowStream { env, owner, handle, .. } = move s
     let unfinished = Engine.arrow_unfinished(handle)
-    Engine.arrow_closing(owner, Engine.arrow_result(handle))
-    if unfinished {
-        let err: u64 = 0
-        let _ = Engine.interrupt(owner, mut err)
-        let _ = Engine.free_error(mut err)
-    }
+    let _ = Engine.arrow_closing(owner, Engine.arrow_result(handle), unfinished)
     Engine.arrow_close(handle)
     Engine.child_release(owner)
     Engine.release(env)

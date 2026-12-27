@@ -32,7 +32,7 @@ Key session rule: `duckdb.sql.Memory` and `duckdb.sql.Open(path)` open their own
 | `Reader.schema(reader) -> view arrow.Schema` | none | Schema metadata before or after reading (preserves DuckDB's Arrow field `nullable` flag). |
 | `Reader.next_view(mut r) -> Option<BatchView>` | `duckdb.Engine` / `duckdb.Error` | Advances and borrows the current batch synchronously (zero-copy). Finish views before advancing or closing. |
 | `Reader.next_batch(mut r) -> Option<arrow.RecordBatch>` | `duckdb.Engine` / `duckdb.Error, arrow.Error` | Advances and copies the batch into Blood-owned Arrow buffers that survive closing the reader. |
-| `Reader.write_ipc_stream(mut r, mut out) -> u64` | `duckdb.Engine` / `duckdb.Error, arrow.Error, E` | Streams Arrow IPC frames batch-by-batch into a `std.io.Write` sink with O(1 batch) memory and returns total rows written. |
+| `Reader.write_ipc_stream(mut r, options, sink) -> u64` | `duckdb.Engine` / `duckdb.Error, arrow.Error, E` | Streams Arrow IPC frames batch-by-batch into a `\|[u8]\| -> () fails E` callback (`options: arrow.IpcWriteOptions`) with O(1 batch) memory and returns total rows written. |
 | `Reader.close(move r)` | `duckdb.Engine` | Interrupts an unfinished stream, consumes and closes the reader, and releases the connection slot. |
 | `BatchView.num_rows()` / `num_columns()` / `schema()` / `column(i) -> ColumnView` | `column` fails `duckdb.Error` | Inspect the borrowed batch. |
 | `ColumnView.len()` / `data_type()` / `child(i)` / `dictionary()` / `to_array()` / `visit<T>(body)` | Child and dictionary access and `visit` can fail with `duckdb.Error`. `to_array` can also fail with `arrow.Error`. | `visit` passes a borrowed [ArrayView](../pkg/arrow/README.md#borrow-the-current-batch). `to_array` returns an owned column. |
@@ -107,14 +107,14 @@ For full Arrow usage and nested examples, see [pkg/arrow/README.md](../pkg/arrow
 
 | DuckDB code | `sql.Error` variant |
 | --- | --- |
-| `3001` | `Busy` |
-| `1001`–`1006`, `3003` | `Connection` |
+| `3001`, `POOL_TIMEOUT` (`-7`) | `Busy` |
+| `1001`–`1006`, `3003`, `CLOSED` (`-6`) | `Connection` |
 | `2003`, `4001`–`4006` | `Decode` |
 | `5001`, `5002` | `Syntax { at: 0 }` |
 | `6002` | `Transaction` |
 | `6003` | `Constraint` |
-| `2001`, `2002`, `2004`, `3004`, `3005`, `5003`, `5009`–`5011`, `6001`, `7001`–`7003`, or negative | `Usage` |
-| Other | `Internal` |
+| `2001`, `2002`, `2004`, `2005`, `3004`–`3006`, `5003`, `5009`–`5011`, `6001`, `7001`–`7003`, or other negative driver codes (except `-1`, `-6`, `-7`, `-8`) | `Usage` |
+| Other (including `-1`, `3002`, `8002`, `8003`, `CANCELLED` `-8`) | `Internal` |
 
 ```blood
 @derive(sql.Row)

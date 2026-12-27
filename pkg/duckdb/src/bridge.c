@@ -11,21 +11,36 @@
 #include <unistd.h>
 // Official DuckDB v2.0.1 x86-64 static archives compile with -march=x86-64-v3
 // and execute AVX2/BMI instructions inside C++ .init_array static constructors
-// before main(). Check x86-64-v3 support in .preinit_array (using compiler
-// builtins rather than GNU inline asm so strict FFI builds succeed) so
-// non-AVX2 hosts fail with an actionable message instead of SIGILL.
+// before main(). Check x86-64-v3 support in .preinit_array for executables
+// (and high-priority constructor for -fPIC DSOs, where GNU ld forbids
+// .preinit_array), using compiler builtins rather than GNU inline asm so strict
+// FFI builds succeed and non-AVX2 hosts fail cleanly instead of SIGILL.
+#if defined(__PIC__) && !defined(__PIE__)
+__attribute__((constructor(101), target("no-avx,no-avx2,no-fma,no-bmi,no-bmi2,no-f16c,no-lzcnt,no-movbe")))
+#else
 __attribute__((target("no-avx,no-avx2,no-fma,no-bmi,no-bmi2,no-f16c,no-lzcnt,no-movbe")))
+#endif
 static void bloodduck_check_x86_64_v3(void) {
     __builtin_cpu_init();
+#if (defined(__clang__) && __clang_major__ >= 18) || (!defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 11)
     if (__builtin_cpu_supports("x86-64-v3")) return;
+#else
+    if (__builtin_cpu_supports("sse3") && __builtin_cpu_supports("ssse3") &&
+        __builtin_cpu_supports("sse4.1") && __builtin_cpu_supports("sse4.2") &&
+        __builtin_cpu_supports("popcnt") && __builtin_cpu_supports("avx") &&
+        __builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi") &&
+        __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("fma")) return;
+#endif
     static const char msg[] =
         "Bloody Duck requires an x86-64-v3 CPU (AVX2, BMI1, BMI2, FMA, F16C, LZCNT, MOVBE, OSXSAVE).\n";
     ssize_t unused = write(2, msg, sizeof(msg) - 1);
     (void)unused;
     _exit(1);
 }
+#if !(defined(__PIC__) && !defined(__PIE__))
 __attribute__((section(".preinit_array"), used))
 static void (*const bloodduck_preinit_v3)(void) = bloodduck_check_x86_64_v3;
+#endif
 #elif defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
 #if defined(__clang__)
 // Avoid <intrin.h> because Blood compiles external FFI C sources with
@@ -48,14 +63,19 @@ static int __cdecl bloodduck_check_x86_64_v3(void) {
     __cpuid(regs, 0);
     if (regs[0] < 7) goto unsupported;
     __cpuid(regs, 1);
-    uint32_t need1 = (1u << 12) | (1u << 20) | (1u << 22) | (1u << 23) | (1u << 27) | (1u << 28) | (1u << 29);
+    // SSE3(0), SSSE3(9), FMA(12), CMPXCHG16B(13), SSE4.1(19), SSE4.2(20),
+    // MOVBE(22), POPCNT(23), OSXSAVE(27), AVX(28), F16C(29)
+    uint32_t need1 = (1u << 0) | (1u << 9) | (1u << 12) | (1u << 13) | (1u << 19) |
+                     (1u << 20) | (1u << 22) | (1u << 23) | (1u << 27) | (1u << 28) | (1u << 29);
     if (((uint32_t)regs[2] & need1) != need1) goto unsupported;
     if ((bloodduck_read_xcr0() & 0x6ull) != 0x6ull) goto unsupported;
     __cpuidex(regs, 7, 0);
     uint32_t need7 = (1u << 3) | (1u << 5) | (1u << 8);
     if (((uint32_t)regs[1] & need7) != need7) goto unsupported;
     __cpuid(regs, (int)0x80000001u);
-    if (!((uint32_t)regs[2] & (1u << 5))) goto unsupported;
+    // LAHF_LM(0), LZCNT/ABM(5)
+    uint32_t need_ext = (1u << 0) | (1u << 5);
+    if (((uint32_t)regs[2] & need_ext) != need_ext) goto unsupported;
     return 0;
 unsupported:
     {
@@ -68,8 +88,12 @@ unsupported:
     }
 }
 #pragma section(".CRT$XIU", read)
+#if defined(__clang__)
+__attribute__((used))
+#endif
 __declspec(allocate(".CRT$XIU"))
-static int (__cdecl *const bloodduck_preinit_v3)(void) = bloodduck_check_x86_64_v3;
+int (__cdecl *const bloodduck_preinit_v3)(void) = bloodduck_check_x86_64_v3;
+#pragma comment(linker, "/include:bloodduck_preinit_v3")
 #endif
 
 extern int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor *);
@@ -81,11 +105,23 @@ extern int32_t duckdb_extension_httplib_describe(duckdb_extension_descriptor *);
 #endif
 
 #if defined(__linux__)
-// ELF dynamic linker table: NULL in fully static (-static) glibc binaries,
-// where dlopen() crashes on TLS/NSS collision. Only enable loadable extensions
-// and httplib when dynamically linked to glibc.
-extern char _DYNAMIC[] __attribute__((weak));
-static bool bloodduck_can_load_extensions(void) { return _DYNAMIC != NULL; }
+#include <elf.h>
+#include <sys/auxv.h>
+// Fully static glibc binaries (-static and -static-pie) have no PT_INTERP
+// runtime linker; calling dlopen() in them crashes on TLS/NSS collision.
+// (Note: -static-pie still defines _DYNAMIC for self-relocation, so check
+// PT_INTERP in the process's ELF program headers rather than _DYNAMIC.)
+static bool bloodduck_can_load_extensions(void) {
+    unsigned long phdr = getauxval(AT_PHDR);
+    unsigned long phent = getauxval(AT_PHENT);
+    unsigned long phnum = getauxval(AT_PHNUM);
+    if (!phdr || phent < sizeof(Elf64_Phdr)) return false;
+    for (unsigned long i = 0; i < phnum; ++i) {
+        const Elf64_Phdr *p = (const Elf64_Phdr *)(uintptr_t)(phdr + i * phent);
+        if (p->p_type == PT_INTERP) return true;
+    }
+    return false;
+}
 #elif defined(__APPLE__)
 static bool bloodduck_can_load_extensions(void) { return true; }
 #else
@@ -197,8 +233,6 @@ int32_t bloodduck_instance_with_config(
         keys[n] = (duckdb_v2_str){"memory_limit", 12};
         values[n++] = (duckdb_v2_str){memory, strlen(memory)};
     }
-    keys[n] = (duckdb_v2_str){"enable_external_access", sizeof("enable_external_access") - 1};
-    values[n++] = option_bool(external_access);
     keys[n] = (duckdb_v2_str){"autoinstall_known_extensions", sizeof("autoinstall_known_extensions") - 1};
     values[n++] = option_bool(autoinstall_extensions);
     keys[n] = (duckdb_v2_str){"autoload_known_extensions", sizeof("autoload_known_extensions") - 1};
@@ -226,6 +260,10 @@ int32_t bloodduck_instance_with_config(
         keys[n] = (duckdb_v2_str){"max_execution_time", sizeof("max_execution_time") - 1};
         values[n++] = (duckdb_v2_str){mbuf, strlen(mbuf)};
     }
+    // Emit enable_external_access last: DuckDB applies startup options in order
+    // and rejects temp_directory/extension_directory after external access is disabled.
+    keys[n] = (duckdb_v2_str){"enable_external_access", sizeof("enable_external_access") - 1};
+    values[n++] = option_bool(external_access);
     return duckdb_v2_instance_create_with_options(owner->env, keys, values, n, out, err);
 }
 
@@ -246,6 +284,53 @@ int32_t bloodduck_config_set(duckdb_v2_instance_handle db, const char *name, con
     duckdb_v2_identifier_t key = {name, strlen(name)};
     duckdb_v2_str val = {value, strlen(value)};
     return duckdb_v2_config_set_option_text(cfg, &key, &val, DUCKDB_V2_SETTING_SCOPE_GLOBAL, err);
+}
+
+// Set a LIST(VARCHAR) global option via typed DuckDB values instead of SQL text
+// parsing, preserving quotes, backslashes, and trailing slashes verbatim.
+int32_t bloodduck_config_set_str_list(duckdb_v2_instance_handle db, const char *name,
+                                      const uint8_t *packed, size_t len,
+                                      duckdb_v2_error_info_handle *err) {
+    if (!db || !name || !*name || (len && !packed)) return -2;
+    idx_t count = 0;
+    size_t pos = 0;
+    while (pos < len) {
+        const uint8_t *nul = memchr(packed + pos, 0, len - pos);
+        if (!nul || nul == packed + pos) return -2;
+        count++;
+        pos = (size_t)(nul - packed) + 1;
+    }
+    duckdb_v2_config_handle cfg = NULL;
+    duckdb_v2_factory_handle factory = NULL;
+    duckdb_v2_logical_type_handle vtype = NULL;
+    duckdb_v2_value_handle list = NULL;
+    duckdb_v2_value_handle *items = count ? calloc((size_t)count, sizeof(*items)) : NULL;
+    if (count && !items) return -1;
+    int32_t code = duckdb_v2_instance_get_config(db, &cfg, err);
+    if (!code) code = duckdb_v2_instance_get_factory(db, &factory, err);
+    if (!code) code = duckdb_v2_factory_create_type_from_id(
+        factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR, NULL, NULL, 0, &vtype, err);
+    pos = 0;
+    for (idx_t i = 0; !code && i < count; ++i) {
+        const char *s = (const char *)(packed + pos);
+        size_t slen = strlen(s);
+        duckdb_v2_str sv = {s, slen};
+        code = duckdb_v2_value_create_varchar(factory, &sv, &items[i], err);
+        pos += slen + 1;
+    }
+    if (!code) code = duckdb_v2_value_create_list(factory, vtype, items, count, &list, err);
+    if (!code) {
+        duckdb_v2_identifier_t key = {name, strlen(name)};
+        code = duckdb_v2_config_set_option_value(cfg, &key, list, DUCKDB_V2_SETTING_SCOPE_GLOBAL, err);
+    }
+    if (list) duckdb_v2_value_destroy(&list);
+    if (items) {
+        for (idx_t i = 0; i < count; ++i)
+            if (items[i]) duckdb_v2_value_destroy(&items[i]);
+        free(items);
+    }
+    if (vtype) duckdb_v2_logical_type_destroy(&vtype);
+    return code;
 }
 
 int32_t bloodduck_attach(duckdb_v2_instance_handle db, const char *path, bool read_only,

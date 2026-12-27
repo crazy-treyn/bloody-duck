@@ -257,6 +257,7 @@ test "security defaults, bounded async_threads and advanced config options" {
                 threads: 1,
                 external_threads: 1,
                 async_threads: 0,
+                external_access: false,
                 max_execution_time_ms: 5000,
                 max_temp_directory_size: "128MB",
                 temp_directory: root_dir.clone(),
@@ -268,6 +269,7 @@ test "security defaults, bounded async_threads and advanced config options" {
             assert conn.scalar_i64("SELECT current_setting('threads')::BIGINT")? == 1
             assert conn.scalar_i64("SELECT current_setting('async_threads')::BIGINT")? == 1
             assert conn.scalar_i64("SELECT current_setting('max_execution_time')::BIGINT")? == 5000
+            assert conn.scalar("SELECT current_setting('enable_external_access')", [])? is .Bool(false)
             assert conn.scalar("SELECT current_setting('lock_configuration')", [])? is .Bool(true)
             assert (try conn.exec("SET threads = 2")) is .Err(_)
         }
@@ -279,16 +281,23 @@ test "security defaults, bounded async_threads and advanced config options" {
             assert conn.scalar_i64("SELECT current_setting('async_threads')::BIGINT")? == 2
         }
         {
+            // Paths containing quotes and backslashes must pass through verbatim
+            // via typed LIST(VARCHAR), and empty paths must be rejected.
             let ok_tmp = std.r#test.TempDir.with_prefix("duckdb-ok")?
             defer std.r#test.TempDir.close_quiet(move ok_tmp)
             let bad_tmp = std.r#test.TempDir.with_prefix("duckdb-bad")?
             defer std.r#test.TempDir.close_quiet(move bad_tmp)
-            let ok_dir = std.r#test.TempDir.path(ok_tmp)
+            let ok_dir = std.path.join(std.r#test.TempDir.path(ok_tmp), "o'brien\\data")
+            std.sys.Fs.make_dir_all(ok_dir)?
             let bad_dir = std.r#test.TempDir.path(bad_tmp)
             let ok_csv = std.path.join(ok_dir, "ok.csv")
             let bad_csv = std.path.join(bad_dir, "bad.csv")
             std.sys.write_text(ok_csv, "v\n1\n")?
             std.sys.write_text(bad_csv, "v\n2\n")?
+            match move (try open_with(":memory:", Config { threads: 1, allowed_directories: [""], external_access: false })) {
+                .Ok(d) => { Database.close(move d); assert false }
+                .Err(e) => assert e.kind() == .Usage,
+            }
             let db = open_with(":memory:", Config { threads: 1, allowed_directories: [ok_dir.clone()], external_access: false })?
             defer Database.close(move db)
             let conn = db.connect()?
@@ -297,7 +306,13 @@ test "security defaults, bounded async_threads and advanced config options" {
             assert (try conn.scalar_i64_params("SELECT v FROM read_csv(?)", [.Text(bad_csv.clone())])) is .Err(_)
         }
         {
-            let db = open_with(":memory:", Config { threads: 1, disabled_filesystems: "LocalFileSystem" })?
+            // Combining allowed_directories + external_access=false + disabled_filesystems must succeed.
+            let db = open_with(":memory:", Config {
+                threads: 1,
+                allowed_directories: [root_dir.clone()],
+                external_access: false,
+                disabled_filesystems: "LocalFileSystem",
+            })?
             defer Database.close(move db)
             let conn = db.connect()?
             defer Connection.close(move conn)
@@ -376,6 +391,7 @@ test "error kind, statement kind and indexed script execution" {
         assert (try conn.exec("INSERT INTO t VALUES (1)")) is .Err(e) && e.kind() == .Constraint
         assert (try conn.exec("ROLLBACK")) is .Err(e) && e.kind() == .Transaction
         assert (try conn.exec("SELECT 127::TINYINT + 1::TINYINT")) is .Err(e) && e.kind() == .Decode
+        assert (Error { code: -1, message: "oom" }).kind() == .OutOfMemory
 
         let fail2 = try conn.exec_script_indexed("INSERT INTO t VALUES (2); SELECT * FROM missing_tbl; INSERT INTO t VALUES (3)")
         assert fail2 is .Err(se) && se.statement == 2 && se.error.kind() == .Catalog
@@ -389,5 +405,15 @@ test "error kind, statement kind and indexed script execution" {
 
         let fail0 = try conn.exec_script_indexed("SELECT '\0'")
         assert fail0 is .Err(se) && se.statement == 0 && se.error.kind() == .Usage
+
+        // Parse errors inside conn.tx also report their 1-based statement ordinal.
+        let tx_parse_ok = conn.tx { tx: Connection =>
+            let r = try tx.exec_script_indexed("SELECT 1; SELECT FROM")
+            assert r is .Err(se) && se.statement == 2 && se.error.kind() == .Syntax
+            let r_tx = try tx.exec_script_indexed("SELECT 1; COMMIT")
+            assert r_tx is .Err(se) && se.statement == 0 && se.error.kind() == .Usage
+            true
+        }?
+        assert tx_parse_ok
     }
 }

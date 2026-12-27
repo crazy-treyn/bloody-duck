@@ -33,12 +33,7 @@ pub fn Cursor.close(move c: Cursor) needs { Engine } {
     let Cursor { env, owner, batch, result, .. } = move c
     let unfinished = Engine.batch_unfinished(batch)
     Engine.batch_free(batch)
-    Engine.result_closing(owner, result)
-    if unfinished {
-        let err: u64 = 0
-        let _ = Engine.interrupt(owner, mut err)
-        let _ = Engine.free_error(mut err)
-    }
+    let _ = Engine.result_closing(owner, result, unfinished)
     let _ = Engine.free_result(mut result)
     Engine.child_release(owner)
     Engine.release(env)
@@ -50,14 +45,14 @@ pub fn Cursor.finish(move c: Cursor) -> u64 needs { Engine } fails { Error } {
     let Cursor { env, owner, batch, result, .. } = move c
     defer {
         Engine.batch_free(batch)
-        Engine.result_closing(owner, result)
+        let _ = Engine.result_closing(owner, result, false)
         let _ = Engine.free_result(mut result)
         Engine.child_release(owner)
         Engine.release(env)
     }
     let changed: u64 = 0
     let err: u64 = 0
-    checked(Engine.drain(result, mut changed, mut err), mut err)?
+    checked(Engine.batch_finish(batch, result, mut changed, mut err), mut err)?
     changed
 }
 

@@ -14,7 +14,7 @@ Add `duckdb.arrow` with `blood pkg add` from the [same release tag](https://gith
 | `column.utf8_values()?` | Keep nullable UTF-8 strings from a UTF-8/LargeUtf8 column or dictionary | Owned `Vec<Option<str>>` |
 | `column.to_array()?` | Retain one column and all of its children | Owned `arrow.Array` |
 | `reader.next_batch()?` | Save, pass on, append or serialize all columns | Owned `arrow.RecordBatch` |
-| `reader.write_ipc_stream(mut out)?` | Stream Arrow IPC frames directly to a `std.io.Write` sink with bounded O(1 batch) memory | Returns total rows written |
+| `reader.write_ipc_stream(options) { bytes => ... }?` | Stream Arrow IPC frames directly to a `\|[u8]\| -> () fails E` callback (`options: arrow.IpcWriteOptions`) with bounded O(1 batch) memory | Returns total rows written |
 
 Each call to either `next_*` method advances to the next batch. You can alternate them on the same reader. Both return `.None` after the last batch. Use `reader.schema()` before reading to inspect fields, including for an empty result; schema fields preserve DuckDB's Arrow `nullable` flag.
 

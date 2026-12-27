@@ -139,7 +139,7 @@ Pick the execution method that matches the result you expect. See [exact values]
 
 Important rules:
 
-- Only `exec_script` accepts multiple SQL statements. Single-statement calls enforce `"Expected one SQL statement"` and `"Multiple SQL statements are not allowed"` before executing anything.
+- Only `exec_script` and `exec_script_indexed` accept multiple SQL statements. Single-statement calls enforce `"Expected one SQL statement"` and `"Multiple SQL statements are not allowed"` before executing anything.
 - A NUL byte in SQL fails with `"NUL in SQL"`.
 - DuckDB returns `HUGEINT` for `sum(BIGINT)`. Use `scalar` for exact wide values, or cast explicitly (`sum(cents)::BIGINT`) when the value fits in `i64`.
 - `scalar_i64` rejects empty results, multiple rows, or multiple columns with `"Expected one row, got none"`, `"Expected exactly one row"`, or `"Expected exactly one column"`. Non-`BIGINT` logical types fail with `"Expected BIGINT"`; a `NULL::BIGINT` passes the type check and fails with DuckDB's positive error code `2001` (`ERROR_INPUT_INVALID`).
@@ -371,7 +371,7 @@ Only one active result is allowed per connection at a time. Each `cursor.next()?
 | `Cursor.copy_i64(c, col, mut dest) -> u64` | Copies a non-null `BIGINT` column in one call. Fails with `"Destination is shorter than the chunk"` or `"Column contains NULL"` before writing. |
 | `Cursor.value(c, row, col) -> Value` | Copies one owned cell from the current chunk. |
 | `Cursor.collect(mut c) -> Rows` | Materializes all remaining chunks into owned `Rows`. |
-| `Cursor.finish(move c)` | Drains remaining chunks to completion (committing writing CTEs) and closes the cursor. |
+| `Cursor.finish(move c) -> u64` | Drains remaining chunks to completion (committing writing CTEs), closes the cursor, and returns the changed-row count. |
 | `Cursor.close(move c)` | Interrupts an unfinished streaming query so closing does not block, then releases the connection slot. |
 
 You can optionally run `SET max_streaming_buffer_size = '256KB'` on a connection to tune DuckDB's queue of unread results, then run `RESET max_streaming_buffer_size` after closing the reader. Neither that setting nor `memory_limit` caps total process memory. See the [streaming benchmark](../bench/README.md#peak-memory-during-a-long-scan) for measured comparisons.
@@ -763,7 +763,7 @@ test "native guide: share a pool between tasks" {
 - **State:** every checkout is a new session. Temporary tables, `USE` and prepared statements never reach the next one. Run any per-session `SET` inside the checkout. Plain `SET` still reaches everyone for settings that DuckDB keeps globally, such as `default_order`, `threads` and `memory_limit`.
 - **Transactions:** use `conn.tx`. If the body returns with a manual transaction still open, the pool rolls it back and the checkout fails.
 - **Results:** close every cursor and stream inside the body. If a `SELECT` is left that was not read to its end, the pool stops it and the checkout fails.
-- **Stop:** `Pool.shutdown(pool)` refuses new checkouts, fails the waiting ones with `duckdb.CLOSED` and lets running ones finish without waiting. `Pool.shutdown_and_wait(pool)` also waits until all active checkouts finish.
+- **Stop:** `Pool.shutdown(pool)` refuses new checkouts, fails the waiting ones with `duckdb.CLOSED` and lets running ones finish without waiting. `Pool.shutdown_and_wait(pool)?` also blocks until the database handle and all active checkouts finish (failing with `duckdb.CANCELLED` if the calling scope is cancelled first).
 - **Share:** `pool.share()` returns another handle for a task that outlives the scope. Close each handle once.
 - **Cancel:** take `conn.control()?` inside the checkout and hand it to a watcher. It cannot interrupt the next user, because every checkout is a new session.
 

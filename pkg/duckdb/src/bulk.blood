@@ -243,13 +243,21 @@ priv fn quoted_column(name: str) -> str fails { Error } {
     quoted
 }
 
-priv fn quoted_target(target: TableRef) -> str fails { Error } {
+priv fn quoted_target(conn: Connection, target: TableRef) -> str needs { Engine } fails { Error } {
     if !target.catalog.is_empty() && target.schema.is_empty() {
         fail invalid("Catalog requires a schema name")
     }
     let out = ""
     if !target.catalog.is_empty() {
         out.push(quoted_column(target.catalog)?)
+        out.push(".")
+    } else if !target.schema.is_empty() {
+        // Two-part "schema"."table" can resolve to an attached catalog of the
+        // same name in DuckDB; qualify with the active catalog to avoid ambiguity.
+        let .Text(cat) = conn.scalar("SELECT current_catalog()", [])? else {
+            fail invalid("Could not resolve current catalog")
+        }
+        out.push(quoted_column(cat)?)
         out.push(".")
     }
     if !target.schema.is_empty() {
@@ -268,7 +276,7 @@ pub fn Connection.insert_columns_into(conn: Connection, target: TableRef, names:
     if batch.owner != conn.owner { fail invalid("Column batch belongs to a different connection") }
     if names.len != batch.width { fail invalid("Column names must match the batch width") }
     let sql = "INSERT INTO "
-    sql.push(quoted_target(target)?)
+    sql.push(quoted_target(conn, target)?)
     sql.push(" (")
     let col_names = std.bytes.Bytes.new()
     for i in 0..names.len {

@@ -187,8 +187,15 @@ void bloodduck_result_opened(connection_owner *owner, duckdb_v2_result_handle re
         owner->result = result;
 }
 
-void bloodduck_result_closing(connection_owner *owner, duckdb_v2_result_handle result) {
-    if (owner && owner->result == result) owner->result = NULL;
+bool bloodduck_result_closing(connection_owner *owner, duckdb_v2_result_handle result, bool abort_active) {
+    if (!owner || !result || owner->result != result) return false;
+    if (abort_active) {
+        lock(&owner->cancel);
+        if (!owner->shielded) duckdb_v2_connection_interrupt(owner->handle, NULL);
+        unlock(&owner->cancel);
+    }
+    owner->result = NULL;
+    return true;
 }
 
 void bloodduck_arrow_opened(connection_owner *owner, duckdb_v2_arrow_result_handle result) {
@@ -198,8 +205,15 @@ void bloodduck_arrow_opened(connection_owner *owner, duckdb_v2_arrow_result_hand
         owner->arrow = result;
 }
 
-void bloodduck_arrow_closing(connection_owner *owner, duckdb_v2_arrow_result_handle result) {
-    if (owner && owner->arrow == result) owner->arrow = NULL;
+bool bloodduck_arrow_closing(connection_owner *owner, duckdb_v2_arrow_result_handle result, bool abort_active) {
+    if (!owner || !result || owner->arrow != result) return false;
+    if (abort_active) {
+        lock(&owner->cancel);
+        if (!owner->shielded) duckdb_v2_connection_interrupt(owner->handle, NULL);
+        unlock(&owner->cancel);
+    }
+    owner->arrow = NULL;
+    return true;
 }
 
 // End a result that a cursor or stream still holds, so that ROLLBACK can run.

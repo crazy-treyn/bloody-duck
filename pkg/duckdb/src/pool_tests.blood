@@ -584,12 +584,85 @@ test "a kept prepared cursor or stream is tracked and stopped when checkout ends
     }
 }
 
+test "closing a stopped cursor or arrow stream does not interrupt a newer query" {
+    provide { Engine } {
+        let pool = writable_pool()?
+        defer pool.close()
+        // Cursor case: keep prepared stmt + unread cursor across checkout failure,
+        // start a fresh scan on the retained stmt, close the stale cursor, and read.
+        let kept_stmt: Option<Statement> = .None
+        let kept_cur: Option<Cursor> = .None
+        let got1 = try pool.with { mut c: Connection =>
+            let stmt = c.prepare("SELECT i FROM range(?) t(i)")?
+            let cur = {
+                errdefer stmt.close()
+                stmt.scan([.Int(100000)])?
+            }
+            let old_s = std.mem.replace(mut kept_stmt, .Some(move stmt))
+            if move old_s is .Some(x) { x.close() }
+            let old_c = std.mem.replace(mut kept_cur, .Some(move cur))
+            if move old_c is .Some(x) { x.close() }
+        }
+        let .Some(stmt1) = move kept_stmt else {
+            if move kept_cur is .Some(x) { x.close() }
+            fail invalid("Expected stmt")
+        }
+        defer stmt1.close()
+        let .Some(stale_cur) = move kept_cur else { fail invalid("Expected cursor") }
+        assert got1 is .Err(e) && e.message.contains("open cursor or stream")
+        let fresh_cur = {
+            errdefer stale_cur.close()
+            stmt1.scan([.Int(10000)])?
+        }
+        defer fresh_cur.close()
+        // Closing the stopped cursor must NOT interrupt fresh_cur.
+        stale_cur.close()
+        assert fresh_cur.next()? && fresh_cur.row_count() > 0
+
+        // ArrowStream case: same scenario with ArrowStream.
+        let kept_stmt2: Option<Statement> = .None
+        let kept_arr: Option<ArrowStream> = .None
+        let got2 = try pool.with { mut c: Connection =>
+            let stmt = c.prepare("SELECT i FROM range(?) t(i)")?
+            let arr = {
+                errdefer stmt.close()
+                stmt.arrow_stream([.Int(100000)], 2048)?
+            }
+            let old_s = std.mem.replace(mut kept_stmt2, .Some(move stmt))
+            if move old_s is .Some(x) { x.close() }
+            let old_a = std.mem.replace(mut kept_arr, .Some(move arr))
+            if move old_a is .Some(x) { x.close() }
+        }
+        let .Some(stmt2) = move kept_stmt2 else {
+            if move kept_arr is .Some(x) { x.close() }
+            fail invalid("Expected stmt")
+        }
+        defer stmt2.close()
+        let .Some(stale_arr) = move kept_arr else { fail invalid("Expected stream") }
+        assert got2 is .Err(e) && e.message.contains("open cursor or stream")
+        let fresh_arr = {
+            errdefer stale_arr.close()
+            stmt2.arrow_stream([.Int(10000)], 2048)?
+        }
+        defer fresh_arr.close()
+        stale_arr.close()
+        assert fresh_arr.advance()? == 2048
+    }
+}
+
 priv fn hold_checkout(pool: Pool, held: std.sync.Atomic<bool>) -> i64 needs { Engine, std.tasks.Tasks } fails { Error } {
     pool.with { mut c: Connection =>
         held.store(true, .SeqCst)
-        pause(40)
+        pause(60)
         c.scalar_i64("SELECT 7::BIGINT")?
     }?
+}
+
+priv fn shutdown_wait_code(pool: Pool) -> i32 needs { Engine } {
+    match try pool.shutdown_and_wait() {
+        .Ok(_) => 0
+        .Err(e) => e.code
+    }
 }
 
 test "pool open_with, open_read_only and shutdown_and_wait" {
@@ -604,12 +677,20 @@ test "pool open_with, open_read_only and shutdown_and_wait" {
             c.exec_script("CREATE TABLE t(v BIGINT); INSERT INTO t VALUES (42)")?
         }?
         let held = std.sync.Atomic.new<bool>(false)
+        let cancel_code = std.sync.Atomic.new<i32>(0)
         let v = scope {
             let t = fork { hold_checkout(pool, held)? }
             while !held.load(.SeqCst) { pause(1) }
-            pool.shutdown_and_wait()
+            // Cancelling shutdown_and_wait before the checkout finishes reports CANCELLED.
+            let timed = try { with_timeout(std.time.nanos(5000000)) { cancel_code.store(shutdown_wait_code(pool), .SeqCst) } }
+            assert timed is .Err(_)
+            assert cancel_code.load(.SeqCst) == CANCELLED
+            // Waiting without cancellation drains cleanly to zero in-use checkouts.
+            let wait_res = try pool.shutdown_and_wait()
+            let joined = std.tasks.Task.join(move t)
+            wait_res?
             assert pool.stats().in_use == 0
-            std.tasks.Task.join(move t)?
+            joined?
         }
         assert v == 7
         // Database is completely closed once shutdown_and_wait returns.

@@ -34,10 +34,11 @@ test "native api: minimal smoke query" {
 
 | Local code | Meaning |
 | --- | --- |
-| `-2` | Invalid argument, unsupported conversion or driver guard. |
-| `duckdb.CLOSED` (`-6`) | The pool is shut down. |
-| `duckdb.POOL_TIMEOUT` (`-7`) | No connection became free in time. |
-| `duckdb.CANCELLED` (`-8`) | The task was cancelled while waiting for a connection. |
+| `-1` | Local C bridge allocation failure (`ErrorKind.OutOfMemory`). |
+| `-2` | Invalid argument, unsupported conversion or driver guard (`ErrorKind.Usage`). |
+| `duckdb.CLOSED` (`-6`) | The pool is shut down (`ErrorKind.Closed`). |
+| `duckdb.POOL_TIMEOUT` (`-7`) | No connection became free in time (`ErrorKind.Timeout`). |
+| `duckdb.CANCELLED` (`-8`) | The task was cancelled while waiting (`ErrorKind.Cancelled`). |
 
 `Error.kind(e: Error) -> ErrorKind` classifies DuckDB and local error codes without parsing diagnostic text. `Error.is_conflict(e: Error) -> bool` is true when another transaction changed the same data first (including under `SET errors_as_json = true`). Run the whole transaction again ([example](native-guide.md#retry-conflicts)). It is false for a duplicate key.
 
@@ -57,7 +58,7 @@ Local error mapping in `checked()`:
 | `duckdb.Connection` | `pub linear struct Connection` — owns one session; retains its database after `Database.close`. |
 | `duckdb.Config` | `pub struct Config { pub threads: u64 = 0, pub external_threads: u64 = 0, pub async_threads: u64 = 0, pub memory_limit: str = "", pub read_only: bool = false, pub external_access: bool = true, pub autoinstall_extensions: bool = false, pub autoload_extensions: bool = false, pub allow_community_extensions: bool = false, pub allow_unsigned_extensions: bool = false, pub allow_persistent_secrets: bool = false, pub extension_directory: str = "", pub temp_directory: str = "", pub max_temp_directory_size: str = "", pub max_execution_time_ms: u64 = 0, pub disabled_filesystems: str = "", pub allowed_directories: Vec<str> = [], pub lock_configuration: bool = false }` |
 
-`Config` mapping to DuckDB options: `threads`, `external_threads`, and `max_execution_time_ms` (`max_execution_time`) are set when nonzero; `async_threads = 0` bounds DuckDB's default to `min(threads, 4)` (or `4` when `threads == 0`) instead of `4 * cores`; `memory_limit`, `extension_directory`, `temp_directory`, and `max_temp_directory_size` are set when nonempty; the six security booleans are always set; `read_only: true` passes the `read_only=true` attach option; `disabled_filesystems`, `allowed_directories` (applied before disabling `enable_external_access` when both are requested), and `lock_configuration` are applied after attach in that order.
+`Config` mapping to DuckDB options: `threads`, `external_threads`, and `max_execution_time_ms` (`max_execution_time`) are set when nonzero; `async_threads = 0` bounds DuckDB's default to `min(threads, 4)` (or `4` when `threads == 0`) instead of `4 * cores`; `memory_limit`, `extension_directory`, `temp_directory`, and `max_temp_directory_size` are set when nonempty (before `enable_external_access` so disabling external access does not reject them); the six security booleans are always set; `read_only: true` passes the `read_only=true` attach option; post-attach options are applied in order: `allowed_directories` (as a typed `LIST<VARCHAR>` value), deferred `enable_external_access = false`, `disabled_filesystems`, and `lock_configuration`.
 
 ### Functions
 
@@ -67,14 +68,14 @@ Local error mapping in `checked()`:
 | `open_memory() -> Database` | `Engine` / `Error` | Equivalent to `open(":memory:")`. |
 | `open(path: str) -> Database` | `Engine` / `Error` | Equivalent to `open_with(path, Config {})`. |
 | `open_read_only(path: str) -> Database` | `Engine` / `Error` | Equivalent to `open_with(path, Config { read_only: true, external_access: false })`. Fails without creating a database or WAL file if `path` does not exist. |
-| `open_with(path: str, config: Config) -> Database` | `Engine` / `Error` | Opens or creates `path` with `config`. Errors: `"NUL in memory limit"`, `"NUL in extension directory"`, `"NUL in temp directory"`, `"NUL in max temp directory size"`, `"NUL in database path"`, `"NUL in allowed directory"`, duplicate RW open of the same canonical path while any handle is alive, or read-only in-memory rejection from DuckDB. |
+| `open_with(path: str, config: Config) -> Database` | `Engine` / `Error` | Opens or creates `path` with `config`. Errors: `"NUL in memory limit"`, `"NUL in extension directory"`, `"NUL in temp directory"`, `"NUL in max temp directory size"`, `"NUL in database path"`, `"Empty allowed directory"`, `"NUL in allowed directory"`, duplicate RW open of the same canonical path while any handle is alive, or read-only in-memory rejection from DuckDB. |
 | `Database.connect(db: Database) -> Connection` | `Engine` / `Error` | Opens a session sharing committed state with other connections on `db`; settings and temp tables are per-connection. |
 | `Database.close(move db: Database)` | `Engine` | Consumes and closes the database handle. Live connections keep the instance alive. |
 | `Connection.close(move conn: Connection)` | `Engine` | Consumes and releases the connection. |
 
 ## SQL execution and result shapes
 
-Only `exec_script` executes multiple statements. Single-statement functions validate the full statement iterator before executing anything.
+Only `exec_script` and `exec_script_indexed` execute multiple statements. Single-statement functions validate the full statement iterator before executing anything.
 
 | Signature | Needs / Fails | Behavior and exact errors |
 | --- | --- | --- |
@@ -149,7 +150,7 @@ For gapped numeric parameters such as `$1` and `$3`, bind `"1"` and `"3"` via th
 | `HugeInt.to_i64(x: HugeInt) -> Option<i64>` | Returns `.Some(i64)` when in range, else `.None`. |
 | `HugeInt.to_bigint(x: HugeInt) -> std.bigint.BigInt` | Converts to arbitrary-precision `BigInt`. |
 | `HugeInt.to_exact_text(x: HugeInt) -> str` | Exact base-10 string without floating-point rounding. |
-| `Value.to_exact_text(v: Value) -> Option<str>` | Exact base-10 string for `.HugeInt`, `.UHugeInt`, and `.Decimal` (preserving trailing fractional zeros for decimals); `.None` for other variants. |
+| `Value.to_exact_text(v: Value) -> Option<str>` | Exact text for `.Bool`, `.Int`, `.UInt`, `.Text`, `.Bit`, `.HugeInt`, `.UHugeInt`, and `.Decimal` (preserving trailing fractional zeros for decimals); `.None` for other variants. |
 | `duckdb.MapEntry` | `pub struct MapEntry { pub key: Value, pub value: Value }`. |
 
 ### `duckdb.Value` variants
@@ -203,7 +204,7 @@ Composite reads and binds support up to 64 nesting levels. Elements of lists/arr
 | `Cursor.copy_i64(c: Cursor, col: u64, mut dest: [i64]) -> u64` | `Engine` / `Error` | Copies one non-null `BIGINT` column in one FFI call; returns `c.row_count()`. Errors: `"Destination is shorter than the chunk"`, `"Column contains NULL"`, `"Expected a BIGINT column in an active chunk"`. |
 | `Cursor.value(c: Cursor, row: u64, col: u64) -> Value` | `Engine` / `Error` | Copies one cell as owned `Value`. Errors: `"Cell out of bounds"`, `"Invalid UTF-8"`. |
 | `Cursor.collect(mut c: Cursor) -> Rows` | `Engine` / `Error` | Consumes remaining chunks into owned `Rows`. |
-| `Cursor.finish(move c: Cursor)` | `Engine` / `Error` | Drains remaining chunks to completion (committing writing CTEs) and closes the cursor. |
+| `Cursor.finish(move c: Cursor) -> u64` | `Engine` / `Error` | Drains remaining chunks to completion (committing writing CTEs), closes the cursor, and returns the changed-row count. |
 | `Cursor.close(move c: Cursor)` | `Engine` | Interrupts an unfinished streaming query so closing does not block on worker tasks, then releases the active result and session owner. |
 
 ## Transactions
@@ -318,7 +319,7 @@ Task guide: [share a pool](native-guide.md#share-a-pool).
 | `Pool.share(pool: Pool) -> Pool` | none | Another handle, for a task that outlives the scope. |
 | `Pool.stats(pool: Pool) -> PoolStats` | none | Current counts. |
 | `Pool.shutdown(pool: Pool)` | `Engine` | Refuses new checkouts, fails waiting ones and lets running ones finish. Does not wait. |
-| `Pool.shutdown_and_wait(pool: Pool)` | `Engine` | Calls `Pool.shutdown(pool)` and waits until all active checkouts have finished and released their connections. |
+| `Pool.shutdown_and_wait(pool: Pool)` | `Engine` / `Error` | Calls `Pool.shutdown(pool)` and blocks until the pool's database handle and all active checkouts have closed. Fails with `CANCELLED` if the calling scope is cancelled before draining finishes. |
 | `Pool.close(move pool: Pool)` | `Engine` | Releases a handle. The last one shuts the pool down. |
 
 Checkouts share database-wide state: `ATTACH`, secrets, extensions and global settings. Plain `SET` changes a setting for everyone if DuckDB keeps it globally: `default_order`, `default_null_order`, `threads`, `memory_limit`, `preserve_insertion_order`, `temp_directory` and others. A pool does not isolate untrusted SQL. A `SELECT` cursor or stream kept past its checkout is stopped, and its transaction ends with the checkout. Later reads fail or report the end early. If another thread holds it, the transaction and its locks last until that thread closes it. Like a kept statement or batch, it still holds that session open beyond `max_connections` until closed. A trap that a host survives behind an `@export` boundary loses the checkout's slot and connection until the process exits, and can keep a database file locked.
