@@ -89,8 +89,8 @@ class Installation(unittest.TestCase):
         self.base = Path(temp.name)
         self.app = self.base / "consumer"
         invoke(self.env, self.base, "blood", "new", "consumer")
-        self.blood("toolchain", "use", "0.0.24")
-        self.assertTrue(self.blood("--version").startswith("blood 0.0.24 "))
+        self.blood("toolchain", "use", "0.0.25")
+        self.assertTrue(self.blood("--version").startswith("blood 0.0.25 "))
 
     def blood(self, *args, fails=False):
         return invoke(self.env, self.app, "blood", *args, fails=fails)

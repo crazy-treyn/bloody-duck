@@ -6,7 +6,7 @@ The native and browser clients use the same versions.
 
 | Blood version | DuckDB version |
 | --- | --- |
-| `0.0.24` | `2.0.1` |
+| `0.0.25` | `2.0.1` |
 
 The native client uses the unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`). The browser client checks the engine version and the `wasm_eh` platform at startup. See the [browser dependencies](../web/package.json) for the exact DuckDB-Wasm package.
 
@@ -25,7 +25,7 @@ The native client uses the unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`). T
 | Linux x86-64 (glibc, AVX2) | `pkg/duckdb` (+ `LIBRARY_PATH`) | Clang 16+ and libstdc++ development files | System glibc and libstdc++ for ordinary package builds; source checkout also supports static glibc builds | Yes (`scripts/ci-linux.sh`: static/shared tests, native bridge, cache, ownership, consumer, docs, and installation checks) | Non-AVX2 CPUs; ASan/UBSan/TSan run only in `scripts/verify-release.sh`, not in CI workflows |
 | macOS 15+ Apple Silicon | `pkg/duckdb` (+ `LIBRARY_PATH`) | Xcode Command Line Tools (ARM64 terminal) | Apple system runtimes | Yes (CI build and checks; ad hoc signature only) | Developer ID / notarization; Intel macOS |
 | Windows x64 (AVX2) | `pkg/duckdb` (+ `LIB`) | LLVM Clang 16+, LLD, and Visual Studio C++ Build Tools with the Windows SDK, in an x64 Developer PowerShell | Microsoft C runtime (`/MD` static archive from release); standalone source bundle links static `/MT` | Yes (Windows Server runner only) | Windows 10/11 desktop; publisher signature |
-| Browser Wasm | `web/duckdb.web` (+ release browser ZIP) | Blood 0.0.24 with Clang WebAssembly target and `wasm-ld` (no `--allow-ffi` needed for `duckdb.web`) | HTTPS or `localhost`, `.wasm` as `application/wasm`, `.js` as `text/javascript`, CSP, same-origin workers and extensions | Yes (Chromium, Firefox, WebKit in Playwright container `mcr.microsoft.com/playwright:v1.66.1-noble`; manual dispatch checks live public S3) | Automated CI for private Amazon S3 credentials/STS; persistent storage (disabled) |
+| Browser Wasm | `web/duckdb.web` (+ release browser ZIP) | Blood 0.0.25 with Clang WebAssembly target and `wasm-ld` (no `--allow-ffi` needed for `duckdb.web`) | HTTPS or `localhost`, `.wasm` as `application/wasm`, `.js` as `text/javascript`, CSP, same-origin workers and extensions | Yes (Chromium, Firefox, WebKit in Playwright container `mcr.microsoft.com/playwright:v1.66.1-noble`; manual dispatch checks live public S3) | Automated CI for private Amazon S3 credentials/STS; persistent storage (disabled) |
 
 For installation commands on each target, see the [quickstart](../examples/quickstart/README.md) and [README](../README.md#install-in-your-application).
 
@@ -39,7 +39,7 @@ For installation commands on each target, see the [quickstart](../examples/quick
 
 Native applications download verified DuckDB v2.0.1 static archives from GitHub Releases (no Python or compiler wrappers needed), and browser applications unpack `bloody-duck-0.1.0-browser.zip` from the GitHub Release. Building from the source checkout on `master` additionally requires:
 
-- **All platforms:** Blood 0.0.24, Git, curl, and Python 3 (`python3` on Unix, `python` on Windows; maintainer tools require Python 3.9+).
+- **All platforms:** Blood 0.0.25, Git, curl, and Python 3 (`python3` on Unix, `python` on Windows; maintainer tools require Python 3.9+).
 - **Linux x86-64:** Clang 16+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock`, and binutils.
 - **macOS 15+ Apple Silicon:** Xcode Command Line Tools.
 - **Windows x64:** LLVM Clang 16+, LLD (`clang.exe` and `lld-link.exe` on `PATH`), Visual Studio C++ Build Tools with the Windows SDK, `pwsh`, and `dumpbin.exe` (used by `scripts/build-native.py`).

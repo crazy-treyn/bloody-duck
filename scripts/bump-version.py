@@ -141,7 +141,7 @@ def print_notes(version: str) -> None:
     section = changelog_section(version)
     if not section:
         raise SystemExit(f"CHANGELOG.md has no '## [{version}]' section")
-    print(f"Experimental release of Bloody Duck `v{version}` targeting **Blood 0.0.24** and **DuckDB 2.0.1**.\n")
+    print(f"Experimental release of Bloody Duck `v{version}` targeting **Blood 0.0.25** and **DuckDB 2.0.1**.\n")
     print("### Install\n")
     print("```sh")
     print(f"blood pkg add github:crazy-treyn/bloody-duck@v{version} --path pkg/duckdb --allow-ffi")

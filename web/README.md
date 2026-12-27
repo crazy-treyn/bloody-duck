@@ -1,7 +1,7 @@
 # Bloody Duck in a browser
 
 > [!WARNING]
-> Experimental. This package targets Blood 0.0.24 and the DuckDB-Wasm 2.0.1 engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. The host uses version-specific worker methods. Keep the client, engine, workers and extensions at one revision.
+> Experimental. This package targets Blood 0.0.25 and the DuckDB-Wasm 2.0.1 engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. The host uses version-specific worker methods. Keep the client, engine, workers and extensions at one revision.
 
 The [Blood application](demo/app.blood) runs in the page, writes SQL requests and reads Arrow data. A small [JavaScript module](host/bridge.mjs) connects it to DuckDB-Wasm inside a dedicated Web Worker.
 
@@ -17,7 +17,7 @@ Use `sales_web` for a single query, `files_web` for CSV or `stream_web` for Parq
 ```sh
 blood new --lib sales_web
 cd sales_web
-blood toolchain use 0.0.24
+blood toolchain use 0.0.25
 blood --version
 blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path web/duckdb.web
 curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.0/bloody-duck-0.1.0-browser.zip -o browser.zip

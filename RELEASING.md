@@ -42,7 +42,7 @@ For an engine update, verify the DuckDB license and third-party notices against 
 
 To prepare the sales example for Linux, Apple Silicon macOS or Windows x64, open the [native workflow](https://github.com/crazy-treyn/bloody-duck/actions/workflows/native.yml) and select **Run workflow**. Choose a trusted revision and one platform, `both` for macOS and Windows, or `all` for all three. A run uses standard hosted runners and keeps successful artifacts for 14 days. It does not publish a GitHub Release.
 
-For a local build, use a native [development environment](README.md#build-from-source) with the unpacked Blood 0.0.24 compiler first on `PATH`. A launcher can select a different default outside the workspace. Keep the compiler's license and notice files in the installation. Run `python3 scripts/build-native.py` from Linux or macOS, or `python scripts/build-native.py` from an x64 Developer PowerShell on Windows. This builds for the current machine.
+For a local build, use a native [development environment](README.md#build-from-source) with the unpacked Blood 0.0.25 compiler first on `PATH`. A launcher can select a different default outside the workspace. Keep the compiler's license and notice files in the installation. Run `python3 scripts/build-native.py` from Linux or macOS, or `python scripts/build-native.py` from an x64 Developer PowerShell on Windows. This builds for the current machine.
 
 The [builder](scripts/build-native.py) compiles the application, inspects the executable, runs it in a fresh directory and checks its exact output. It runs the release suite with the verdict cache disabled and requires every selected test to pass. Each bundle under `build/native/` contains the executable, run instructions, license notices and SHA-256 checksums. These bundles are standalone examples. Applications install the [native Blood package](README.md#install-in-your-application).
 
@@ -58,7 +58,7 @@ For a downloaded artifact, compare its SHA-256 to the hash printed by the build 
 
 The [browser workflow](.github/workflows/browser.yml) checks the separate [web workspace](web/README.md). It builds `build/bloody-duck-0.1.0-browser.zip`, installs `web/duckdb.web` directly from `master` into fresh Blood apps, restores them offline, rebuilds all three starters, and runs the installed site in Chromium, Firefox and WebKit in a network-disabled container. The ZIP includes `duckdb-private.worker.js` beside the base worker and `SHA256SUMS`; the public demo does not load the private worker. Push and manual builds keep the ZIP for 14 days. Pull request checks skip artifact upload, live public data and private S3 checks.
 
-For a local release build, use Linux, the unpacked Blood 0.0.24 compiler first on `PATH` with its notices, Node.js 22.16+ and Info-ZIP. Start in a clean checkout. These are maintainer commands.
+For a local release build, use Linux, the unpacked Blood 0.0.25 compiler first on `PATH` with its notices, Node.js 22.16+ and Info-ZIP. Start in a clean checkout. These are maintainer commands.
 
 ```sh
 cd web
@@ -139,7 +139,7 @@ Use the toolchain listed in the [README](README.md), including Git, binutils and
 
 The verifier builds a deterministic source archive, unpacks it into a clean directory, rebuilds it byte-for-byte and runs the checks below from that copy. It compares the working sources again before placing the archive and checksum in `build/`. The gate never tags, commits or publishes the project. For a packaging-only dry run use `./scripts/package-release.py /path/to/output`.
 
-- **Prerequisites and pins.** Blood 0.0.24, all package versions, MIT notices, vendored header digests, FFI call shapes against Clang's C declarations and locked Blood dependencies.
+- **Prerequisites and pins.** Blood 0.0.25, all package versions, MIT notices, vendored header digests, FFI call shapes against Clang's C declarations and locked Blood dependencies.
 - **Full workspace.** Static and shared release tests, check and lint. Each test run must report the same positive number executed and passed with no skips or refusals. Blood's test verdict cache is disabled.
 - **Memory and threads.** Shared ASan with leak detection, UBSan, client-scoped TSan, guard pages and underflow guards. `tests/native_stress.c` and `tests/bulk.c` run under static, shared and ASan/UBSan builds; `tests/vector_views.c` and `tests/arrow_layout.c` include C helpers directly and run once with plain Clang flags (no DuckDB linkage or sanitizers).
 - **Consumers.** Check valid ownership patterns and expected compiler rejections, including the lifetime of borrowed Arrow views. Test the quickstart and typed CLI from the installed driver. Run the packaged driver through Blood's own package manager. Check missing FFI approvals, offline lockfile restores, corruption detection, the versioned skill, SQL, Arrow and Parquet. Also test source builds in static and shared mode. With Bubblewrap, run the fully static executable without host files or network access.

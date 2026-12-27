@@ -5,7 +5,7 @@ Maintainer guide for coding agents working on Bloody Duck. For end-user installa
 ## Overview & Rules
 
 - **Single branch, zero binaries in Git:** All development and all four Blood packages live on `master`. Never commit prebuilt DuckDB `.a`/`.lib`/`.so`/`.dylib`/`.dll` archives, `.wasm` artifacts, or `build/` outputs. Release archives (`bloody-duck-<ver>-browser.zip`, `duckdb-<ver>-windows-x64-md.tar.gz`) live on GitHub Releases.
-- **Pinned toolchains:** Targets **Blood `0.0.24`** and **DuckDB `2.0.1`** (browser: `@duckdb/duckdb-wasm@1.33.1-dev136.0`).
+- **Pinned toolchains:** Targets **Blood `0.0.25`** and **DuckDB `2.0.1`** (browser: `@duckdb/duckdb-wasm@1.33.1-dev136.0`).
 - **Keep user docs and skill in sync:** Any user-facing install, API, or behavior change must update [README.md](README.md), relevant `docs/*.md`, and [pkg/duckdb/skills/bloody-duck/SKILL.md](pkg/duckdb/skills/bloody-duck/SKILL.md).
 - **No real credentials in repo or tests:** All automated tests use synthetic markers only. Live/private S3 checks are opt-in and read secrets strictly from stdin.
 
@@ -38,12 +38,12 @@ Maintainer guide for coding agents working on Bloody Duck. For end-user installa
    - `check-abi.py` compiles all `pkg/duckdb/src/*.c` together in a single C11 `-Wall -Wextra -Werror` translation unit and checks signatures against Clang's AST — avoid colliding `static` symbols across `.c` files.
    - Keep `pkg/duckdb/src/duckdb/LICENSE` and `pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt` checksums in sync when upgrading DuckDB.
 4. **Ownership & threading rules ([scripts/test-ownership.sh](scripts/test-ownership.sh)):**
-   - Do **not** declare `Database` or `Pool` as `linear struct` (Blood `0.0.24` refuses to share a nominal `linear struct` with `fork`); both enforce linearity through shareable fields (`Mutex<()>` / `Shared<PoolCore>`).
+   - Do **not** declare `Database` or `Pool` as `linear struct` (Blood `0.0.25` refuses to share a nominal `linear struct` with `fork`); both enforce linearity through shareable fields (`Mutex<()>` / `Shared<PoolCore>`).
    - `Connection` uses `Cell<bool>` to prevent sharing across parallel workers; `Statement`, `Cursor`, `ColumnBatch`, and `ArrowStream` are `Pinned` to their creating thread.
 5. **Browser Wasm invariants:**
    - `web/duckdb.web` must keep `caps: []`, no `--allow-ffi`, and zero Wasm imports on compiled `cdylib` modules.
    - Never retain JS `Uint8Array` views over Wasm memory across calls into Blood (`blood_alloc` / `duckdb_next` can trigger `memory.grow()`).
-   - `web/host/build.mjs` requires the unpacked Blood `0.0.24` compiler directory (with `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `UNICODE-LICENSE.txt` beside `blood`) first on `PATH`, plus `wasm-ld` available.
+   - `web/host/build.mjs` requires the unpacked Blood `0.0.25` compiler directory (with `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `UNICODE-LICENSE.txt` beside `blood`) first on `PATH`, plus `wasm-ld` available.
    - Only apps configured with private S3 files may load `duckdb-private.worker.js`.
 
 ## Development & Verification Commands
@@ -82,7 +82,7 @@ blood check && blood lint
 npm run test:node
 
 # Package browser ZIP and verify clean offline install + starter rebuilds
-# (ensure unpacked Blood 0.0.24 dir with notices and wasm-ld are first on PATH)
+# (ensure unpacked Blood 0.0.25 dir with notices and wasm-ld are first on PATH)
 npm run package -- "$(git rev-parse HEAD)"
 npm run test:install
 

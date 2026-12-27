@@ -1,6 +1,6 @@
 # Maintainer build only. The consumer package ships native COFF archives.
 # Use the same LLVM front end and unity builds as DuckDB's Windows release.
-# Blood 0.0.24 links /MD, so compile the engine and all extensions with /MD.
+# Blood 0.0.25 links /MD, so compile the engine and all extensions with /MD.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($env:VSCMD_ARG_TGT_ARCH -notin @('x64', 'amd64')) { throw 'Use an x64 Developer PowerShell' }

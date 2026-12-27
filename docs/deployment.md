@@ -2,7 +2,7 @@
 
 Static-hosting requirements, HTTP headers, Content Security Policy (CSP), and exact operational limits for browser (`duckdb.web`) deployments, plus a pointer to native packaging.
 
-This project is experimental and pre-1.0 (`v0.1.0`). It is pinned to Blood 0.0.24 and DuckDB 2.0.1.
+This project is experimental and pre-1.0 (`v0.1.0`). It is pinned to Blood 0.0.25 and DuckDB 2.0.1.
 
 For native executable deployment and static/shared linking, see [deployment and iteration](../README.md#deployment-and-iteration).
 

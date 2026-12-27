@@ -69,12 +69,12 @@ jobs:
           case "$(uname -sm)" in
             'Linux x86_64')
               host=linux-x86_64
-              sha=e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
+              sha=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
               check=(sha256sum)
               ;;
             'Darwin arm64')
               host=macos-arm64
-              sha=092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7
+              sha=d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
               check=(shasum -a 256)
               ;;
             *) echo 'Unsupported native host' >&2; exit 1 ;;
@@ -82,7 +82,7 @@ jobs:
           dest="$RUNNER_TEMP/blood"
           mkdir "$dest"
           curl --proto '=https' -fsSL --retry 3 -o "$dest/compiler.tar.gz" \
-            "https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-$host.tar.gz"
+            "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-$host.tar.gz"
           echo "$sha  $dest/compiler.tar.gz" | "${check[@]}" -c -
           tar -xzf "$dest/compiler.tar.gz" -C "$dest"
           "$dest/blood" --version
@@ -111,13 +111,13 @@ jobs:
           if (!$vs) { throw 'Visual Studio C++ tools required' }
           Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
           Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-          $zip = 'blood-0.0.24-windows-x86_64.zip'
+          $zip = 'blood-0.0.25-windows-x86_64.zip'
           $archive = Join-Path $env:RUNNER_TEMP $zip
           $install = Join-Path $env:RUNNER_TEMP 'install.ps1'
           $dest = Join-Path $env:RUNNER_TEMP 'blood'
-          $sha = '4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2'
-          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v0.0.24/$zip" -OutFile $archive -MaximumRetryCount 3
-          Invoke-WebRequest 'https://raw.githubusercontent.com/anomalyco/blood/41b020de0f8213cccfbd1d538d937ca0eb4b9c1a/tools/install/install.ps1' -OutFile $install -MaximumRetryCount 3
+          $sha = '5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914'
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v0.0.25/$zip" -OutFile $archive -MaximumRetryCount 3
+          Invoke-WebRequest 'https://raw.githubusercontent.com/anomalyco/blood/427981f4d5a53da52eaa1f70b75170bd23c2de46/tools/install/install.ps1' -OutFile $install -MaximumRetryCount 3
           if ((Get-FileHash $install).Hash -ne 'd9d321a1b85fa34f6dd2ba8ebcf2ab4229d657381c043e84cebd7d6b281574df') { throw 'Installer checksum mismatch' }
           if ((Get-FileHash $archive).Hash -ne $sha) { throw 'Compiler checksum mismatch' }
           $checks = Join-Path $env:RUNNER_TEMP 'SHA256SUMS.txt'
