@@ -309,7 +309,7 @@ export async function testEngine(openEngine) {
     marker.signature,
     'some-bucket',
     'example.invalid',
-    'duckdb-blood.invalid',
+    'bloody-duck.invalid',
   ]
   const clean = (text) => !privateMarkers.some((value) => String(text).includes(value))
   const rejectsClean = async (operation, pattern, label) => {
@@ -452,7 +452,7 @@ export async function testEngine(openEngine) {
           FROM duckdb_settings()
           WHERE lower(value) LIKE '%synthetic%' OR lower(value) LIKE '%x-amz%'
              OR lower(value) LIKE '%some-bucket%' OR lower(value) LIKE '%example.invalid%'
-             OR lower(value) LIKE '%duckdb-blood.invalid%'`),
+             OR lower(value) LIKE '%bloody-duck.invalid%'`),
         await local.query('SELECT true AS ok'),
         'DuckDB settings hold no credentials or remote URLs'
       )

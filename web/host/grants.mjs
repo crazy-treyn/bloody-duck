@@ -1,7 +1,7 @@
 // DuckDB registers a placeholder URL. The private worker receives the actual
 // grant in a separate message and acknowledges it over a one-use port.
 
-export const PRIVATE_URL_PREFIX = 'https://duckdb-blood.invalid/'
+export const PRIVATE_URL_PREFIX = 'https://bloody-duck.invalid/'
 export const PRIVATE_TIMEOUT = 5000
 
 class PrivateTimeout extends Error {
@@ -161,7 +161,7 @@ export function createPrivateAuth({
           }
           port1.onmessageerror = fail
           try {
-            postMessage({ duckdbBloodPrivate: snapshot }, [port2])
+            postMessage({ bloodyDuckPrivate: snapshot }, [port2])
             transferred = true
           } catch {
             fail()

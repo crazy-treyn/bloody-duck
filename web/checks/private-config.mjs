@@ -752,7 +752,7 @@ test('timeout detaches a hung provider flight and late completion cannot overwri
     prepare: files.prepare,
     timeout: 25,
     postMessage(message, transfer) {
-      published.push(message.duckdbBloodPrivate)
+      published.push(message.bloodyDuckPrivate)
       ports.push(transfer[0])
       queueMicrotask(() => {
         transfer[0].postMessage(true)

@@ -25,7 +25,7 @@ try {
     & $helper
     $original = $env:LIB.Split(';')[0]
     $env:LOCALAPPDATA = $temp
-    $cache = Join-Path $temp 'duckdb-blood\v2.0.1'
+    $cache = Join-Path $temp 'bloody-duck\v2.0.1'
     [void][IO.Directory]::CreateDirectory($cache)
     $copy = Join-Path $cache (Split-Path $original -Leaf)
     Copy-Item -LiteralPath $original -Destination $copy -Recurse

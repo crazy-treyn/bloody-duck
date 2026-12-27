@@ -20,7 +20,7 @@ case "$host" in
     digest=adaada35202db67d010b06277320aa700f1313d9997b549a948349c9fd749a41
     asset=duckdb-static-libs-osx-arm64.tar.gz
     name="static-osx-arm64-$digest"
-    base="${XDG_CACHE_HOME:-$HOME/Library/Caches}/duckdb-blood"
+    base="${XDG_CACHE_HOME:-$HOME/Library/Caches}/bloody-duck"
     # Link the DuckDB archives statically alongside Apple's dynamic system libraries.
     compiler=shared-clang
     ;;
@@ -43,7 +43,7 @@ case "$host" in
     esac
     asset="duckdb-${mode}-libs-linux-amd64.tar.gz"
     name="$mode-$digest"
-    base="${XDG_CACHE_HOME:-$HOME/.cache}/duckdb-blood"
+    base="${XDG_CACHE_HOME:-$HOME/.cache}/bloody-duck"
     compiler="${mode}-clang"
     ;;
 *) echo 'Expected Apple Silicon macOS or Linux x86-64 with glibc.' >&2; exit 1 ;;

@@ -136,7 +136,7 @@ $base = $env:LOCALAPPDATA
 if (!$base) { $base = [Environment]::GetFolderPath('LocalApplicationData') }
 if ($base -notmatch '^[a-z]:[\\/]' -or $base.Contains(';')) { throw "Invalid LOCALAPPDATA path $base" }
 $cache = [IO.Path]::GetFullPath($base)
-foreach ($part in 'duckdb-blood', $version) {
+foreach ($part in 'bloody-duck', $version) {
     $cache = [IO.Directory]::CreateDirectory((Join-Path $cache $part)).FullName
     Assert-DuckDBDirectory $cache
 }

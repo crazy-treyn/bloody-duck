@@ -32,14 +32,14 @@ test('private auth shares concurrent publication and publishes only changed snap
   await Promise.all([auth.authenticate(), auth.authenticate()])
   assert.equal(prepared, 1)
   assert.equal(published.length, 1)
-  assert.deepEqual(Object.keys(published[0]), ['duckdbBloodPrivate'])
-  assert.equal(published[0].duckdbBloodPrivate, snapshots[0])
+  assert.deepEqual(Object.keys(published[0]), ['bloodyDuckPrivate'])
+  assert.equal(published[0].bloodyDuckPrivate, snapshots[0])
   await auth.authenticate()
   assert.equal(published.length, 1)
   snapshots[0] = snapshots[1]
   await auth.authenticate()
   assert.equal(published.length, 2)
-  assert.equal(published[1].duckdbBloodPrivate, snapshots[1])
+  assert.equal(published[1].bloodyDuckPrivate, snapshots[1])
   for (const port of ports) port.close()
 })
 
@@ -55,7 +55,7 @@ test('simultaneous calls share one wait while later calls publish refreshes', as
       return Promise.resolve('newer')
     },
     postMessage(message, transfer) {
-      published.push(message.duckdbBloodPrivate)
+      published.push(message.bloodyDuckPrivate)
       ports.push(transfer[0])
       setTimeout(() => transfer[0].postMessage(true), 5)
     },
@@ -96,7 +96,7 @@ test('one concurrent outage is shared and later calls recover and refresh', asyn
       return Promise.resolve(current)
     },
     postMessage(message, transfer) {
-      published.push(message.duckdbBloodPrivate)
+      published.push(message.bloodyDuckPrivate)
       ports.push(transfer[0])
       queueMicrotask(() => {
         transfer[0].postMessage(true)
@@ -184,7 +184,7 @@ test('provider, acknowledgement and timeout failures never expose secrets or cau
     timeout: 40,
     prepare: async () => 'same-snapshot',
     postMessage(message, transfer) {
-      keys.push(message.duckdbBloodPrivate)
+      keys.push(message.bloodyDuckPrivate)
       const port = transfer[0]
       queueMicrotask(() => {
         port.postMessage(ack)

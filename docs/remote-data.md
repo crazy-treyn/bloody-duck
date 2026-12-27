@@ -18,7 +18,7 @@ Pass `remoteFiles: { alias: publicHttpsUrl }` to `attach` or `openEngine`, then 
 
 ## Private S3 files (experimental)
 
-Private reads expose only read-only aliases under `remote/<alias>`. Real signed URLs and temporary credentials are never registered in DuckDB SQL or settings—the host registers the placeholder prefix `https://duckdb-blood.invalid/` and sends grants over a separate `MessagePort`. Only engines configured with private files load `duckdb-private.worker.js`.
+Private reads expose only read-only aliases under `remote/<alias>`. Real signed URLs and temporary credentials are never registered in DuckDB SQL or settings—the host registers the placeholder prefix `https://bloody-duck.invalid/` and sends grants over a separate `MessagePort`. Only engines configured with private files load `duckdb-private.worker.js`.
 
 ### Option 1: Presigned GET URLs (`presignedFiles`)
 

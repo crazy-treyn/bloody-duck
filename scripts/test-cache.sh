@@ -10,14 +10,14 @@ version=v2.0.1
 for mode in static shared; do
     DUCKDB_LINK="$mode" "$wrapper" true
 done
-source_cache=$(cd "${XDG_CACHE_HOME:-$HOME/.cache}/duckdb-blood/$version" && pwd -P)
+source_cache=$(cd "${XDG_CACHE_HOME:-$HOME/.cache}/bloody-duck/$version" && pwd -P)
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/cache with spaces"
 ln -s "$work/cache with spaces" "$work/xdg"
 export XDG_CACHE_HOME="$work/xdg"
-cache="$XDG_CACHE_HOME/duckdb-blood/$version"
+cache="$XDG_CACHE_HOME/bloody-duck/$version"
 mkdir -p "$cache"
 export PATH="$work/bin:$PATH" CURL_TRACE="$work/downloads"
 cat > "$work/bin/curl" <<'EOF'
@@ -43,9 +43,9 @@ expect_refusal() {
     fi
 }
 
-# A symlink above duckdb-blood is fine. The project-specific paths must
+# A symlink above bloody-duck is fine. The project-specific paths must
 # never redirect writes or permission changes into an unrelated directory.
-for path in duckdb-blood "duckdb-blood/$version"; do
+for path in bloody-duck "bloody-duck/$version"; do
     bad="$work/bad-${path##*/}"
     mkdir -p "$bad/$(dirname "$path")" "$bad/unrelated"
     chmod 750 "$bad/unrelated"
@@ -87,7 +87,7 @@ for mode in static shared; do
     for i in {2..4}; do cmp "$work/result-1" "$work/result-$i"; done
     lib=$(<"$work/result-1")
     # Only damage the scratch install, never an original or linked library.
-    [[ $lib == "$work/cache with spaces/duckdb-blood/$version/"* && ! -L $lib ]]
+    [[ $lib == "$work/cache with spaces/bloody-duck/$version/"* && ! -L $lib ]]
     before=$(stat -c '%i %z' "$lib")
     "$wrapper" true
     [[ $(stat -c '%i %z' "$lib") == "$before" ]]

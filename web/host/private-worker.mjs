@@ -3,7 +3,7 @@ import { BROWSER_RUNTIME, DuckDBDataProtocol, FileFlags, createDuckDB } from '@d
 import { addS3Headers, getHTTPUrl } from 'duckdb-wasm:s3'
 import { PRIVATE_URL_PREFIX, installPrivateRuntime } from './private-runtime.mjs'
 
-const GRANT_KEY = 'duckdbBloodPrivate'
+const GRANT_KEY = 'bloodyDuckPrivate'
 
 const privateRuntime = installPrivateRuntime({
   runtime: BROWSER_RUNTIME,
