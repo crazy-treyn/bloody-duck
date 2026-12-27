@@ -69,6 +69,7 @@ REQUIRED = {
     "web/duckdb.web/src": "arrow.blood arrow_tests.blood client.blood client_tests.blood types.blood wire.blood",
     "web/example": "app.blood package.blood sales.html sales.js",
     "web/files": "app.blood package.blood files.html files.js files.css",
+    "web/stream": "app.blood package.blood stream.html stream.js",
     "web/extensions": "README.md extensions.mjs fetch.mjs",
     "web/fixture": "app.blood package.blood",
     "web/host": (

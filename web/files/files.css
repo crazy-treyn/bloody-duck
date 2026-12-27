@@ -1,11 +1,12 @@
 header a { font-size: .88rem }
-.controls { justify-content: flex-start }
+.controls { justify-content: flex-start; flex-wrap: wrap }
 input { position: absolute; clip-path: inset(50%); width: 1px; height: 1px }
 label { padding: 10px 14px; border: 1px solid #65807a; border-radius: 8px; font-size: .92rem; cursor: pointer; font-weight: 600; color: white }
 input:focus-visible + label { outline: 3px solid #ed872a; outline-offset: 4px }
 input:enabled + label:hover { background: #264640 }
 input:disabled + label { opacity: .65; cursor: default }
 #source { font-size: .88rem; overflow-wrap: anywhere }
+.results dd, #detail { overflow-wrap: anywhere }
 #error { font-size: .85rem; line-height: 1.6 }
 #status::before { flex-shrink: 0 }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 14px }

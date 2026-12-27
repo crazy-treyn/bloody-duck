@@ -4,18 +4,19 @@ A guide and reference for running DuckDB inside a browser Web Worker with Blood 
 
 This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.24 and DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` `1.33.1-dev136.0`.
 
-**What you need:** Blood 0.0.24 with Clang's WebAssembly target and `wasm-ld` (no `--allow-ffi` is required for `duckdb.web`), plus a static web host serving HTTPS or `localhost`. For public/private S3 reads, see [remote data](remote-data.md). For MIME types, CSP, headers, and limits, see [deployment](deployment.md).
+To try a prebuilt page, serve the installed `browser/` directory over HTTPS or localhost. To edit the Blood code, use Blood 0.0.24, Clang with the WebAssembly target, and LLD. The browser package needs no `--allow-ffi`. Try the build before installing extra tools. A compiler launcher may supply `wasm-ld` even if your shell cannot find it. If the build reports a missing linker, put LLVM’s `wasm-ld` on `PATH` and retry.
 
 ## Install and build
 
-Choose a starter. Both ship as working pages and as editable Blood source.
+Each starter includes editable Blood source and a working page.
 
 | Library | Source under `cache_path` | Build output | What to check |
 | --- | --- | --- | --- |
 | `sales_web` | `starter/app.blood` | `site/sales.wasm` | `/sales.html` shows `Revenue: 750 cents` |
 | `files_web` | `starter/files.blood` | `site/files.wasm` | `/files.html` groups a local CSV by department |
+| `stream_web` | `starter/stream.blood` | `site/stream.wasm` | `/stream.html` streams a local Parquet file and calculates a mean |
 
-On Linux or macOS, start in an empty directory. Use `starter=files` for the upload example. The commands below use Python 3 to read the package location.
+On Linux or macOS, start in an empty directory. Choose `starter=sales`, `starter=files` or `starter=stream`. The commands below use Python 3 to read the package location.
 
 ```sh
 starter=sales
@@ -34,11 +35,9 @@ mkdir site
 cp -R "$cache/browser/." site/
 chmod -R u+rwX site/
 rm "site/$starter.wasm" site/SHA256SUMS
-if [ "$starter" = files ]; then
-    cp "$cache/starter/files.blood" lib.blood
-else
-    cp "$cache/starter/app.blood" lib.blood
-fi
+source_file=$starter
+if [ "$starter" = sales ]; then source_file=app; fi
+cp "$cache/starter/$source_file.blood" lib.blood
 chmod u+w lib.blood
 ```
 
@@ -50,21 +49,28 @@ ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }
 
 // files_web
 ffi: Ffi { symbols: ["files_*", "duckdb_next", "duckdb_receive"] }
+
+// stream_web
+ffi: Ffi { symbols: ["stream_*", "duckdb_next", "duckdb_receive"] }
 ```
 
 ```sh
 blood check
+blood test
+blood lint
 blood build "${starter}_web" --target wasm32-unknown-unknown --emit cdylib --release -o "site/$starter.wasm"
 python3 -m http.server 8000 --bind 127.0.0.1 --directory site
 ```
 
-Open `http://127.0.0.1:8000/sales.html` or `http://127.0.0.1:8000/files.html`. If another account serves the static files, give that account read access to the site and traversal access to its directories. Leave the package cache alone. See [deployment](deployment.md#browser-files-to-serve-together) for the runtime files to ship with your own app.
+Open the matching page at `http://127.0.0.1:8000/` followed by `sales.html`, `files.html` or `stream.html`. The starter tests check Blood logic. Run the page too to exercise the worker and DuckDB.
+
+For a custom site, copy [only the runtime files](deployment.md#browser-files-to-serve-together) into a fresh directory. If another account serves the files, give it read and directory traversal access. Leave the package cache alone.
 
 ## How Blood and the JS host talk
 
 Blood owns the query state and reads Arrow IPC results. The JS host owns the Web Worker and drives the request queue asynchronously.
 
-Both starters export `duckdb_next` and `duckdb_receive` alongside your application exports (`sales_open`, `sales_close`, `sales_total` for sales; `files_*` for files). Verified sales callbacks from `web/example/app.blood`:
+Each starter exports `duckdb_next` and `duckdb_receive` alongside its application symbols. The sales starter implements these callbacks in `starter/app.blood`.
 
 ```text
 @export("duckdb_next")
@@ -119,6 +125,12 @@ async function revenue() {
 ```
 
 Close `host` before dropping the Blood application handle (`sales_close`).
+
+### Wasm ABI and buffer lifetimes
+
+A Blood `[u8]` parameter takes two JavaScript arguments, a pointer and a byte count. Both use `Number`. Pass `BigInt` for `i64` and `u64`, including handles. Use `Number` for `i32`, `u32`, `f32` and `f64`. A Wasm `bool` result is `0` or `1`.
+
+Check for an empty file before allocating. Call `blood_alloc`, copy the bytes, make the synchronous call and release the buffer with `blood_free` in `finally`. Blood borrows the input for that call. Keep an owned copy if you need it later. Recreate JS views after any Wasm call that can grow memory.
 
 ## JavaScript host API (`engine.js`)
 
@@ -201,10 +213,10 @@ When multiple requests can be active, keep the `request.id()` returned on submis
 | `close_stream(cursor)` | `.Done`. Use only to stop reading early. A final `.End` or failed `next` has already closed the stream. |
 | `close_statement(stmt)`, `close_connection(conn)` | `.Done` |
 
-**Reading a result or batch.** The `data` passed to `duckdb_receive` lasts only for that callback. Read it there or keep an owned copy. `.Result` can include multiple Arrow batches. Each `.Batch` has its own schema.
+**Reading a result or batch.** The `data` passed to `duckdb_receive` lasts only for that callback (see [Wasm ABI and buffer lifetimes](#wasm-abi-and-buffer-lifetimes)). Read it there or keep an owned copy. `.Result` can include multiple Arrow batches. Each `.Batch` has its own schema.
 
 1. Open `duckdb.web.reader(data)?` and iterate `reader.next_layout(data)?` until `.None`.
-2. Get `batch.binary_view(data, 0)?` for UTF-8 and `batch.primitive_view(data, 1)?` for numbers. Check field types, `byte_width()` and `is_valid(i)` before reading `bytes_at(i)` or `i64_at(i)`. See `consume` in `starter/files.blood`.
+2. Get `batch.binary_view(data, 0)?` for UTF-8 and `batch.primitive_view(data, 1)?` for numbers. Check field types, `byte_width()` and `is_valid(i)` before reading `bytes_at(i)` or `i64_at(i)`. See `consume` in `starter/files.blood` and [changing the result columns](#changing-the-result-columns) for each type and view.
 3. For nested or compressed data, or to retain a batch, use `reader.next_batch(data)?` instead. Name the `arrow` namespace directly only after `blood pkg add arrow`. Inferred view methods work with `duckdb.web` alone.
 
 Blood's Arrow reader cannot decode MAP, UNION or INTERVAL. Select the required fields, use `map_entries`, cast to `VARCHAR` or keep the raw IPC.
@@ -240,9 +252,37 @@ try {
 await host.drain() // registration and query
 ```
 
-`files_upload` copies the bytes into the request queue synchronously. In `starter/files.blood` the `.Done` response to registration starts the query. Check `files_error` even when `host.drain()` resolves because SQL failures arrive as `.Failed(message)`. Recreate JS views after calls that can grow Wasm memory. Pointers and buffer lengths are Numbers. Wasm `i64` and `u64` values use BigInt, including `state`, row indices and `files_cents`.
+In `starter/files.blood` the `.Done` response to registration starts the query. Check `files_error` even when `host.drain()` resolves because SQL failures arrive as `.Failed(message)`.
+
+The page renders the first 200 departments. To filter the whole result, add `WHERE department = ?` before `GROUP BY` in the query. Prepare it with `client.prepare` and supply a `.Text` parameter to `client.execute` when `.Prepared` arrives.
+
+### Changing the result columns
+
+Change the SQL projection first. Match its column order and types in `consume`, update the stored fields and `@export` getters, then read those exports in the page script. For example, changing a `BIGINT` sum to a `DOUBLE` mean changes the JS value from `BigInt` to `Number`.
+
+Check `batch.schema().fields[i].data_type` and `view.is_valid(row)` before reading a value. For primitive views also check `byte_width()`. Each view below takes `(data, i)`. Preserve missing values with `Option<T>` and expose validity separately when a JS getter needs it.
+
+| SQL | Arrow type | Batch view | Read a present value |
+| --- | --- | --- | --- |
+| `BOOLEAN` | `.Boolean` | `bool_view` | `value(row)` |
+| `INTEGER` | `.Int32` | `primitive_view`, 4 bytes | `i32_at(row)` |
+| `BIGINT` | `.Int64` | `primitive_view`, 8 bytes | `i64_at(row)` |
+| `DOUBLE` | `.Float64` | `primitive_view`, 8 bytes | `f64_at(row)` |
+| `TIMESTAMP` | `.Timestamp { .. }` | `primitive_view`, 8 bytes | `i64_at(row)` in the unit specified by the schema |
+| `VARCHAR` | `.Utf8` or `.LargeUtf8` | `binary_view` | Copy `bytes_at(row)` with `std.bytes.to_str` |
+
+Cast an untyped `NULL` in SQL, for example `NULL::BIGINT`, to obtain a typed nullable column. Use `epoch_ms(observed_at)` for timestamps you want to convert directly into JavaScript dates.
 
 ### Larger local files
+
+Open `/stream.html` and choose **Run sample**. The starter creates a Parquet file in the worker with 1,200,000 readings. Blood counts 120,000 missing temperatures and averages the rest to 16.00 °C. For your own file use `observed_at TIMESTAMP` and `temperature_c DOUBLE`. Missing temperatures are excluded from the average. Non-finite readings or an overflowing sum fail the import.
+
+Read `starter/stream.blood` beside `browser/stream.js` to follow one upload.
+
+1. Register the file before the first drain. On `.Connected(conn)`, queue `client.stream(conn, sql)`.
+2. On `.Opened(cursor)`, pass `data` to `duckdb.web.reader` to check the schema even for an empty file. Keep the cursor in the app state and call `client.next(cursor)`.
+3. On each `.Batch`, read that callback's IPC bytes, update owned totals and request the next batch with the saved cursor.
+4. Publish totals only after `.End`. A failed `next` retires the stream too. Discard partial totals and report the error. Use `close_stream` when abandoning a live cursor early, for example after a schema mismatch.
 
 For larger inputs, register bytes directly on the attached JavaScript host. Choose a `maxUploadBytes` limit up to 64 MiB and check the size before allocating. This skips the copy through Blood memory. Each result, stream batch and Blood payload still has a 16 MiB ceiling.
 

@@ -1,0 +1,6 @@
+Package {
+    name: "stream_web"
+    src: "."
+    deps: [Dep { name: "duckdb.web" }]
+    ffi: Ffi { symbols: ["stream_*", "duckdb_next", "duckdb_receive"] }
+}

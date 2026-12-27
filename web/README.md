@@ -12,7 +12,7 @@ For full reference documentation, see:
 
 ## Try it
 
-Start a new app with `sales_web`, or substitute `files_web` for the CSV example.
+Use `sales_web` for a single query, `files_web` for CSV or `stream_web` for Parquet.
 
 ```sh
 blood new --lib sales_web
@@ -29,13 +29,14 @@ Serve `browser/` inside the reported `cache_path` over HTTPS or localhost. The p
 | --- | --- | --- |
 | `/sales.html` | Get `Revenue: 750 cents` from a single query | `starter/app.blood` |
 | `/files.html` | Choose **Run sample** or a local `department,cents` CSV up to 16 MiB | `starter/files.blood` |
+| `/stream.html` | Average 1.2 million sample readings or stream a local Parquet file up to 64 MiB | `starter/stream.blood` |
 | `/` | Stream Arrow batches or read a public Parquet file from S3 | See the web workspace |
 
-To change the query, [build a starter from source](../docs/browser.md). The guide is included under `cache_path/docs/browser.md`. It covers the manifest, Wasm exports, upload limits, Arrow results and deployment. Keep the installed cache read-only.
+To change the query, [build a starter from source](../docs/browser.md). The installed `docs/` directory includes `browser.md` for the build and API, `deployment.md` for the runtime files to ship, and guides to remote data, errors and supported platforms. Keep the installed cache read-only.
 
 ## Build your app
 
-The [sales example](example/app.blood) shows a scalar query. The [file example](files/app.blood) reads Arrow columns, handles errors and accepts another file after a failed upload. Their JavaScript hosts are [sales.js](example/sales.js) and [files.js](files/files.js).
+The [sales example](example/app.blood) shows a scalar query. The [file example](files/app.blood) reads Arrow columns, handles errors and accepts another file after a failed upload. The [streaming example](stream/app.blood) processes local Parquet a batch at a time. See the matching hosts in [sales.js](example/sales.js), [files.js](files/files.js) and [stream.js](stream/stream.js).
 
 ## Query a public S3 object
 

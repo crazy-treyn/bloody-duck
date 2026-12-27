@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Parquet readings · Bloody Duck</title>
+  <link rel="icon" href="./duck.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./files.css">
+  <script type="module" src="./stream.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img alt="" src="./duck.svg" width="36" height="36">Bloody <span>Duck</span></div>
+    <a href="./index.html">SQL examples</a>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>Stream a Parquet file</h1>
+      <p>Try 1.2 million temperature readings or choose a file from your device. DuckDB streams Arrow batches to Blood, which computes the average one batch at a time.</p>
+    </div>
+    <section class="editor" aria-label="Input schema">
+      <div class="toolbar"><span>readings.parquet</span><span>Up to 64 MiB</span></div>
+      <pre><code><span class="kw">observed_at</span>    TIMESTAMP
+<span class="kw">temperature_c</span>  DOUBLE</code></pre>
+      <div class="controls">
+        <button id="run" disabled>Run sample</button>
+        <input type="file" id="file" accept=".parquet" disabled>
+        <label for="file">Choose Parquet</label>
+      </div>
+    </section>
+    <p id="description">Your file stays in this browser. Use finite temperatures. Missing readings count as rows and are excluded from the average.</p>
+    <section class="results" aria-label="Temperature summary">
+      <div class="output"><h2>Readings</h2><span id="status" role="status">Starting…</span></div>
+      <dl>
+        <div><dt>Rows</dt><dd id="rows">—</dd></div>
+        <div><dt>Average</dt><dd id="mean">—</dd></div>
+        <div><dt>Missing</dt><dd id="missing">—</dd></div>
+        <div><dt>Arrow batches</dt><dd id="batches">—</dd></div>
+      </dl>
+      <p id="detail">Run the sample or choose a file to see the latest observation.</p>
+      <pre id="error" role="alert" hidden></pre>
+    </section>
+    <noscript>Enable JavaScript to run the example.</noscript>
+  </main>
+  <footer>
+    <span>Blood <span class="sep">/</span> DuckDB <span class="sep">/</span> Wasm</span>
+    <a href="./files.html">Try a CSV</a>
+    <a href="./NOTICE.txt">Licenses</a>
+  </footer>
+</body>
+</html>

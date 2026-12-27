@@ -63,7 +63,7 @@ dt { color: var(--quiet); font-size: .83rem }
 dd { font-size: clamp(1.1rem, 2.8vw, 1.62rem); font-weight: 620; letter-spacing: -.045em; font-variant-numeric: tabular-nums; margin-top: 5px }
 #detail { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 19px }
 #error { color: #942e2a; padding-top: 14px }
-footer { border-top: 1px solid var(--line); padding: 20px 0 40px; font-size: .8rem; color: var(--quiet) }
+footer { flex-wrap: wrap; border-top: 1px solid var(--line); padding: 20px 0 40px; font-size: .8rem; color: var(--quiet) }
 .sep { margin: 0 .35em; color: #98a79f }
 @media (max-width: 660px) {
   header { padding: 18px 0 }

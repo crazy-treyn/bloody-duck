@@ -159,10 +159,14 @@ for (const file of ['sales.js', 'sales.html']) {
 for (const file of ['files.js', 'files.html', 'files.css']) {
   await copyFile(new URL('files/' + file, root), new URL(file, site))
 }
+for (const file of ['stream.js', 'stream.html']) {
+  await copyFile(new URL('stream/' + file, root), new URL(file, site))
+}
 for (const [pkg, dest] of [
   ['duckdb_demo', new URL('app.wasm', site)],
   ['sales_web', new URL('sales.wasm', site)],
   ['files_web', new URL('files.wasm', site)],
+  ['stream_web', new URL('stream.wasm', site)],
   ['web_checks', new URL('checks.wasm', checks)],
 ]) {
   blood(

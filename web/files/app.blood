@@ -205,3 +205,17 @@ pub fn last_error(handle: u64, mut out: [u8]) -> u32 {
     defer { std.hot.box_put<App>(handle, move app) }
     copy_text(app.error, mut out)
 }
+
+test "validates exact CSV header with BOM, LF, CRLF, and truncated input" {
+    assert valid_header(b"department,cents")
+    assert valid_header(b"department,cents\nBooks,10\n")
+    assert valid_header(b"department,cents\r\nBooks,10\n")
+    assert valid_header(b"\xef\xbb\xbfdepartment,cents\n")
+    assert valid_header(b"\xef\xbb\xbfdepartment,cents\r\nBooks,10\n")
+    assert !valid_header(b"")
+    assert !valid_header(b"department,cen")
+    assert !valid_header(b"\xef\xbb\xbfdepartment,cen")
+    assert !valid_header(b"category,cents\n")
+    assert !valid_header(b"department,cents_extra\n")
+    assert !valid_header(b"department,cents\rBooks,10\n")
+}

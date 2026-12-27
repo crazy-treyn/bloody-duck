@@ -19,6 +19,17 @@ Copy `browser/` from `blood pkg info duckdb.web --json` (`cache_path/browser/`) 
 - `extensions/v2.0.1/wasm_eh/parquet.duckdb_extension.wasm` (if using `extensions: ['parquet']`)
 - Your own application Wasm (for example `sales.wasm`), HTML, JS, and CSS
 
+For a custom app on Linux or macOS, start with an empty site directory. This copies the runtime without the bundled demo pages. Add your own entry page, script, styles and compiled Wasm. Omit `extensions` if the app uses neither JSON nor Parquet.
+
+```sh
+cache=$(blood pkg info duckdb.web --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["cache_path"])')
+mkdir site
+cp "$cache/browser/engine.js" "$cache/browser/duckdb-base.wasm" "$cache/browser/NOTICE.txt" site/
+cp "$cache/browser/duckdb-browser-base.worker.js" "$cache/browser/duckdb-private.worker.js" site/
+cp -R "$cache/browser/extensions" site/
+chmod -R u+rwX site
+```
+
 Do not serve from `file://`. Use HTTPS or `localhost`. No COOP/COEP headers or `SharedArrayBuffer` are required.
 
 ## MIME types and headers

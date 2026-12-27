@@ -90,7 +90,7 @@ jobs:
           (cd published/duckdb.web/browser && sha256sum -c SHA256SUMS)
           # Blood invokes the host's LLVM tools. Different compiler versions
           # can generate different app code. Run those exact binaries below.
-          diff -r --exclude=.git --exclude=app.wasm --exclude=sales.wasm --exclude=files.wasm --exclude=SHA256SUMS package published
+          diff -r --exclude=.git --exclude=app.wasm --exclude=sales.wasm --exclude=files.wasm --exclude=stream.wasm --exclude=SHA256SUMS package published
           echo "PUBLISHED_SITE=/project/build/web/published/duckdb.web/browser" >> "$GITHUB_ENV"
       - name: Test the installed app on Chromium, Firefox and WebKit without network access
         run: |

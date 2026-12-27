@@ -51,3 +51,15 @@ pub fn total(handle: u64) -> i64 {
     if app.error.len() != 0 { return -1 }
     app.total ?? -1
 }
+
+test "opens, drains the connect request, and closes the handle" {
+    let handle = open()
+    assert handle != 0
+    let out: [u8; 1024] = [0; 1024]
+    let size = next(handle, mut out).to_u64()
+    assert size > 0 && size <= out.len()
+    assert next(handle, mut out) == 0
+    assert total(handle) == -1
+    assert close(handle)
+    assert !close(handle)
+}

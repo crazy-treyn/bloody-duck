@@ -1,0 +1,257 @@
+/// Stream one fixed query over files/readings.parquet and aggregate in Blood.
+namespace stream_web
+
+// For the sample, write a real Parquet file into the registered buffer.
+// Both paths then stream the same two columns through the same decoder.
+const COPY_SQL: str = """
+    COPY (
+        SELECT TIMESTAMP '2026-01-01' + i * INTERVAL 1 SECOND AS observed_at,
+               CASE WHEN i % 10 = 0 THEN NULL
+                    ELSE 16.0 + (i % 100000 - 50000) / 8192.0 END AS temperature_c
+        FROM range(1200000) t(i)
+    ) TO 'files/readings.parquet' (FORMAT PARQUET, COMPRESSION UNCOMPRESSED, USE_TMP_FILE false)
+    """
+const QUERY_SQL: str = """
+    SELECT epoch_ms(observed_at) AS time_ms, temperature_c
+    FROM read_parquet('files/readings.parquet')
+    """
+
+struct App {
+    client: duckdb.web.Client
+    sample: bool
+    conn: Option<duckdb.web.Connection> = .None
+    stream: Option<duckdb.web.Stream> = .None
+    copy: Option<u32> = .None
+    error: str = ""
+    rows: u64 = 0
+    missing: u64 = 0
+    batches: u64 = 0
+    valid: u64 = 0
+    total: f64 = 0.0
+    has_time: bool = false
+    latest_ms: i64 = 0
+    done: bool = false
+}
+
+fn clear_stats(mut app: App) {
+    app.rows = 0
+    app.missing = 0
+    app.batches = 0
+    app.valid = 0
+    app.total = 0.0
+    app.has_time = false
+    app.latest_ms = 0
+    app.done = false
+}
+
+fn fail_text(mut app: App, message: str) {
+    clear_stats(mut app)
+    app.error = message.clone()
+}
+
+fn average(app: App) -> f64 {
+    if app.valid == 0 { 0.0 } else { app.total / app.valid.to_f64() }
+}
+
+@export("stream_open")
+pub fn open(sample: bool) -> u64 {
+    let app = App { client: duckdb.web.Client.new(), sample }
+    let _ = app.client.connect() ?? return 0
+    std.hot.box_new<App>(move app)
+}
+
+@export("stream_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<App>(handle) }
+
+fn start_stream(mut app: App) fails { duckdb.web.Error } {
+    let conn = app.conn ?? fail .InvalidResponse
+    let _ = app.client.stream(conn, QUERY_SQL)?
+}
+
+fn record(mut app: App, time_ms: Option<i64>, temperature: Option<f64>) fails { duckdb.web.Error } {
+    app.rows += 1
+    if time_ms is .Some(value) {
+        if !app.has_time || value > app.latest_ms {
+            app.latest_ms = value
+            app.has_time = true
+        }
+    }
+    if temperature is .Some(value) {
+        app.total += value
+        if !app.total.is_finite() { fail .InvalidScalar }
+        app.valid += 1
+    } else {
+        app.missing += 1
+    }
+}
+
+// The schema arrives even for an empty file. Each batch is a separate IPC
+// stream. Keep only owned statistics once this callback returns.
+fn consume(mut app: App, data: [u8], schema_only: bool) fails { duckdb.web.Error } {
+    let r = duckdb.web.reader(data)?
+    if r.schema().num_fields() != 2 { fail .InvalidScalar }
+    let fields = r.schema().fields
+    if !(fields[0].data_type is .Int64) || !(fields[1].data_type is .Float64) { fail .InvalidScalar }
+    if schema_only { return }
+
+    let first = r.next_layout(data) ?? fail .InvalidArrow
+    let .Some(batch) = first else { fail .InvalidArrow }
+    let times = batch.primitive_view(data, 0) ?? fail .InvalidArrow
+    let temperatures = batch.primitive_view(data, 1) ?? fail .InvalidArrow
+    if times.byte_width() != 8 || temperatures.byte_width() != 8 { fail .InvalidScalar }
+    for i in 0..batch.num_rows() {
+        let time_ms: Option<i64> = if times.is_valid(i) { .Some(times.i64_at(i)) } else { .None }
+        let value: Option<f64> = if temperatures.is_valid(i) { .Some(temperatures.f64_at(i)) } else { .None }
+        record(mut app, time_ms, value)?
+    }
+    let extra = r.next_layout(data) ?? fail .InvalidArrow
+    if extra is .Some(_) { fail .InvalidArrow }
+    app.batches += 1
+}
+
+fn update(mut app: App, move event: duckdb.web.Event, data: [u8]) fails { duckdb.web.Error } {
+    let id = event.request.id()
+    match event.outcome {
+        .Connected(conn) => {
+            app.conn = .Some(conn)
+            if app.sample {
+                app.copy = .Some(app.client.exec(conn, COPY_SQL)?.id())
+            } else {
+                start_stream(mut app)?
+            }
+        }
+        .Done => {
+            if app.copy == .Some(id) {
+                app.copy = .None
+                start_stream(mut app)?
+            }
+        }
+        .Opened(cursor) => {
+            app.stream = .Some(cursor)
+            consume(mut app, data, true)?
+            let _ = app.client.next(cursor)?
+        }
+        .Batch => {
+            let cursor = app.stream ?? fail .InvalidResponse
+            consume(mut app, data, false)?
+            let _ = app.client.next(cursor)?
+        }
+        // The client retires the cursor on both End and failed next.
+        .End => {
+            app.stream = .None
+            app.done = true
+        }
+        .Failed(message) => {
+            app.stream = .None
+            if app.error.is_empty() { fail_text(mut app, message) }
+        }
+        _ => fail .InvalidResponse
+    }
+}
+
+@export("duckdb_next")
+pub fn next(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    app.client.write_request(mut out)
+}
+
+@export("duckdb_receive")
+pub fn receive(handle: u64, id: u32, status: u32, resource: u32, data: [u8]) -> bool {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return false }
+    defer { std.hot.box_put<App>(handle, move app) }
+    let event = app.client.complete(id, status, resource, data) ?? return false
+    update(mut app, move event, data) catch {
+        error => {
+            let message = match error {
+                .InvalidScalar => "Expected observed_at TIMESTAMP and finite temperature_c DOUBLE values"
+                _ => error.message()
+            }
+            fail_text(mut app, message)
+            // A local decoding error stops a live cursor early.
+            if app.stream is .Some(cursor) {
+                app.stream = .None
+                let _ = app.client.close_stream(cursor) ?? return false
+            }
+        }
+    }
+    true
+}
+
+fn copy_text(text: str, mut out: [u8]) -> u32 {
+    let bytes: [u8] = text
+    if out.len() < bytes.len() { return bytes.len().to_u32() }
+    let _ = std.slice.copy_bytes(mut out[0..bytes.len()], bytes)
+    bytes.len().to_u32()
+}
+
+@export("stream_error")
+pub fn last_error(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    copy_text(app.error, mut out)
+}
+
+@export("stream_rows")
+pub fn rows(handle: u64) -> u64 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    app.rows
+}
+
+@export("stream_missing")
+pub fn missing(handle: u64) -> u64 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    app.missing
+}
+
+@export("stream_batches")
+pub fn batches(handle: u64) -> u64 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    app.batches
+}
+
+@export("stream_mean")
+pub fn mean(handle: u64) -> f64 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0.0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    average(app)
+}
+
+@export("stream_has_time")
+pub fn has_time(handle: u64) -> bool {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return false }
+    defer { std.hot.box_put<App>(handle, move app) }
+    app.has_time
+}
+
+@export("stream_latest_ms")
+pub fn latest_ms(handle: u64) -> i64 {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move app) }
+    app.latest_ms
+}
+
+@export("stream_done")
+pub fn done(handle: u64) -> bool {
+    let .Some(app) = std.hot.try_box_take<App>(handle) else { return false }
+    defer { std.hot.box_put<App>(handle, move app) }
+    app.done && app.error.is_empty()
+}
+
+test "nullable rows update missing counts, mean and latest timestamp" {
+    let app = App { client: duckdb.web.Client.new(), sample: false }
+    record(mut app, .Some(-300), .Some(1.5))?
+    record(mut app, .None, .None)?
+    record(mut app, .Some(-100), .None)?
+    record(mut app, .Some(-200), .Some(3.5))?
+    assert app.rows == 4 && app.missing == 2
+    assert app.valid == 2 && average(app) == 2.5
+    assert app.has_time && app.latest_ms == -100
+    app.done = true
+    fail_text(mut app, "bad batch")
+    assert app.rows == 0 && app.missing == 0 && average(app) == 0.0
+    assert !app.has_time && !app.done && app.error == "bad batch"
+}

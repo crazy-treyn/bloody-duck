@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -47,6 +47,14 @@ const run = (cwd, cmd, ...args) =>
   execFileSync(cmd, args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()
 const blood = (cwd, ...args) => run(cwd, 'blood', ...args)
 const info = (app) => JSON.parse(blood(app, 'pkg', 'info', name, '--json'))
+function testBlood(cwd) {
+  const result = spawnSync('blood', ['test', '--release'], { cwd, env, encoding: 'utf8' })
+  if (result.error) throw result.error
+  const output = result.stdout + result.stderr
+  assert.equal(result.status, 0, output)
+  assert.match(output, /picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0/)
+  console.log(output.trim())
+}
 
 try {
   let source, commit
@@ -78,15 +86,16 @@ try {
     source = pathToFileURL(repo).href
     env.BLOOD_PKG_ALLOW_LOCAL = '1'
     blood(repo, 'pkg', 'fetch')
-    const result = spawnSync('blood', ['test', '--release'], { cwd: repo, env, encoding: 'utf8' })
-    const output = result.stdout + result.stderr
-    assert.equal(result.status, 0, output)
-    assert.match(output, /picked=([1-9][0-9]*) executed=\1 passed=\1 failed=0 skipped=0 refused=0/)
-    console.log(output.trim())
+    testBlood(repo)
   }
   const starters = [
-    { prefix: 'sales', file: 'app.blood' },
-    { prefix: 'files', file: 'files.blood' },
+    { prefix: 'sales', file: 'app.blood', api: ['total'] },
+    { prefix: 'files', file: 'files.blood', api: ['upload', 'count', 'department', 'cents', 'error'] },
+    {
+      prefix: 'stream',
+      file: 'stream.blood',
+      api: ['rows', 'missing', 'batches', 'mean', 'has_time', 'latest_ms', 'done', 'error'],
+    },
   ]
   let mount
   for (const { prefix } of starters) {
@@ -111,9 +120,27 @@ try {
   }
   assert.match(await readFile(join(mount, 'README.md'), 'utf8'), /\]\(docs\/browser\.md\)/)
   const guide = await readFile(join(mount, 'docs/browser.md'), 'utf8')
-  for (const term of ['sales_web', 'files_web', 'files_upload', 'maxUploadBytes']) assert(guide.includes(term))
+  for (const term of ['sales_web', 'files_web', 'stream_web', 'files_upload', 'maxUploadBytes'])
+    assert(guide.includes(term))
+  assert(guide.includes('](deployment.md#browser-files-to-serve-together)'))
+  const deployment = await readFile(join(mount, 'docs/deployment.md'), 'utf8')
+  for (const file of [
+    'engine.js',
+    'duckdb-base.wasm',
+    'duckdb-browser-base.worker.js',
+    'duckdb-private.worker.js',
+    'NOTICE.txt',
+  ]) {
+    assert(deployment.includes(file))
+    assert((await stat(join(mount, 'browser', file))).isFile())
+  }
+  for (const file of ['remote-data.md', 'errors.md', 'platforms.md']) {
+    assert(guide.includes('](' + file + ')'))
+    assert((await readFile(join(mount, 'docs', file), 'utf8')).startsWith('# '))
+  }
   const skill = await readFile(join(mount, 'skills/bloody-duck/SKILL.md'), 'utf8')
-  assert(skill.includes('Blood 0.0.24') && skill.includes('starter/files.blood'))
+  assert(skill.includes('Blood 0.0.24'))
+  for (const { file } of starters) assert(skill.includes('starter/' + file))
   const checksums = join(path, 'package', name, 'SHA256SUMS')
   assert.equal(await sha(join(mount, 'SHA256SUMS')), await sha(checksums))
   for (const line of (await readFile(checksums, 'utf8')).trimEnd().split('\n')) {
@@ -126,7 +153,7 @@ try {
   await cp(join(mount, 'browser'), site, { recursive: true })
   await rm(join(site, 'SHA256SUMS'))
 
-  for (const { prefix, file } of starters) {
+  for (const { prefix, file, api } of starters) {
     const project = prefix + '_web'
     const app = join(work, project)
     const manifest = join(app, 'package.blood')
@@ -134,6 +161,7 @@ try {
     await writeFile(manifest, (await readFile(manifest, 'utf8')).trimEnd().replace(/}$/, symbols + '\n}\n'))
     await copyFile(join(mount, 'starter', file), join(app, 'lib.blood'))
     blood(app, 'check')
+    blood(app, 'lint')
     const fresh = join(work, 'clean restore', project)
     await mkdir(fresh, { recursive: true })
     for (const input of ['lib.blood', 'package.blood', 'package.lock'])
@@ -142,6 +170,7 @@ try {
     const cached = info(fresh)
     assert.equal(cached.source.commit, commit)
     assert.equal(resolve(fresh, cached.cache_path), mount)
+    testBlood(fresh)
 
     // A prebuilt demo must never mask a missing compiler output.
     const output = join(site, prefix + '.wasm')
@@ -152,7 +181,6 @@ try {
     const module = await WebAssembly.compile(await readFile(output))
     assert.deepEqual(WebAssembly.Module.imports(module), [])
     const names = WebAssembly.Module.exports(module).map((entry) => entry.name)
-    const api = prefix === 'sales' ? ['total'] : ['upload', 'count', 'department', 'cents', 'error']
     const exports = ['open', 'close', ...api].map((name) => prefix + '_' + name)
     for (const symbol of ['duckdb_next', 'duckdb_receive', ...exports])
       assert(names.includes(symbol), 'Missing export ' + symbol)
