@@ -1,6 +1,6 @@
 # Bloody Duck architecture
 
-The driver owns a DuckDB 2.0.1 engine in the application process. The default build links DuckDB into a Blood 0.0.24 executable on Linux x86-64 with glibc, Apple Silicon macOS or Windows x64. [Building an application](../README.md) fetches the verified DuckDB v2.0.1 static archives outside Git via `scripts/install-duckdb.{sh,ps1}`. No database server or engine compilation is required.
+The driver owns a DuckDB 2.0.1 engine in the application process. The default build links DuckDB into a Blood 0.0.24 executable on Linux x86-64 with glibc, Apple Silicon macOS or Windows x64. [Building an application](../README.md) downloads the verified DuckDB v2.0.1 static archives from GitHub Releases. No database server or engine compilation is required.
 
 ## Boundaries
 
@@ -56,7 +56,7 @@ Writes still copy into DuckDB-owned storage. Taking ownership of a caller’s li
 
 All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web`) live on `master` with zero prebuilt binaries in Git. Following Blood's official `pkg/kzg` and `pkg/blas/cblas` pattern, `pkg/duckdb/package.blood` declares its C bridge sources and links the DuckDB static archives via `LIBRARY_PATH` (Linux/macOS) or `LIB` (Windows).
 
-On Linux and macOS, [install-duckdb.sh](../scripts/install-duckdb.sh) downloads and SHA-256-verifies the official DuckDB v2.0.1 static archives directly from `duckdb/duckdb` releases. On Windows, [build-windows-engine.ps1](../scripts/build-windows-engine.ps1) builds `/MD`-compatible static archives matching Blood's Windows runtime, published on GitHub Releases and verified by [install-duckdb.ps1](../scripts/install-duckdb.ps1). Browser apps fetch `web/duckdb.web` from `master` and unpack `bloody-duck-0.1.0-browser.zip` from the matching GitHub Release.
+On Linux and macOS, consumers download and SHA-256-verify the official DuckDB v2.0.1 static archives directly from `duckdb/duckdb` releases and set `LIBRARY_PATH`. On Windows, [build-windows-engine.ps1](../scripts/build-windows-engine.ps1) builds `/MD`-compatible static archives matching Blood's Windows runtime, published on GitHub Releases and linked via `LIB`. Browser apps fetch `web/duckdb.web` from `master` and unpack `bloody-duck-0.1.0-browser.zip` from the matching GitHub Release.
 
 All three package builds embed DuckDB. Linux retains normal system dependencies including libstdc++. macOS uses Apple's C and C++ runtimes. Windows packages use [DuckDB built from the release sources](../scripts/build-windows-engine.ps1) with the DLL C runtime (`/MD`) selected by stock Blood. The checkout's separate standalone Windows example uses the official DuckDB `/MT` archives with a [Clang adapter](../scripts/windows-clang.c). Linux source builds also support fully static glibc or a shared engine for development. These options belong to the source checkout.
 

@@ -71,7 +71,7 @@ Native validation messages written by the client return `duckdb.Error` with `cod
 
 | Message | Trigger | Fix |
 | --- | --- | --- |
-| `"Expected DuckDB v2.0.1. Check the linked library."` | Native startup detects a DuckDB library version other than `v2.0.1` (internal code `-5`, mapped to `code = -2`). | Re-run `scripts/install-duckdb.sh` / `scripts/install-duckdb.ps1` and check that `LIBRARY_PATH` / `LIB` points to the verified DuckDB v2.0.1 archive. |
+| `"Expected DuckDB v2.0.1. Check the linked library."` | Native startup detects a DuckDB library version other than `v2.0.1` (internal code `-5`, mapped to `code = -2`). | Re-download and verify the DuckDB v2.0.1 static archive (see [README](../README.md#install-in-your-application)) and check that `LIBRARY_PATH` / `LIB` points to it. |
 | `"DuckDB call failed ($code)"` | Any nonzero code (positive or negative, other than `-5`) returned without DuckDB error text. | Inspect `code` against [duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h) and check the failing call inputs. |
 | `"Could not register JSON"` / `"Could not register Parquet"` | `enable_json()` or `enable_parquet()` failed. | Call both before opening the first database and confirm the JSON/Parquet static libraries are linked. |
 | `"NUL in memory limit"` / `"NUL in database path"` / `"NUL in SQL"` | Embedded `\0` byte in `Config.memory_limit`, path, or SQL text. | Remove NUL bytes from paths, config values, and SQL strings. Bind binary data as `.Bytes` or `.Text` parameters instead. |

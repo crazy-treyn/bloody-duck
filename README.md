@@ -54,24 +54,40 @@ blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path pkg/duckdb --allow-ff
 
 In an existing app, [check the compiler and project pin](docs/errors.md#compiler-version-and-stale-locks) before adding packages.
 
-Fetch and SHA-256-verify the DuckDB v2.0.1 static libraries once per machine:
+Download and verify the DuckDB v2.0.1 static libraries once per machine, then point `LIBRARY_PATH` (or `LIB` on Windows) at that directory:
 
-**Linux x86-64** (AVX2, glibc, Clang 16+, libstdc++ headers) or **macOS 15+ Apple Silicon** (Xcode Command Line Tools)
+**Linux x86-64** (AVX2, glibc, Clang 16+, libstdc++ headers)
 
 ```sh
-export LIBRARY_PATH="$(curl -fsSL https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.1.0/scripts/install-duckdb.sh | bash -s -- --print-dir)"
+mkdir -p ~/.cache/duckdb-v2.0.1
+curl -fsSL https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-static-libs-linux-amd64.tar.gz -o /tmp/duckdb.tar.gz
+echo "2d5655fd5948dfb0cd16df5fc8f7cdf0b37948374cf0629af995cf4a5e3a4c82  /tmp/duckdb.tar.gz" | sha256sum --check
+tar -xzf /tmp/duckdb.tar.gz -C ~/.cache/duckdb-v2.0.1
+export LIBRARY_PATH="$HOME/.cache/duckdb-v2.0.1"
 ```
 
-This downloads the official DuckDB v2.0.1 static tarball from `github.com/duckdb/duckdb/releases/tag/v2.0.1` into your local cache and verifies its SHA-256 digest.
+**macOS 15+ Apple Silicon** (Xcode Command Line Tools)
+
+```sh
+mkdir -p ~/Library/Caches/duckdb-v2.0.1
+curl -fsSL https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-static-libs-osx-arm64.tar.gz -o /tmp/duckdb.tar.gz
+echo "adaada35202db67d010b06277320aa700f1313d9997b549a948349c9fd749a41  /tmp/duckdb.tar.gz" | shasum -a 256 --check
+tar -xzf /tmp/duckdb.tar.gz -C ~/Library/Caches/duckdb-v2.0.1
+export LIBRARY_PATH="$HOME/Library/Caches/duckdb-v2.0.1"
+```
 
 **Windows x64** (AVX2, LLVM Clang 16+, LLD, Visual Studio C++ Build Tools + Windows SDK, in an x64 Developer PowerShell)
 
 ```powershell
-curl.exe -fsSL https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.1.0/scripts/install-duckdb.ps1 -o install-duckdb.ps1
-$env:LIB = "$(& .\install-duckdb.ps1 -PrintDir);$env:LIB"
+$dir = "$env:LOCALAPPDATA\duckdb-v2.0.1-md"
+New-Item -ItemType Directory -Force $dir | Out-Null
+curl.exe -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.0/duckdb-2.0.1-windows-x64-md.tar.gz -o "$dir\duckdb.tar.gz"
+if ((Get-FileHash "$dir\duckdb.tar.gz" -Algorithm SHA256).Hash -ne '1B757DAAFA0A6919536C63D0BB1DF7C58577228B6810BC0181B1F54DE2C9CCBB') { throw 'Checksum mismatch' }
+tar.exe -xzf "$dir\duckdb.tar.gz" -C $dir
+$env:LIB = "$dir;$env:LIB"
 ```
 
-This fetches the `/MD`-compatible DuckDB v2.0.1 static archive from the Bloody Duck `v0.1.0` GitHub Release (matching Blood's Windows runtime) and verifies its SHA-256 digest. CI exercises Windows on Windows Server only; Windows 10/11 desktop is not yet verified.
+Linux and macOS pull official static archives directly from `github.com/duckdb/duckdb/releases/tag/v2.0.1`. Windows pulls the `/MD`-compatible static archive from the Bloody Duck `v0.1.0` GitHub Release (matching Blood's Windows runtime). CI exercises Windows on Windows Server only; Windows 10/11 desktop is not yet verified.
 
 Blood makes the `duckdb` namespace available immediately. `--allow-ffi` authorizes native calls. `blood check` and `blood lint` work even without `LIBRARY_PATH` / `LIB` set. Commit `package.blood` and `package.lock` so checkouts restore the same revision with `blood pkg fetch`.
 
@@ -164,7 +180,7 @@ The [sales example](examples/sales/main.blood) opens an in-memory database, inse
 
 ## Build from source
 
-These instructions are for contributors building the source checkout on `master`. Applications using [Git dependencies](#install-in-your-application) fetch the same verified DuckDB static libraries via `scripts/install-duckdb.sh` / `scripts/install-duckdb.ps1` and pass `LIBRARY_PATH` / `LIB`.
+These instructions are for contributors building the source checkout on `master`. Applications using [Git dependencies](#install-in-your-application) download the same verified DuckDB static archives once and pass `LIBRARY_PATH` / `LIB`.
 
 Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Git, curl, Python 3 (`python3` on Unix, `python` on Windows; 3.9+ for maintainer tools) and the corresponding toolchain.
 

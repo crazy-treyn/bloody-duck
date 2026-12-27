@@ -22,9 +22,9 @@ The native client uses the unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`). T
 
 | Target | Package path (`master` / `@v0.1.0`) | Compiler and tools | Runtime dependencies | Verified in CI | Not yet verified |
 | --- | --- | --- | --- | --- | --- |
-| Linux x86-64 (glibc, AVX2) | `pkg/duckdb` (+ `install-duckdb.sh`) | Clang 16+ and libstdc++ development files | System glibc and libstdc++ for ordinary package builds; source checkout also supports static glibc builds | Yes (`scripts/ci-linux.sh`: static/shared tests, native bridge, cache, ownership, consumer, docs, and installation checks) | Non-AVX2 CPUs; ASan/UBSan/TSan run only in `scripts/verify-release.sh`, not in CI workflows |
-| macOS 15+ Apple Silicon | `pkg/duckdb` (+ `install-duckdb.sh`) | Xcode Command Line Tools (ARM64 terminal) | Apple system runtimes | Yes (CI build and checks; ad hoc signature only) | Developer ID / notarization; Intel macOS |
-| Windows x64 (AVX2) | `pkg/duckdb` (+ `install-duckdb.ps1`) | LLVM Clang 16+, LLD, and Visual Studio C++ Build Tools with the Windows SDK, in an x64 Developer PowerShell | Microsoft C runtime (`/MD` via `install-duckdb.ps1`); standalone source bundle links static `/MT` | Yes (Windows Server runner only) | Windows 10/11 desktop; publisher signature |
+| Linux x86-64 (glibc, AVX2) | `pkg/duckdb` (+ `LIBRARY_PATH`) | Clang 16+ and libstdc++ development files | System glibc and libstdc++ for ordinary package builds; source checkout also supports static glibc builds | Yes (`scripts/ci-linux.sh`: static/shared tests, native bridge, cache, ownership, consumer, docs, and installation checks) | Non-AVX2 CPUs; ASan/UBSan/TSan run only in `scripts/verify-release.sh`, not in CI workflows |
+| macOS 15+ Apple Silicon | `pkg/duckdb` (+ `LIBRARY_PATH`) | Xcode Command Line Tools (ARM64 terminal) | Apple system runtimes | Yes (CI build and checks; ad hoc signature only) | Developer ID / notarization; Intel macOS |
+| Windows x64 (AVX2) | `pkg/duckdb` (+ `LIB`) | LLVM Clang 16+, LLD, and Visual Studio C++ Build Tools with the Windows SDK, in an x64 Developer PowerShell | Microsoft C runtime (`/MD` static archive from release); standalone source bundle links static `/MT` | Yes (Windows Server runner only) | Windows 10/11 desktop; publisher signature |
 | Browser Wasm | `web/duckdb.web` (+ release browser ZIP) | Blood 0.0.24 with Clang WebAssembly target and `wasm-ld` (no `--allow-ffi` needed for `duckdb.web`) | HTTPS or `localhost`, `.wasm` as `application/wasm`, `.js` as `text/javascript`, CSP, same-origin workers and extensions | Yes (Chromium, Firefox, WebKit in Playwright container `mcr.microsoft.com/playwright:v1.66.1-noble`; manual dispatch checks live public S3) | Automated CI for private Amazon S3 credentials/STS; persistent storage (disabled) |
 
 For installation commands on each target, see the [quickstart](../examples/quickstart/README.md) and [README](../README.md#install-in-your-application).
@@ -32,12 +32,12 @@ For installation commands on each target, see the [quickstart](../examples/quick
 ## Single-branch packages and lockfiles
 
 - All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web`) live on `master` with zero prebuilt binaries in Git.
-- One `package.lock` works across Linux, macOS, and Windows because the platform static archives are fetched outside Git (`scripts/install-duckdb.sh` / `scripts/install-duckdb.ps1`) and passed via `LIBRARY_PATH` or `LIB`.
+- One `package.lock` works across Linux, macOS, and Windows because the platform static archives are downloaded from GitHub Releases and passed via `LIBRARY_PATH` or `LIB`.
 - Pin all Bloody Duck dependencies (`duckdb`, `duckdb.arrow`, `duckdb.sql`) to the same release tag (for example `@v0.1.0`).
 
 ## Source-checkout build tools
 
-Native applications fetch verified DuckDB v2.0.1 static archives outside Git via `scripts/install-duckdb.sh` / `scripts/install-duckdb.ps1` (no Python or compiler wrappers needed), and browser applications unpack `bloody-duck-0.1.0-browser.zip` from the GitHub Release. Building from the source checkout on `master` additionally requires:
+Native applications download verified DuckDB v2.0.1 static archives from GitHub Releases (no Python or compiler wrappers needed), and browser applications unpack `bloody-duck-0.1.0-browser.zip` from the GitHub Release. Building from the source checkout on `master` additionally requires:
 
 - **All platforms:** Blood 0.0.24, Git, curl, and Python 3 (`python3` on Unix, `python` on Windows; maintainer tools require Python 3.9+).
 - **Linux x86-64:** Clang 16+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock`, and binutils.

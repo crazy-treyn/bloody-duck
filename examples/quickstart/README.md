@@ -26,17 +26,35 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
    blood pkg add github:crazy-treyn/bloody-duck@v0.1.0 --path pkg/duckdb --allow-ffi
    ```
 
-   **Linux x86-64 or macOS 15+ Apple Silicon**
+   **Linux x86-64**
 
    ```sh
-   export LIBRARY_PATH="$(curl -fsSL https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.1.0/scripts/install-duckdb.sh | bash -s -- --print-dir)"
+   mkdir -p ~/.cache/duckdb-v2.0.1
+   curl -fsSL https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-static-libs-linux-amd64.tar.gz -o /tmp/duckdb.tar.gz
+   echo "2d5655fd5948dfb0cd16df5fc8f7cdf0b37948374cf0629af995cf4a5e3a4c82  /tmp/duckdb.tar.gz" | sha256sum --check
+   tar -xzf /tmp/duckdb.tar.gz -C ~/.cache/duckdb-v2.0.1
+   export LIBRARY_PATH="$HOME/.cache/duckdb-v2.0.1"
+   ```
+
+   **macOS 15+ Apple Silicon**
+
+   ```sh
+   mkdir -p ~/Library/Caches/duckdb-v2.0.1
+   curl -fsSL https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-static-libs-osx-arm64.tar.gz -o /tmp/duckdb.tar.gz
+   echo "adaada35202db67d010b06277320aa700f1313d9997b549a948349c9fd749a41  /tmp/duckdb.tar.gz" | shasum -a 256 --check
+   tar -xzf /tmp/duckdb.tar.gz -C ~/Library/Caches/duckdb-v2.0.1
+   export LIBRARY_PATH="$HOME/Library/Caches/duckdb-v2.0.1"
    ```
 
    **Windows x64** (x64 Developer PowerShell)
 
    ```powershell
-   curl.exe -fsSL https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.1.0/scripts/install-duckdb.ps1 -o install-duckdb.ps1
-   $env:LIB = "$(& .\install-duckdb.ps1 -PrintDir);$env:LIB"
+   $dir = "$env:LOCALAPPDATA\duckdb-v2.0.1-md"
+   New-Item -ItemType Directory -Force $dir | Out-Null
+   curl.exe -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.0/duckdb-2.0.1-windows-x64-md.tar.gz -o "$dir\duckdb.tar.gz"
+   if ((Get-FileHash "$dir\duckdb.tar.gz" -Algorithm SHA256).Hash -ne '1B757DAAFA0A6919536C63D0BB1DF7C58577228B6810BC0181B1F54DE2C9CCBB') { throw 'Checksum mismatch' }
+   tar.exe -xzf "$dir\duckdb.tar.gz" -C $dir
+   $env:LIB = "$dir;$env:LIB"
    ```
 
    Commit `package.blood` and `package.lock` so new checkouts can restore the same revision with `blood pkg fetch`. One lockfile works across Linux, macOS, and Windows.

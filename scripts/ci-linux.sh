@@ -31,4 +31,4 @@ DUCKDB_LINK=shared ./scripts/test-native.sh
 ./scripts/test-ownership.sh
 ./scripts/test-consumer.sh
 ./scripts/test-docs.sh
-DUCKDB_LIB_DIR="$(./scripts/install-duckdb.sh --print-dir)" python3 tests/installation.py
+DUCKDB_LIB_DIR="$(./scripts/with-duckdb.sh --lib-dir)" python3 tests/installation.py

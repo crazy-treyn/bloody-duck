@@ -8,12 +8,12 @@ Every pull request runs the [native workflow](.github/workflows/native.yml) on U
 
 All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web`) live directly on `master` with zero prebuilt binaries committed to Git.
 
-- **Linux x64** and **macOS arm64** consumers fetch official DuckDB v2.0.1 static archives directly from `github.com/duckdb/duckdb/releases/tag/v2.0.1` via [install-duckdb.sh](scripts/install-duckdb.sh) and pass `LIBRARY_PATH`.
-- **Windows x64** needs a `/MD`-compiled DuckDB static archive matching Blood's Windows runtime. When updating DuckDB, run the manual native workflow with `windows-engine`. [build-windows-engine.ps1](scripts/build-windows-engine.ps1) verifies the upstream source tarball and builds `duckdb_static.lib`, `core_functions_extension.lib`, `json_extension.lib`, and `parquet_extension.lib` with `/MD`. Publish `duckdb-2.0.1-windows-x64-md.tar.gz` on the GitHub Release; [install-duckdb.ps1](scripts/install-duckdb.ps1) verifies its SHA-256 and prints `LIB`.
+- **Linux x64** and **macOS arm64** consumers download official DuckDB v2.0.1 static archives directly from `github.com/duckdb/duckdb/releases/tag/v2.0.1`, verify SHA-256, and pass `LIBRARY_PATH`.
+- **Windows x64** needs a `/MD`-compiled DuckDB static archive matching Blood's Windows runtime. When updating DuckDB, run the manual native workflow with `windows-engine`. [build-windows-engine.ps1](scripts/build-windows-engine.ps1) verifies the upstream source tarball and builds `duckdb_static.lib`, `core_functions_extension.lib`, `json_extension.lib`, and `parquet_extension.lib` with `/MD`. Publish `duckdb-2.0.1-windows-x64-md.tar.gz` on the GitHub Release; consumers verify its SHA-256, unpack it, and prepend the folder to `LIB`.
 
 The Windows 2.0.1 [engine build](https://github.com/crazy-treyn/bloody-duck/actions/runs/51656223242) produced `duckdb-2.0.1-windows-x64-md.tar.gz` with SHA-256 `1b757daafa0a6919536c63d0bb1df7c58577228b6810bc0181b1f54de2c9ccbb`.
 
-For an engine update, verify the DuckDB license and third-party notices against the pinned upstream source. Keep the checksums in `install-duckdb.{sh,ps1}`, vendored headers and library version checks in sync, tag the release on `master`, attach the Windows `/MD` archive and browser ZIP to the GitHub Release, and verify installs on Linux, macOS and Windows.
+For an engine update, verify the DuckDB license and third-party notices against the pinned upstream source. Keep the documented SHA-256 checksums, vendored headers and library version checks in sync, tag the release on `master`, attach the Windows `/MD` archive and browser ZIP to the GitHub Release, and verify installs on Linux, macOS and Windows.
 
 ## Native binary bundles
 
