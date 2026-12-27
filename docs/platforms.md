@@ -1,17 +1,20 @@
 # Platform support and versions
 
-Supported native and browser targets, pinned versions, build-only prerequisites, and verification status for Bloody Duck.
-
-This project is experimental, pre-1.0, and unreleased. It is pinned to Blood 0.0.23 and DuckDB 2.0.1.
-
 ## Pinned versions
+
+The native and browser clients use the same versions.
+
+| Blood version | DuckDB version |
+| --- | --- |
+| `0.0.23` | `2.0.1` |
+
+The native client uses the unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`). The browser client checks the engine version and the `wasm_eh` platform at startup. See the [browser dependencies](../web/package.json) for the exact DuckDB-Wasm package.
+
+## Package and build tools
 
 | Component | Version / pin | Notes |
 | --- | --- | --- |
-| Blood | `0.0.23` | Required toolchain for native and browser packages. |
-| DuckDB (native) | `2.0.1` | Uses the unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`). |
-| DuckDB-Wasm (browser) | `2.0.1` in `@duckdb/duckdb-wasm` `1.33.1-dev136.0` | Handshake verifies `version() == v2.0.1` and `PRAGMA platform == wasm_eh`. |
-| Package version | `0.1.0` | Unreleased; no release tag, GitHub Release, or prebuilt native bundles are published. |
+| Bloody Duck | `0.1.0` | Experimental and unreleased. No release tag, GitHub Release, or prebuilt native bundles are published. |
 | Node.js (web workspace/tests) | `>= 22.16` | Build/test only. |
 | Python (maintainer tools) | `>= 3.9` | Source-checkout build and packaging scripts only. |
 

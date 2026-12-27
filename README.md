@@ -2,14 +2,14 @@
 
 # Bloody Duck
 
-**DuckDB for Blood.** Embed DuckDB in a single native executable or run SQL locally in the browser.
+Bloody Duck is an **unofficial DuckDB client for Blood**. Embed DuckDB in a single native executable or run SQL locally in the browser.
 
 [Set up with an AI agent](#ai-agents) · [Install the native package](#install-in-your-application) · [Try the browser demo](#browser-wasm) · [Performance](#performance-and-scope)
 
 > [!WARNING]
-> **Experimental and unreleased (0.1.0).** [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. The native client uses unstable DuckDB APIs and the browser client uses a development build of DuckDB-Wasm. These interfaces can change. Pin your dependencies and back up important data.
+> **Experimental and unreleased (0.1.0).** The native client uses unstable DuckDB APIs, and [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. Pin your dependencies and back up important data.
 
-[Blood 0.0.23 and DuckDB 2.0.1](docs/platforms.md#pinned-versions) · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/bloody-duck/SKILL.md)
+[Blood and DuckDB versions](docs/platforms.md#pinned-versions) · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/bloody-duck/SKILL.md)
 
 | Package | Use it for |
 | --- | --- |
