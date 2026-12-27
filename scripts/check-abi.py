@@ -92,12 +92,11 @@ for line in (root / "engine.blood").read_text().splitlines():
     if not match:
         raise SystemExit(f"Unexpected declaration: {line}")
     params, result, symbol = match.groups()
+    if not symbol.startswith("bloodduck_"):
+        raise SystemExit(f"All Engine FFI calls must go through bloodduck_* shims, got {symbol}")
     fn = functions[symbol]
     actual = [native(a["type"]["qualType"]) for a in fn["inner"] if a["kind"] == "ParmVarDecl"]
     declared = list(blood(params))
-    # Only statement_execute receives NULL instead of an array of value handles.
-    if symbol == "duckdb_v2_statement_execute":
-        actual[3] = "u64" if actual[3] == "u64*" else actual[3]
     actual_ret = native(fn["type"]["qualType"].split(" (")[0])
     if actual != declared or actual_ret != (result or "void"):
         raise SystemExit(f"{symbol}: C {actual} -> {actual_ret}, Blood {declared} -> {result}")

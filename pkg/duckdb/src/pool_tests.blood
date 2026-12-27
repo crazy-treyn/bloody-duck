@@ -538,3 +538,84 @@ test "a kept result of a finished write neither fails the checkout nor loses row
         }
     }
 }
+
+test "a kept prepared cursor or stream is tracked and stopped when checkout ends" {
+    provide { Engine } {
+        let pool = writable_pool()?
+        defer pool.close()
+        let kept_cursor: Option<Cursor> = .None
+        let got1 = try pool.with { mut c: Connection =>
+            c.exec_script("BEGIN; INSERT INTO t VALUES (2, 20)")?
+            let stmt = c.prepare("SELECT i FROM range(?) t(i)")?
+            defer Statement.close(move stmt)
+            let old = std.mem.replace(mut kept_cursor, .Some(stmt.scan([.Int(1000000)])?))
+            if move old is .Some(x) { x.close() }
+        }
+        let .Some(cursor) = move kept_cursor else { fail invalid("Expected a cursor") }
+        defer cursor.close()
+        assert got1 is .Err(e) && e.message.contains("open cursor or stream")
+        assert update_one(pool)? == 11
+
+        let kept_named: Option<Cursor> = .None
+        let got2 = try pool.with { mut c: Connection =>
+            c.exec_script("BEGIN; INSERT INTO t VALUES (3, 30)")?
+            let stmt = c.prepare(r"SELECT i FROM range($n) t(i)")?
+            defer Statement.close(move stmt)
+            let old = std.mem.replace(mut kept_named, .Some(stmt.scan_named([NamedValue { name: "n", value: .Int(1000000) }])?))
+            if move old is .Some(x) { x.close() }
+        }
+        let .Some(named) = move kept_named else { fail invalid("Expected a cursor") }
+        defer named.close()
+        assert got2 is .Err(e) && e.message.contains("open cursor or stream")
+        assert update_one(pool)? == 12
+
+        let kept_arrow: Option<ArrowStream> = .None
+        let got3 = try pool.with { mut c: Connection =>
+            c.exec_script("BEGIN; UPDATE t SET v = 99")?
+            let stmt = c.prepare("SELECT i FROM range(?) t(i)")?
+            defer Statement.close(move stmt)
+            let old = std.mem.replace(mut kept_arrow, .Some(stmt.arrow_stream([.Int(1000000)], 2048)?))
+            if move old is .Some(x) { x.close() }
+        }
+        let .Some(stream) = move kept_arrow else { fail invalid("Expected a stream") }
+        defer stream.close()
+        assert got3 is .Err(e) && e.message.contains("open cursor or stream")
+        assert update_one(pool)? == 13
+    }
+}
+
+priv fn hold_checkout(pool: Pool, held: std.sync.Atomic<bool>) -> i64 needs { Engine, std.tasks.Tasks } fails { Error } {
+    pool.with { mut c: Connection =>
+        held.store(true, .SeqCst)
+        pause(40)
+        c.scalar_i64("SELECT 7::BIGINT")?
+    }?
+}
+
+test "pool open_with, open_read_only and shutdown_and_wait" {
+    provide { Engine, std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("duckdb-pool-wait")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("wait.duckdb")?
+        let pool = Pool.open_with(path, Config { threads: 1, async_threads: 1 }, PoolConfig { max_connections: 2 })?
+        defer pool.close()
+        pool.with { mut c: Connection =>
+            assert c.scalar_i64("SELECT current_setting('async_threads')::BIGINT")? == 1
+            c.exec_script("CREATE TABLE t(v BIGINT); INSERT INTO t VALUES (42)")?
+        }?
+        let held = std.sync.Atomic.new<bool>(false)
+        let v = scope {
+            let t = fork { hold_checkout(pool, held)? }
+            while !held.load(.SeqCst) { pause(1) }
+            pool.shutdown_and_wait()
+            assert pool.stats().in_use == 0
+            std.tasks.Task.join(move t)?
+        }
+        assert v == 7
+        // Database is completely closed once shutdown_and_wait returns.
+        let ro = Pool.open_read_only(path, PoolConfig { max_connections: 2 })?
+        defer ro.close()
+        assert ro.with { mut c: Connection => c.scalar_i64("SELECT v FROM t")? }? == 42
+        assert (try ro.with { mut c: Connection => let _ = c.exec("DELETE FROM t")? }) is .Err(_)
+    }
+}

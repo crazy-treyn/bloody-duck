@@ -304,3 +304,38 @@ test "deferred Arrow schemas retain the first batch and handle empty output" {
         assert rows == 6001 && total == 18003000
     }
 }
+
+test "bounded write_ipc_stream exports multi-batch streams and rejects Arrow 1.4 BinaryView cleanly" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_with(":memory:", duckdb.Config { threads: 1 })?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+
+        let reader = query(mut conn, "SELECT i, CASE WHEN i % 2 = 0 THEN 'even' ELSE NULL END AS label FROM range(120) t(i)", 25)?
+        defer Reader.close(move reader)
+        let out = std.bytes.Bytes.new()
+        let chunks: u64 = 0
+        let written = reader.write_ipc_stream(arrow.IpcWriteOptions {}) { bytes: [u8] =>
+            chunks += 1
+            out.push_bytes(bytes)
+        }?
+        assert written == 120 && chunks >= 6 // schema + 5 batches + EOS
+        let (schema, batches) = arrow.read_stream(out.view_of())?
+        assert schema.fields.len() == 2 && schema.fields[0].name == "i"
+        let total: i64 = 0
+        let count: u64 = 0
+        for b in batches {
+            count += b.num_rows()
+            total += (arrow.sum_i64(b.column(0))? ?? 0)
+        }
+        assert count == 120 && total == 7140
+
+        // Arrow output version 1.4 emits BinaryView (vz), which fails closed cleanly.
+        let _ = conn.exec("SET arrow_output_version = '1.4'")?
+        match move (try query(mut conn, "SELECT '\\x01'::BLOB AS b", 10)) {
+            .Ok(r) => { Reader.close(move r); assert false }
+            .Err(_) => ()
+        }
+    }
+}

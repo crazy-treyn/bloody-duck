@@ -154,7 +154,7 @@ priv fn prepared_with_buffer(mut stmt: Statement, params: [Value], mut handles: 
     }
     let result: u64 = 0
     let err: u64 = 0
-    checked(Engine.run_prepared(stmt.handle, 0, handles.view_of(), mut result, mut err), mut err)?
+    checked(Engine.run_prepared(stmt.handle, handles.view_of(), mut result, mut err), mut err)?
     result
 }
 

@@ -7,18 +7,144 @@ pub struct Error {
     pub message: str
 }
 
+/// High-level error classification derived from DuckDB v2 error codes and local
+/// driver codes. Use `Error.kind()` instead of matching diagnostic text.
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    Busy,
+    OutOfMemory,
+    Connection,
+    Io,
+    Syntax,
+    Binder,
+    Catalog,
+    Transaction,
+    Constraint,
+    Decode,
+    Permission,
+    Interrupt,
+    Timeout,
+    Closed,
+    Cancelled,
+    Usage,
+    Fatal,
+    Internal,
+}
+
 /// Error codes for a pool that is closed, one with no free connection, and a scope
 /// cancelled while it waited for one.
 pub const CLOSED: i32 = -6
 pub const POOL_TIMEOUT: i32 = -7
 pub const CANCELLED: i32 = -8
 
+/// Failure from `exec_script_indexed`, carrying the 1-based failing statement
+/// ordinal (or 0 when parsing or script-level validation failed before statement 1).
+@derive(Show)
+pub struct ScriptError {
+    pub statement: u64
+    pub error: Error
+}
+
+/// High-level SQL statement kind reported by DuckDB's parser without executing.
+/// Note: a `Select` statement can still contain a writing CTE (`WITH ... INSERT`).
+/// Use `open_read_only` or `BEGIN TRANSACTION READ ONLY` to enforce read-only execution.
+@derive(Copy, Eq, Show)
+pub enum StatementKind {
+    Select,
+    Insert,
+    Update,
+    Create,
+    Delete,
+    Prepare,
+    Execute,
+    Alter,
+    Transaction,
+    Copy,
+    Explain,
+    Drop,
+    Pragma,
+    Call,
+    Set,
+    Load,
+    Attach,
+    Detach,
+    Multi,
+    MergeInto,
+    Other,
+}
+
+pub fn Error.kind(e: Error) -> ErrorKind {
+    match e.code {
+        CLOSED => .Closed
+        POOL_TIMEOUT => .Timeout
+        CANCELLED => .Cancelled
+        3001 => .Busy
+        3002 => .OutOfMemory
+        3003 => .Connection
+        1001 | 1002 | 1003 | 1004 | 1005 | 1006 => .Io
+        5001 | 5002 => .Syntax
+        5003 => .Binder
+        6001 => .Catalog
+        6002 => .Transaction
+        6003 => .Constraint
+        2003 | 4001 | 4002 | 4003 | 4004 | 4005 | 4006 => .Decode
+        7003 => .Permission
+        8003 => .Interrupt
+        8002 => .Fatal
+        2001 | 2002 | 2004 | 2005 | 3004 | 3005 | 3006 | 5009 | 5010 | 5011 | 7001 | 7002 => .Usage
+        _ => if e.code < 0 { .Usage } else { .Internal }
+    }
+}
+
+// Extract and unescape JSON exception_message when SET errors_as_json = true,
+// returning the original message unchanged for plain text diagnostics.
+priv fn error_body(message: str) -> str {
+    let marker = "\"exception_message\":\""
+    let idx = message.find(marker) catch { std.NotFound { .. } => return message.clone() }
+    let start = idx + marker.len()
+    let out = std.bytes.Bytes.with_capacity(message.len() - start)
+    let i = start
+    while i < message.len() {
+        let b = message.byte(i)
+        if b == 34 { break } // '"'
+        if b == 92 && i + 1 < message.len() { // '\\'
+            let next = message.byte(i + 1)
+            match next {
+                34 => out.push_byte(34)
+                92 => out.push_byte(92)
+                47 => out.push_byte(47)
+                110 => out.push_byte(10)
+                114 => out.push_byte(13)
+                116 => out.push_byte(9)
+                _ => {
+                    out.push_byte(92)
+                    out.push_byte(next)
+                }
+            }
+            i += 2
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    out.to_str() ?? message.clone()
+}
+
 /// Another transaction changed the same row or object first. Run the whole
 /// transaction again. DuckDB uses one code for every transaction error, so this
-/// also checks its message. A duplicate key is not a conflict: a retry can meet it again.
+/// also inspects its diagnostic text (including under `errors_as_json = true`).
+/// A duplicate key is not a conflict: a retry can meet it again.
 pub fn Error.is_conflict(e: Error) -> bool {
-    e.code == 6002 && !e.message.contains("constraint violation: duplicate key") &&
-        (e.message.contains("onflict") || e.message.contains("another transaction"))
+    if e.code != 6002 { return false }
+    let body = error_body(e.message)
+    if body.contains("constraint violation: duplicate key") ||
+       body.contains("Current transaction is aborted") ||
+       body.contains("cannot rollback - no transaction is active") {
+        return false
+    }
+    body.contains("Conflict on ") || body.contains("write-write conflict") ||
+        body.contains("Write-write conflict") || body.contains("conflict on ") ||
+        body.contains("another transaction")
 }
 
 /// Tasks can borrow a database and open one connection each.
@@ -57,6 +183,8 @@ priv fn checked(code: i32, mut err: u64) needs { Engine } fails { Error } {
         if code == -3 { fail invalid("Could not register core functions") }
         if code == -9 { fail invalid("Could not register JSON") }
         if code == -10 { fail invalid("Could not register Parquet") }
+        if code == -11 { fail invalid("Could not register loadable extensions") }
+        if code == -12 { fail invalid("Could not register HTTP extension support") }
         fail Error { code, message: "DuckDB call failed ($code)" }
     }
     defer { let _ = Engine.free_error(mut err) }
@@ -67,20 +195,71 @@ priv fn checked(code: i32, mut err: u64) needs { Engine } fails { Error } {
     fail Error { code, message: buf.to_str() ?? "Invalid DuckDB diagnostic" }
 }
 
+/// Reports whether runtime `INSTALL`/`LOAD` of external DuckDB extensions is
+/// available in this binary (true on dynamic-libc Linux and macOS builds; false
+/// on fully static Linux glibc builds where `dlopen` is unsupported).
+pub fn loadable_extensions_enabled() -> bool needs { Engine } {
+    Engine.loadable_extensions_enabled()
+}
+
 pub fn open_memory() -> Database needs { Engine } fails { Error } {
     open(":memory:")?
 }
 
 pub struct Config {
     pub threads: u64 = 0
+    pub external_threads: u64 = 0
+    /// Background I/O worker count. Zero applies a bounded default (at most 4,
+    /// capped at `threads` when nonzero) instead of DuckDB's 4x-cores default.
+    pub async_threads: u64 = 0
     pub memory_limit: str = ""
     pub read_only: bool = false
     pub external_access: bool = true
     pub autoinstall_extensions: bool = false
+    pub autoload_extensions: bool = false
+    pub allow_community_extensions: bool = false
+    pub allow_unsigned_extensions: bool = false
+    pub allow_persistent_secrets: bool = false
+    pub extension_directory: str = ""
+    pub temp_directory: str = ""
+    pub max_temp_directory_size: str = ""
+    pub max_execution_time_ms: u64 = 0
+    pub disabled_filesystems: str = ""
+    pub allowed_directories: Vec<str> = []
+    pub lock_configuration: bool = false
 }
 
 pub fn open(path: str) -> Database needs { Engine } fails { Error } {
     open_with(path, Config {})?
+}
+
+/// Open an existing database file in read-only mode with external host file
+/// access disabled (preventing `COPY ... TO`, `ATTACH`, and external reads).
+/// Fails without creating a database or WAL file if `path` does not exist.
+pub fn open_read_only(path: str) -> Database needs { Engine } fails { Error } {
+    open_with(path, Config { read_only: true, external_access: false })?
+}
+
+priv fn format_directory_list(dirs: [str]) -> str fails { Error } {
+    let out = "["
+    for i in 0..dirs.len {
+        if dirs[i].contains("\0") { fail invalid("NUL in allowed directory") }
+        if i > 0 { out.push(",") }
+        out.push("'")
+        out.push(dirs[i].replace("'", "''"))
+        out.push("'")
+    }
+    out.push("]")
+    out
+}
+
+priv fn set_instance_option(db: u64, key: str, value: str) needs { Engine } fails { Error } {
+    let err: u64 = 0
+    provide { std.mem.Arena } {
+        let k = std.ffi.CStr.from_str(key) catch { std.Malformed { .. } => fail invalid("NUL in config option name") }
+        let v = std.ffi.CStr.from_str(value) catch { std.Malformed { .. } => fail invalid("NUL in config option value") }
+        checked(Engine.config_set(db, k, v, mut err), mut err)?
+    }
 }
 
 pub fn open_with(path: str, config: Config) -> Database needs { Engine } fails { Error } {
@@ -89,14 +268,38 @@ pub fn open_with(path: str, config: Config) -> Database needs { Engine } fails {
     let err: u64 = 0
     checked(Engine.create(mut env, mut err), mut err)?
     errdefer Engine.release(env)
+    let defer_disable_external = !config.external_access && !config.allowed_directories.is_empty()
     provide { std.mem.Arena } {
         let memory = std.ffi.CStr.from_str(config.memory_limit) catch { std.Malformed { .. } => fail invalid("NUL in memory limit") }
-        checked(Engine.instance(env, config.threads, memory, config.external_access, config.autoinstall_extensions, mut db, mut err), mut err)?
+        let ext_dir = std.ffi.CStr.from_str(config.extension_directory) catch { std.Malformed { .. } => fail invalid("NUL in extension directory") }
+        let tmp_dir = std.ffi.CStr.from_str(config.temp_directory) catch { std.Malformed { .. } => fail invalid("NUL in temp directory") }
+        let max_tmp = std.ffi.CStr.from_str(config.max_temp_directory_size) catch { std.Malformed { .. } => fail invalid("NUL in max temp directory size") }
+        checked(Engine.instance_with_config(
+            env, config.threads, config.external_threads, config.async_threads,
+            memory, config.external_access || defer_disable_external, config.autoinstall_extensions,
+            config.autoload_extensions, config.allow_community_extensions,
+            config.allow_unsigned_extensions, config.allow_persistent_secrets,
+            ext_dir, tmp_dir, max_tmp, config.max_execution_time_ms,
+            mut db, mut err,
+        ), mut err)?
     }
     errdefer { let _ = Engine.free_instance(mut db) }
     provide { std.mem.Arena } {
         let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail invalid("NUL in database path") }
         checked(Engine.attach(db, name, config.read_only, mut err), mut err)?
+    }
+    if !config.disabled_filesystems.is_empty() {
+        set_instance_option(db, "disabled_filesystems", config.disabled_filesystems)?
+    }
+    if !config.allowed_directories.is_empty() {
+        let list = format_directory_list(config.allowed_directories.view_of())?
+        set_instance_option(db, "allowed_directories", list)?
+    }
+    if defer_disable_external {
+        set_instance_option(db, "enable_external_access", "false")?
+    }
+    if config.lock_configuration {
+        set_instance_option(db, "lock_configuration", "true")?
     }
     Database { env, handle: db, open: std.sync.Mutex.new(()) }
 }
@@ -154,7 +357,7 @@ priv fn parse_single(conn: Connection, sql: str, execute_sql: bool) -> u64 needs
 
 // Call before executing a statement.
 priv fn admit(conn: Connection, stmt: u64) needs { Engine } fails { Error } {
-    let kind = statement_kind(stmt)?
+    let kind = statement_kind_id(stmt)?
     if !controls_transaction(kind) { return }
     if conn.in_tx { fail invalid("Cannot issue transaction control inside tx") }
     if conn.touched.get() {
@@ -182,7 +385,7 @@ priv fn execute_direct(conn: Connection, sql: str, allow_variables: bool) -> u64
     }
     let err: u64 = 0
     let result: u64 = 0
-    checked(Engine.execute(conn.handle, stmt, 0, 0, 0, mut result, mut err), mut err)?
+    checked(Engine.execute(conn.handle, stmt, mut result, mut err), mut err)?
     result
 }
 
@@ -198,7 +401,7 @@ priv fn run(conn: Connection, stmt: u64) -> u64 needs { Engine } fails { Error }
     defer { if shielded { Engine.unshield(conn.owner) } }
     let result: u64 = 0
     let err: u64 = 0
-    checked(Engine.execute(conn.handle, stmt, 0, 0, 0, mut result, mut err), mut err)?
+    checked(Engine.execute(conn.handle, stmt, mut result, mut err), mut err)?
     defer { let _ = Engine.free_result(mut result) }
     let changed: u64 = 0
     checked(Engine.drain(result, mut changed, mut err), mut err)?
@@ -247,36 +450,90 @@ priv fn scalar_result(result: u64) -> i64 needs { Engine } fails { Error } {
 
 /// Execute a script sequentially. Callers control atomicity via an explicit transaction.
 pub fn Connection.exec_script(conn: Connection, sql: str) needs { Engine } fails { Error } {
-    ensure_session(conn.owner)?
-    if conn.in_tx && conn.script_has_transaction_control(sql)? {
-        fail invalid("Cannot issue transaction control inside tx")
+    conn.exec_script_indexed(sql) catch { ScriptError { error, .. } => fail error }
+}
+
+/// Execute a script sequentially, returning the 1-based ordinal of the failing
+/// statement (or 0 for script-level parse or transaction-guard failures).
+pub fn Connection.exec_script_indexed(conn: Connection, sql: str) needs { Engine } fails { ScriptError } {
+    ensure_session(conn.owner) catch { Error { code, message } => fail ScriptError { statement: 0, error: Error { code, message: move message } } }
+    if conn.in_tx {
+        let has_tx = conn.script_has_transaction_control(sql) catch {
+            Error { code, message } => fail ScriptError { statement: 0, error: Error { code, message: move message } }
+        }
+        if has_tx {
+            fail ScriptError { statement: 0, error: invalid("Cannot issue transaction control inside tx") }
+        }
     }
     let it: u64 = 0
     let err: u64 = 0
-    provide { std.mem.Arena } {
-        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail invalid("NUL in SQL") }
-        checked(Engine.parse(conn.handle, text, true, mut it, mut err), mut err)?
+    let parsed = try {
+        provide { std.mem.Arena } {
+            let text = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail invalid("NUL in SQL") }
+            checked(Engine.parse(conn.handle, text, true, mut it, mut err), mut err)?
+        }
     }
+    if move parsed is .Err(error) { fail ScriptError { statement: 0, error: move error } }
     defer { let _ = Engine.free_iterator(mut it) }
+    let ordinal: u64 = 0
     loop {
         let stmt: u64 = 0
-        checked(Engine.next(it, mut stmt, mut err), mut err)?
+        let next_res = try checked(Engine.next(it, mut stmt, mut err), mut err)
+        if move next_res is .Err(error) { fail ScriptError { statement: ordinal + 1, error: move error } }
         if stmt == 0 { break }
+        ordinal += 1
         defer { let _ = Engine.free_statement(mut stmt) }
-        admit(conn, stmt)?
-        let _ = run(conn, stmt)?
+        let step_res = try {
+            admit(conn, stmt)?
+            let _ = run(conn, stmt)?
+        }
+        if move step_res is .Err(error) { fail ScriptError { statement: ordinal, error: move error } }
     }
 }
 
-priv fn statement_kind(stmt: u64) -> i32 needs { Engine } fails { Error } {
+priv fn statement_kind_id(stmt: u64) -> i32 needs { Engine } fails { Error } {
     let err: u64 = 0
     let kind: i32 = 0
     checked(Engine.statement_kind(stmt, mut kind, mut err), mut err)?
     kind
 }
 
+priv fn map_statement_kind(id: i32) -> StatementKind {
+    match id {
+        1 => .Select
+        2 => .Insert
+        3 => .Update
+        4 => .Create
+        5 => .Delete
+        6 => .Prepare
+        7 => .Execute
+        8 => .Alter
+        9 => .Transaction
+        10 => .Copy
+        14 => .Explain
+        15 => .Drop
+        17 => .Pragma
+        19 => .Call
+        20 => .Set
+        21 => .Load
+        25 => .Attach
+        26 => .Detach
+        27 => .Multi
+        30 => .MergeInto
+        _ => .Other
+    }
+}
+
+/// Classify a single SQL statement using DuckDB's parser without executing it
+/// or invalidating an active transaction.
+pub fn Connection.statement_kind(conn: Connection, sql: str) -> StatementKind needs { Engine } fails { Error } {
+    let stmt = parse_single(conn, sql, false)?
+    defer { let _ = Engine.free_statement(mut stmt) }
+    map_statement_kind(statement_kind_id(stmt)?)
+}
+
 priv fn transaction_statement(stmt: u64) -> bool needs { Engine } fails { Error } {
-    controls_transaction(statement_kind(stmt)?)
+    controls_transaction(statement_kind_id(stmt)?)
 }
 
 priv fn controls_transaction(kind: i32) -> bool {

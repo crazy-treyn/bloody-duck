@@ -45,6 +45,10 @@ static uintptr_t thread_key(void) {
 }
 
 int32_t bloodduck_owner_create(duckdb_v2_connection_handle conn, connection_owner **out) {
+    if (!out) {
+        duckdb_v2_connection_destroy(&conn);
+        return -2;
+    }
     connection_owner *owner = calloc(1, sizeof(*owner));
     if (!owner || mutex_init(&owner->cancel)) {
         free(owner);
@@ -62,6 +66,7 @@ int32_t bloodduck_owner_create(duckdb_v2_connection_handle conn, connection_owne
 }
 
 void bloodduck_owner_retain(connection_owner *owner) {
+    if (!owner) return;
     atomic_fetch_add_explicit(&owner->refs, 1, memory_order_relaxed);
 }
 
@@ -74,6 +79,7 @@ static void unlist(connection_owner *owner) {
 }
 
 void bloodduck_owner_release(connection_owner *owner) {
+    if (!owner) return;
     if (atomic_fetch_sub_explicit(&owner->refs, 1, memory_order_acq_rel) == 1) {
         environment *env = owner->env;
         if (env) unlist(owner);
@@ -86,6 +92,7 @@ void bloodduck_owner_release(connection_owner *owner) {
 
 // Only the task using the connection calls this.
 int32_t bloodduck_owner_token(connection_owner *owner, environment *env, uint64_t *id) {
+    if (!owner || !env || !id) return -2;
     if (!owner->env) {
         bloodduck_retain(env);
         owner->env = env;
@@ -104,6 +111,7 @@ int32_t bloodduck_owner_token(connection_owner *owner, environment *env, uint64_
 // Take a reference to a live session. An owner is unlisted before it is freed, so
 // refs can be read here even while another thread drops the last one.
 bool bloodduck_owner_find(uint64_t id, connection_owner **out, duckdb_v2_connection_handle *handle) {
+    if (!id || !out || !handle) return false;
     lock(&sessions_lock);
     connection_owner *owner = sessions;
     while (owner && owner->id != id) owner = owner->next;
@@ -117,6 +125,7 @@ bool bloodduck_owner_find(uint64_t id, connection_owner **out, duckdb_v2_connect
 }
 
 void bloodduck_child_retain(connection_owner *owner) {
+    if (!owner) return;
     bloodduck_owner_retain(owner);
     atomic_fetch_add_explicit(&owner->children, 1, memory_order_release);
 }
@@ -124,6 +133,7 @@ void bloodduck_child_retain(connection_owner *owner) {
 // Call after destroying the child's native handles. The release store publishes
 // that work to the next thread that enters.
 void bloodduck_child_release(connection_owner *owner) {
+    if (!owner) return;
     atomic_fetch_sub_explicit(&owner->children, 1, memory_order_release);
     bloodduck_owner_release(owner);
 }
@@ -134,6 +144,7 @@ void bloodduck_child_release(connection_owner *owner) {
 // connection between threads goes through a channel, which orders home too.
 // This needs a Blood task to stay on one thread: see the affinity test.
 bool bloodduck_enter(connection_owner *owner) {
+    if (!owner) return false;
     if (atomic_load_explicit(&owner->children, memory_order_acquire))
         return atomic_load_explicit(&owner->home, memory_order_relaxed) == thread_key();
     atomic_store_explicit(&owner->home, thread_key(), memory_order_relaxed);
@@ -141,6 +152,7 @@ bool bloodduck_enter(connection_owner *owner) {
 }
 
 int32_t bloodduck_interrupt(connection_owner *owner, duckdb_v2_error_info_handle *err) {
+    if (!owner) return -2;
     lock(&owner->cancel);
     int32_t code = owner->shielded ? 0 : duckdb_v2_connection_interrupt(owner->handle, err);
     unlock(&owner->cancel);
@@ -151,6 +163,7 @@ int32_t bloodduck_interrupt(connection_owner *owner, duckdb_v2_error_info_handle
 // statement took effect, or leave the transaction open. Shield them until they
 // finish. Returns whether this statement needs bloodduck_unshield.
 bool bloodduck_shield(connection_owner *owner, duckdb_v2_sql_statement_handle stmt) {
+    if (!owner || !stmt) return false;
     DUCKDB_V2_STATEMENT_TYPE type;
     if (duckdb_v2_sql_statement_get_type(stmt, &type, NULL) || type != DUCKDB_V2_STATEMENT_TYPE_TRANSACTION)
         return false;
@@ -161,35 +174,39 @@ bool bloodduck_shield(connection_owner *owner, duckdb_v2_sql_statement_handle st
 }
 
 void bloodduck_unshield(connection_owner *owner) {
+    if (!owner) return;
     lock(&owner->cancel);
     owner->shielded = false;
     unlock(&owner->cancel);
 }
 
 void bloodduck_result_opened(connection_owner *owner, duckdb_v2_result_handle result) {
+    if (!owner || !result) return;
     DUCKDB_V2_STATEMENT_TYPE type;
     if (!duckdb_v2_result_get_statement_type(result, &type, NULL) && type == DUCKDB_V2_STATEMENT_TYPE_SELECT)
         owner->result = result;
 }
 
 void bloodduck_result_closing(connection_owner *owner, duckdb_v2_result_handle result) {
-    if (owner->result == result) owner->result = NULL;
+    if (owner && owner->result == result) owner->result = NULL;
 }
 
 void bloodduck_arrow_opened(connection_owner *owner, duckdb_v2_arrow_result_handle result) {
+    if (!owner || !result) return;
     DUCKDB_V2_STATEMENT_TYPE type;
     if (!duckdb_v2_arrow_result_get_statement_type(result, &type, NULL) && type == DUCKDB_V2_STATEMENT_TYPE_SELECT)
         owner->arrow = result;
 }
 
 void bloodduck_arrow_closing(connection_owner *owner, duckdb_v2_arrow_result_handle result) {
-    if (owner->arrow == result) owner->arrow = NULL;
+    if (owner && owner->arrow == result) owner->arrow = NULL;
 }
 
 // End a result that a cursor or stream still holds, so that ROLLBACK can run.
 // The holder keeps its handle and reads the sticky interrupt error, or the end.
 // Returns whether anything was left to read.
 bool bloodduck_stop(connection_owner *owner) {
+    if (!owner) return false;
     // A body can lend its connection to a thread that still holds children. Their
     // results are that thread's to read and close, so only interrupt them.
     if (!bloodduck_enter(owner)) {
@@ -241,6 +258,7 @@ static const char *first_token(const char *p, const char *end) {
 // Could this statement commit? The kinds are BEGIN, START, COMMIT, END, ROLLBACK
 // and ABORT. Text that starts with anything else counts as a commit.
 bool bloodduck_may_commit(duckdb_v2_sql_statement_handle stmt) {
+    if (!stmt) return false;
     DUCKDB_V2_STATEMENT_TYPE type;
     duckdb_v2_str text = {0};
     if (duckdb_v2_sql_statement_get_type(stmt, &type, NULL) || type != DUCKDB_V2_STATEMENT_TYPE_TRANSACTION)
@@ -250,8 +268,109 @@ bool bloodduck_may_commit(duckdb_v2_sql_statement_handle stmt) {
     return p == end || !strchr("bsraBSRA", *p);
 }
 
+int32_t bloodduck_factory(duckdb_v2_connection_handle conn, duckdb_v2_factory_handle *factory,
+                          duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_connection_get_factory(conn, factory, err);
+}
+
+int32_t bloodduck_prepare(duckdb_v2_connection_handle conn, duckdb_v2_sql_statement_handle parsed,
+                          bool strict, duckdb_v2_prepared_statement_handle *stmt,
+                          duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_prepared_statement_create(conn, parsed, strict, stmt, err);
+}
+
+int32_t bloodduck_run_prepared(duckdb_v2_prepared_statement_handle stmt, const duckdb_v2_value_handle *values,
+                               size_t count, duckdb_v2_result_handle *result, duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_prepared_statement_execute(stmt, NULL, values, count, result, err);
+}
+
+int32_t bloodduck_free_prepared(duckdb_v2_prepared_statement_handle *stmt) {
+    return stmt ? (int32_t)duckdb_v2_prepared_statement_destroy(stmt) : 0;
+}
+
+int32_t bloodduck_plan_cached(duckdb_v2_prepared_statement_handle stmt, bool *cached,
+                              duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_prepared_statement_reuses_plan(stmt, cached, err);
+}
+
+int32_t bloodduck_bind_int(duckdb_v2_factory_handle f, int64_t x, duckdb_v2_value_handle *out,
+                           duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_bigint(f, x, out, err);
+}
+
+int32_t bloodduck_bind_uint(duckdb_v2_factory_handle f, uint64_t x, duckdb_v2_value_handle *out,
+                            duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_ubigint(f, x, out, err);
+}
+
+int32_t bloodduck_bind_real(duckdb_v2_factory_handle f, double x, duckdb_v2_value_handle *out,
+                            duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_double(f, x, out, err);
+}
+
+int32_t bloodduck_bind_bool(duckdb_v2_factory_handle f, bool x, duckdb_v2_value_handle *out,
+                            duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_bool(f, x, out, err);
+}
+
+int32_t bloodduck_bind_date(duckdb_v2_factory_handle f, int32_t x, duckdb_v2_value_handle *out,
+                            duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_date(f, x, out, err);
+}
+
+int32_t bloodduck_bind_time(duckdb_v2_factory_handle f, int64_t x, duckdb_v2_value_handle *out,
+                            duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_time(f, x, out, err);
+}
+
+int32_t bloodduck_bind_time_ns(duckdb_v2_factory_handle f, int64_t x, duckdb_v2_value_handle *out,
+                               duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_time_ns(f, x, out, err);
+}
+
+int32_t bloodduck_bind_timestamp(duckdb_v2_factory_handle f, int64_t x, duckdb_v2_value_handle *out,
+                                 duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_timestamp(f, x, out, err);
+}
+
+int32_t bloodduck_bind_timestamp_sec(duckdb_v2_factory_handle f, int64_t x, duckdb_v2_value_handle *out,
+                                     duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_timestamp_sec(f, x, out, err);
+}
+
+int32_t bloodduck_bind_timestamp_ms(duckdb_v2_factory_handle f, int64_t x, duckdb_v2_value_handle *out,
+                                    duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_timestamp_ms(f, x, out, err);
+}
+
+int32_t bloodduck_bind_timestamp_ns(duckdb_v2_factory_handle f, int64_t x, duckdb_v2_value_handle *out,
+                                    duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_timestamp_ns(f, x, out, err);
+}
+
+int32_t bloodduck_bind_timestamp_tz(duckdb_v2_factory_handle f, int64_t x, duckdb_v2_value_handle *out,
+                                    duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_timestamp_tz(f, x, out, err);
+}
+
+int32_t bloodduck_bind_timestamp_tz_ns(duckdb_v2_factory_handle f, int64_t x, duckdb_v2_value_handle *out,
+                                       duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_timestamp_tz_ns(f, x, out, err);
+}
+
+int32_t bloodduck_bind_typed_null(duckdb_v2_factory_handle f, duckdb_v2_logical_type_handle ty,
+                                  duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_null(f, ty, out, err);
+}
+
+int32_t bloodduck_bind_tuple(duckdb_v2_factory_handle f, const duckdb_v2_value_handle *values, size_t count,
+                             duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_create_tuple(f, values, count, out, err);
+}
+
 int32_t bloodduck_bind_bytes(duckdb_v2_factory_handle factory, bool blob, const uint8_t *bytes,
                             size_t len, duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    if (len && !bytes) return -2;
     duckdb_v2_str view = {len ? (const char *)bytes : "", len};
     return blob ? duckdb_v2_value_create_blob(factory, &view, out, err)
                 : duckdb_v2_value_create_varchar(factory, &view, out, err);
@@ -273,6 +392,8 @@ int32_t bloodduck_bind_null(duckdb_v2_factory_handle factory, duckdb_v2_value_ha
 // Names arrive as a contiguous sequence of nonempty NUL-terminated strings.
 // Views remain borrowed only until DuckDB has copied its parameter map.
 static bool identifier_views(const uint8_t *names, size_t length, duckdb_v2_identifier_t *views, size_t count) {
+    if (!count) return length == 0;
+    if (!names || !views) return false;
     size_t offset = 0;
     for (size_t i = 0; i < count; ++i) {
         if (offset >= length) return false;
@@ -313,19 +434,22 @@ int32_t bloodduck_bind_struct(duckdb_v2_factory_handle factory, const uint8_t *n
 // Serialize the start of escaping streams with the entire managed transaction.
 // DuckDB itself rejects BEGIN while an earlier stream is still active.
 bool bloodduck_reserve(connection_owner *owner) {
+    if (!owner) return false;
     bool expected = false;
     return atomic_compare_exchange_strong(&owner->reserved, &expected, true);
 }
 
 void bloodduck_unreserve(connection_owner *owner) {
+    if (!owner) return;
     atomic_store(&owner->reserved, false);
 }
 
 bool bloodduck_poisoned(connection_owner *owner) {
-    return atomic_load(&owner->poisoned);
+    return owner ? atomic_load(&owner->poisoned) : true;
 }
 
 void bloodduck_poison(connection_owner *owner) {
+    if (!owner) return;
     atomic_store(&owner->poisoned, true);
 }
 
@@ -391,6 +515,7 @@ static int32_t scalar_cast(duckdb_v2_factory_handle factory, duckdb_v2_value_han
 
 int32_t bloodduck_cast_text(connection_owner *owner, duckdb_v2_value_handle value,
                            duckdb_v2_value_handle *out, duckdb_v2_error_info_handle *err) {
+    if (!owner) return -2;
     duckdb_v2_factory_handle factory;
     int32_t code = duckdb_v2_connection_get_factory(owner->handle, &factory, err);
     if (code) return code;
@@ -426,6 +551,7 @@ int32_t bloodduck_bind_bignum(duckdb_v2_factory_handle factory, const uint8_t *m
 
 int32_t bloodduck_decode_bignum(duckdb_v2_value_handle cell, uint8_t *dest, size_t cap, idx_t *n,
                                bool *negative, duckdb_v2_error_info_handle *err) {
+    if (cap && !dest) return -2;
     duckdb_v2_str bytes;
     int32_t code = duckdb_v2_value_get_blob(cell, &bytes, err);
     if (code) return code;

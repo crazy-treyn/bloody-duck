@@ -102,3 +102,16 @@ test "a deferred native schema delivers all chunks exactly once" {
         assert rows == 6001 && total == 18003000
     }
 }
+
+test "describe reports UNKNOWN for unanchored parameters" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        let meta = conn.describe("SELECT ?")?
+        assert meta.columns.len() == 1 && meta.parameters.len() == 1
+        assert meta.columns[0].sql_type == "UNKNOWN"
+        assert meta.parameters[0].sql_type == "UNKNOWN"
+    }
+}

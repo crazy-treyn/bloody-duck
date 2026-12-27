@@ -20,9 +20,12 @@ pub struct PoolStats {
 priv struct PoolCore {
     // One token per free slot. Closing the channel wakes every waiter.
     priv permits: std.sync.Channel<bool>
+    // Closed once shutdown has occurred and all active checkouts have finished.
+    priv drained: std.sync.Channel<bool>
     // Emptied by shutdown. A checkout holds its own reference while it connects,
     // so the last one to let go closes the database.
     priv database: std.sync.Mutex<Option<std.sync.Shared<Database>>>
+    priv active: std.sync.Atomic<u64>
     priv in_use: std.sync.Atomic<u64>
     priv opened: std.sync.Atomic<u64>
     priv timeout_ms: u64
@@ -41,6 +44,14 @@ pub fn Pool.open(path: str, config: PoolConfig) -> Pool needs { Engine } fails {
     Pool.new(open(path)?, config)?
 }
 
+pub fn Pool.open_with(path: str, db_config: Config, pool_config: PoolConfig) -> Pool needs { Engine } fails { Error } {
+    Pool.new(open_with(path, db_config)?, pool_config)?
+}
+
+pub fn Pool.open_read_only(path: str, pool_config: PoolConfig) -> Pool needs { Engine } fails { Error } {
+    Pool.new(open_read_only(path)?, pool_config)?
+}
+
 /// Take ownership of the database. The pool closes it, also if this call fails.
 pub fn Pool.new(move db: Database, config: PoolConfig) -> Pool needs { Engine } fails { Error } {
     let n = config.max_connections
@@ -52,7 +63,9 @@ pub fn Pool.new(move db: Database, config: PoolConfig) -> Pool needs { Engine } 
     for _ in 0..n { let _ = permits.try_send(true) }
     Pool { core: std.sync.Shared.new(PoolCore {
         permits: move permits,
+        drained: std.sync.Channel.new<bool>(1),
         database: std.sync.Mutex.new(Option<std.sync.Shared<Database>>.Some(std.sync.Shared.new(move db))),
+        active: std.sync.Atomic.new(0),
         in_use: std.sync.Atomic.new(0),
         opened: std.sync.Atomic.new(0),
         timeout_ms: config.acquire_timeout_ms,
@@ -101,6 +114,15 @@ pub fn Pool.shutdown(pool: Pool) needs { Engine } {
     std.sync.Shared.with(pool.core) { core: PoolCore => core_shutdown(core) }
 }
 
+/// Refuse new checkouts, wake waiting ones, and block until all running
+/// checkouts have released their connections. Do not call from inside `Pool.with`.
+pub fn Pool.shutdown_and_wait(pool: Pool) needs { Engine } {
+    std.sync.Shared.with(pool.core) { core: PoolCore =>
+        core_shutdown(core)
+        let _ = core.drained.recv() catch { std.sync.ChannelClosed { .. } => false }
+    }
+}
+
 /// Release this handle. The last one shuts the pool down.
 pub fn Pool.close(move pool: Pool) needs { Engine } {
     let Pool { core } = move pool
@@ -112,11 +134,19 @@ priv fn pool_acquire(pool: Pool) -> Connection needs { Engine } fails { Error } 
     move got?
 }
 
+priv fn leave_active(core: PoolCore) {
+    if core.active.fetch_sub(1, .SeqCst) == 1 {
+        let closed = core.database.with { mut s: Option<std.sync.Shared<Database>> => s is .None }
+        if closed { core.drained.close() }
+    }
+}
+
 priv fn pool_release(pool: Pool, move conn: Connection) needs { Engine } {
     conn.close()
     std.sync.Shared.with(pool.core) { core: PoolCore =>
         let _ = core.in_use.fetch_sub(1, .SeqCst)
         let _ = core.permits.try_send(true)
+        leave_active(core)
     }
 }
 
@@ -163,9 +193,14 @@ priv fn core_acquire(core: PoolCore) -> Connection needs { Engine } fails { Erro
 }
 
 priv fn core_connect(core: PoolCore) -> Connection needs { Engine } fails { Error } {
-    let slot = core.database.with { mut s: Option<std.sync.Shared<Database>> => share_open(s) }
+    let slot = core.database.with { mut s: Option<std.sync.Shared<Database>> =>
+        let got = share_open(s)
+        if got is .Some(_) { let _ = core.active.fetch_add(1, .SeqCst) }
+        got
+    }
     // A closed channel still delivers its last permits, so shutdown shows here too.
     let .Some(db) = move slot else { fail pool_closed() }
+    errdefer leave_active(core)
     defer database_release(move db)
     let got = std.sync.Shared.with(db) { d: Database => try d.connect() }
     move got?
@@ -184,12 +219,17 @@ priv fn database_release(move db: std.sync.Shared<Database>) needs { Engine } {
 // Close the database outside the lock.
 priv fn core_shutdown(core: PoolCore) needs { Engine } {
     core.permits.close()
-    let slot = core.database.with { mut s: Option<std.sync.Shared<Database>> => std.mem.replace(mut s, .None) }
+    let (slot, empty) = core.database.with { mut s: Option<std.sync.Shared<Database>> =>
+        let old = std.mem.replace(mut s, .None)
+        (move old, core.active.load(.SeqCst) == 0)
+    }
     if move slot is .Some(db) { database_release(move db) }
+    if empty { core.drained.close() }
 }
 
 priv fn core_free(move core: PoolCore) needs { Engine } {
-    let PoolCore { permits, database, .. } = move core
+    let PoolCore { permits, drained, database, .. } = move core
     std.sync.Channel.release(move permits)
+    std.sync.Channel.release(move drained)
     if move std.sync.Mutex.into_inner(move database) is .Some(db) { database_release(move db) }
 }

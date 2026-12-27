@@ -93,6 +93,9 @@ priv fn decode_cell(owner: u64, cell: u64, depth: u64) -> Value needs { Engine }
         107 => {
             if n != 2 { fail invalid("Expected a union tag and value") }
             let .UInt(tag) = decode_child(owner, cell, 0, depth)? else { fail invalid("Invalid union tag") }
+            let members: u64 = 0
+            checked(Engine.type_param_count(ty, mut members, mut err), mut err)?
+            if tag >= members { fail invalid("Union tag out of bounds") }
             let name = field_name(ty, tag)?
             let value = decode_child(owner, cell, 1, depth)?
             .Union(std.Box.new(NamedValue { name: move name, value: move value }))

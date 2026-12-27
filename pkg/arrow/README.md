@@ -14,8 +14,9 @@ Add `duckdb.arrow` with `blood pkg add` from the [same release tag](https://gith
 | `column.utf8_values()?` | Keep nullable UTF-8 strings from a UTF-8/LargeUtf8 column or dictionary | Owned `Vec<Option<str>>` |
 | `column.to_array()?` | Retain one column and all of its children | Owned `arrow.Array` |
 | `reader.next_batch()?` | Save, pass on, append or serialize all columns | Owned `arrow.RecordBatch` |
+| `reader.write_ipc_stream(mut out)?` | Stream Arrow IPC frames directly to a `std.io.Write` sink with bounded O(1 batch) memory | Returns total rows written |
 
-Each call to either `next_*` method advances to the next batch. You can alternate them on the same reader. Both return `.None` after the last batch. Use `reader.schema()` before reading to inspect fields, including for an empty result. Fields are conservatively nullable.
+Each call to either `next_*` method advances to the next batch. You can alternate them on the same reader. Both return `.None` after the last batch. Use `reader.schema()` before reading to inspect fields, including for an empty result; schema fields preserve DuckDB's Arrow `nullable` flag.
 
 ### Borrow the current batch
 
@@ -200,7 +201,7 @@ DuckDB controls the [Arrow export format](https://github.com/duckdb/duckdb/blob/
 
 ## Append an owned RecordBatch
 
-`duckdb.arrow.append(conn, table, batch)?` inserts into an existing table and returns the number of rows changed. The batch is borrowed for the duration of the call and remains available for reuse. The table argument is one quoted identifier. A dot in it is a literal dot. Column names are individually quoted and matched by name, so the destination order can differ from the input.
+`duckdb.arrow.append(conn, table, batch)?` inserts into an existing table and returns the number of rows changed. To target a specific schema or attached catalog, use `duckdb.arrow.append_into(conn, duckdb.TableRef { catalog: ..., schema: "raw", table: "measurements" }, batch)?`. The batch is borrowed for the duration of the call and remains available for reuse. In `append`, the table argument is one quoted identifier (a dot in it is a literal dot). Column names are individually quoted and matched by name, so the destination order can differ from the input.
 
 ```blood
 test "append an Arrow batch after closing its reader" {
@@ -231,7 +232,7 @@ Input accepts the primitive and nested layouts above, plus date64 and time32. St
 
 For one write, the layout is limited to 65,535 slots after fixed-array expansion. The product of fixed-list widths along a path must be at most 16,384. A single chunk may address up to 33,554,432 child positions per vector. Selecting noncontiguous primitive or binary values uses a scratch buffer limited to 256 MiB per gather. Use smaller batches for wide or deeply nested inputs.
 
-Sliced arrays and independent validity offsets are supported. The adapter copies buffers into DuckDB-owned vectors without registering foreign buffers or running Blood callbacks on engine threads. It validates inputs before executing the insert. Destination casts and constraints use DuckDB's SQL rules. An empty batch returns zero after input validation without checking the destination.
+Sliced arrays and independent validity offsets are supported. The adapter copies buffers into DuckDB-owned vectors without registering foreign buffers or running Blood callbacks on engine threads. It validates inputs before executing the insert. Destination casts and constraints use DuckDB's SQL rules. Empty batches still execute a zero-row insert so missing tables, unknown columns, and read-only destinations are rejected before returning zero.
 
 - Decimal scale must be between zero and the declared precision. Values stay as exact integers throughout binding.
 - Date64 values must represent whole days within DuckDB's DATE range. Time32 values are widened to microseconds. Time64 retains its microsecond or nanosecond resolution.

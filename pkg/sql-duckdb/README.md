@@ -26,7 +26,7 @@ test "read typed rows from DuckDB" {
 }
 ```
 
-Replace `duckdb.sql.Memory` with `duckdb.sql.Open("sales.duckdb")` for a persistent database. For a workspace app, depend on `duckdb` and `duckdb.sql` with `allow_ffi: true`, and on `sql` with `source: .Blood`. Grant `caps: [.Clock]` on both `duckdb.sql` and `sql`. From a source checkout of the repository (not the installed package), run the [integration tests](adapter_tests.blood) from the repository root with `./scripts/with-duckdb.sh blood test --release pkg/sql-duckdb`.
+Replace `duckdb.sql.Memory` with `duckdb.sql.Open("sales.duckdb")` for a persistent database, `duckdb.sql.OpenWith(path, config)` for explicit engine settings, or `duckdb.sql.OpenReadOnly(path)` for a read-only database with external file access disabled. For a workspace app, depend on `duckdb` and `duckdb.sql` with `allow_ffi: true`, and on `sql` with `source: .Blood`. Grant `caps: [.Clock]` on both `duckdb.sql` and `sql`. From a source checkout of the repository (not the installed package), run the [integration tests](adapter_tests.blood) from the repository root with `./scripts/with-duckdb.sh blood test --release pkg/sql-duckdb`.
 
 ## Optional lookups
 

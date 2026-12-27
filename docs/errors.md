@@ -8,7 +8,7 @@ This project is experimental and pre-1.0 (`v0.1.2`). It is pinned to Blood 0.0.2
 
 | Layer | Type | Code / shape |
 | --- | --- | --- |
-| Native driver (`duckdb`) | `duckdb.Error` | `code: i32`, `message: str`. Local errors use `-2`, or `CLOSED` (`-6`), `POOL_TIMEOUT` (`-7`) and `CANCELLED` (`-8`) for [pools](#pools-and-parallel-tasks); positive codes come from DuckDB v2 ([duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h)). |
+| Native driver (`duckdb`) | `duckdb.Error` | `code: i32`, `message: str`. Use `e.kind()` (`duckdb.ErrorKind`) for structured classification. Local errors use `-2`, or `CLOSED` (`-6`), `POOL_TIMEOUT` (`-7`) and `CANCELLED` (`-8`) for [pools](#pools-and-parallel-tasks); positive codes come from DuckDB v2 ([duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h)). `exec_script_indexed` wraps failures in `duckdb.ScriptError { statement, error }`. |
 | SQL adapter (`duckdb.sql`) | `sql.Error` | Mapped variants (`Busy`, `Connection`, `Decode`, `Syntax { at: 0 }`, `Transaction`, `Constraint`, `Usage`, `Internal`). Inspect the last native error with `Diagnostics.last_error()`. |
 | Arrow adapter (`duckdb.arrow`) | `duckdb.Error` or `arrow.Error` | Local driver/layout errors use `duckdb.Error` with `code = -2`. |
 | Browser Blood client (`duckdb.web`) | `duckdb.web.Error` (local) / `.Failed(str)` (host) | Local checks fail before sending; host and DuckDB failures arrive as `.Failed(message)` (truncated to 4,096 characters). |
@@ -72,9 +72,9 @@ Native validation messages written by the client return `duckdb.Error` with `cod
 | Message | Trigger | Fix |
 | --- | --- | --- |
 | `"Expected DuckDB v2.0.1. Check the linked library."` | Native startup detects a DuckDB library version other than `v2.0.1` (internal code `-5`, mapped to `code = -2`). | Re-download and verify the DuckDB v2.0.1 static archive (see [README](../README.md#install-in-your-application)) and check that `LIBRARY_PATH` / `LIB` points to it. |
-| `"DuckDB call failed ($code)"` | Any nonzero code (positive or negative, other than `-3`, `-5`, `-9`, `-10`) returned without DuckDB error text. | Inspect `code` against [duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h) and check the failing call inputs. |
-| `"Could not register core functions"` / `"Could not register JSON"` / `"Could not register Parquet"` | Static extension registration failed during startup. | Confirm the matching DuckDB v2.0.1 static libraries (`core_functions_extension`, `json_extension`, `parquet_extension`) are linked. |
-| `"NUL in memory limit"` / `"NUL in database path"` / `"NUL in SQL"` | Embedded `\0` byte in `Config.memory_limit`, path, or SQL text. | Remove NUL bytes from paths, config values, and SQL strings. Bind binary data as `.Bytes` or `.Text` parameters instead. |
+| `"DuckDB call failed ($code)"` | Any nonzero code (positive or negative, other than `-3`, `-5`, `-9`, `-10`, `-11`, `-12`) returned without DuckDB error text. | Inspect `code` against [duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h) and check the failing call inputs. |
+| `"Could not register core functions"` / `"Could not register JSON"` / `"Could not register Parquet"` / `"Could not register loadable extensions"` / `"Could not register HTTP extension support"` | Static extension registration failed during startup. | Confirm the matching DuckDB v2.0.1 static libraries (`core_functions_extension`, `json_extension`, `parquet_extension`, plus `duckdb_loadable_extensions` and `duckdb_httplib` on Linux/macOS) are linked. |
+| `"NUL in memory limit"` / `"NUL in extension directory"` / `"NUL in temp directory"` / `"NUL in max temp directory size"` / `"NUL in allowed directory"` / `"NUL in database path"` / `"NUL in SQL"` | Embedded `\0` byte in `Config` fields, path, or SQL text. | Remove NUL bytes from paths, config values, and SQL strings. Bind binary data as `.Bytes` or `.Text` parameters instead. |
 
 ## SQL execution, scalars, and cursors
 
@@ -156,7 +156,7 @@ Codes are `-2` unless shown.
 | `"Expected a nonempty identifier without NUL"` | Empty or NUL-containing table/column name in `insert_columns`. | Supply literal nonempty identifier names (a dot is treated as part of the name). |
 | `"Column batch belongs to a different connection"` | Passing a `ColumnBatch` to another connection. | Insert on the connection that created the batch. |
 | `"Column names must match the batch width"` | `names.len` differs from top-level batch width. | Pass only top-level column names matching the batch width. |
-| `"Column batch incomplete or already inserted"` | Missing column writes or reusing a batch after `insert_columns` succeeded at binding (pre-bind validation failures leave the batch reusable; execution failures after binding leave it sealed). | Write every column, then create a new batch after binding succeeds. |
+| `"Column batch incomplete or already inserted"` | Missing column writes or reusing a batch after `insert_columns`/`insert_columns_into` succeeded at binding (pre-bind validation failures leave the batch reusable; execution failures after binding leave it sealed). | Write every column, then call `batch.reset()?` to reuse the batch or allocate a new one. |
 
 ## Native Arrow bridge and `duckdb.arrow`
 
@@ -166,7 +166,7 @@ Codes are `-2` unless shown.
 | `"Unsupported Arrow format d:38,0 for HUGEINT or UHUGEINT. Cast to DECIMAL(38,0) when in range or VARCHAR for all digits."` | DuckDB exported `HUGEINT`/`UHUGEINT` through Arrow `d:38,0`. | Cast explicitly to `DECIMAL(38,0)` or `VARCHAR` in SQL. |
 | `"Arrow reader cannot resume after a failed batch"` | Calling `next_view`/`next_batch` after a batch error. | Close the reader and rerun the query. |
 | `"Unsupported Arrow format $fmt"` (and nested/decimal/buffer/dictionary variants) | Unsupported or malformed Arrow schema or buffer. | Cast unsupported types (such as maps/unions/extensions) in SQL before exporting. |
-| `"Empty or NUL-containing Arrow destination identifier"` / `"Unsupported Arrow extension in column ${field.name}"` / `"Unsupported decimal precision or scale in column $name"` / `"Unsupported Arrow input type in column $name"` / `"Arrow input requires 1 to 65535 columns"` | Invalid table name, extension, decimal, type, or column count on `duckdb.arrow.append`. | Match supported Arrow types and column limits; strip extension metadata first. |
+| `"Empty or NUL-containing Arrow destination identifier"` / `"Unsupported Arrow extension in column ${field.name}"` / `"Unsupported decimal precision or scale in column $name"` / `"Unsupported Arrow input type in column $name"` / `"Arrow input requires 1 to 65535 columns"` | Invalid table/schema/catalog identifier, extension, decimal, type, or column count on `duckdb.arrow.append` / `append_into`. | Match supported Arrow types and column limits; strip extension metadata first. |
 | `"Too many expanded Arrow columns"` / `"Too many Arrow child values in one chunk"` / `"Arrow dictionary or scattered binary column exceeds the gather limit"` / `"Arrow primitive gather exceeds its limit"` | An input batch exceeds the staging limits of `duckdb.arrow.append`. | Split the input batch into smaller Arrow batches before appending. (`batch_size` applies to reader queries only; `append` takes a single batch.) |
 | `"Arrow column $col $label $row: $reason"` | Temporal conversion failure: `"Date64 requires whole days"`, `"Date outside DuckDB's finite range"`, `"Time must be at least 00:00 and strictly before 24:00"`, or `"Timestamp outside DuckDB's finite range"`. | Fix the out-of-range or non-day-aligned temporal value at the reported column and index. |
 

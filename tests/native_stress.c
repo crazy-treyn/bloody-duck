@@ -347,5 +347,14 @@ int main(void) {
     OK(pthread_barrier_destroy(&gate));
     for (int i = 0; i < ROUNDS; ++i) assert(atomic_load(&winners[i]) == 1);
     assert(!root.owners && !root.env);
+
+    // Verify bloodduck_release handles leaked instances without losing root.env,
+    // and bloodduck_free_instance destroys root.env once the last instance closes.
+    OK(bloodduck_create(&env, NULL));
+    OK(bloodduck_instance(env, 1, "64MB", false, false, &db, NULL));
+    bloodduck_release(env);
+    assert(!root.owners && root.env);
+    OK(bloodduck_free_instance(&db));
+    assert(!root.owners && !root.env);
     return 0;
 }

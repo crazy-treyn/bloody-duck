@@ -16,11 +16,19 @@ priv linear struct State {
     priv last: Option<duckdb.Error> = .None
 }
 
-priv fn connect(path: str) -> std.sync.Mutex<State> needs { duckdb.Engine } fails { sql.Error } {
-    let db = duckdb.open(path) catch { duckdb.Error { .. } => fail sql.Error.Connection }
+priv fn connect_with(path: str, config: duckdb.Config) -> std.sync.Mutex<State> needs { duckdb.Engine } fails { sql.Error } {
+    let db = duckdb.open_with(path, config) catch { duckdb.Error { .. } => fail sql.Error.Connection }
     defer duckdb.Database.close(move db)
     let conn = db.connect() catch { duckdb.Error { .. } => fail sql.Error.Connection }
     std.sync.Mutex.new(State { conn: move conn, active: 0, failed: false })
+}
+
+priv fn connect_read_only(path: str) -> std.sync.Mutex<State> needs { duckdb.Engine } fails { sql.Error } {
+    connect_with(path, duckdb.Config { read_only: true, external_access: false })?
+}
+
+priv fn connect(path: str) -> std.sync.Mutex<State> needs { duckdb.Engine } fails { sql.Error } {
+    connect_with(path, duckdb.Config {})?
 }
 
 priv fn close(move state: std.sync.Mutex<State>) needs { duckdb.Engine } {
@@ -29,16 +37,18 @@ priv fn close(move state: std.sync.Mutex<State>) needs { duckdb.Engine } {
 }
 
 priv fn remember(mut st: State, code: i32, move message: str) -> sql.Error {
-    st.last = .Some(duckdb.Error { code, message: move message })
-    match code {
-        3001 => .Busy
-        1001 | 1002 | 1003 | 1004 | 1005 | 1006 | 3003 => .Connection
-        2003 | 4001 | 4002 | 4003 | 4004 | 4005 | 4006 => .Decode
-        5001 | 5002 => .Syntax { at: 0 }
-        6002 => .Transaction
-        6003 => .Constraint
-        2001 | 2002 | 2004 | 3004 | 3005 | 5003 | 5009 | 5010 | 5011 | 6001 | 7001 | 7002 | 7003 => .Usage
-        _ => if code < 0 { .Usage } else { .Internal }
+    let err = duckdb.Error { code, message: move message }
+    let kind = err.kind()
+    st.last = .Some(move err)
+    match kind {
+        .Busy | .Timeout => .Busy
+        .Connection | .Io | .Closed => .Connection
+        .Decode => .Decode
+        .Syntax => .Syntax { at: 0 }
+        .Transaction => .Transaction
+        .Constraint => .Constraint
+        .Binder | .Catalog | .Permission | .Usage => .Usage
+        .OutOfMemory | .Interrupt | .Cancelled | .Fatal | .Internal => .Internal
     }
 }
 
@@ -227,6 +237,68 @@ pub layer Memory: sql.Db, Diagnostics needs { duckdb.Engine } fails { sql.Error 
 
 pub layer Open(path: str): sql.Db, Diagnostics needs { duckdb.Engine } fails { sql.Error } {
     let state: std.sync.Mutex<State> = connect(path)?
+    defer close(move state)
+
+    fn dialect() -> sql.Dialect { .Duckdb }
+    fn last_error() -> Option<duckdb.Error> {
+        state.with { mut st: State => st.last.clone() }
+    }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        run_locked(state, tx, kind, s, params)?
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        batch_locked(state, tx, ops)?
+    }
+    fn exec_script(s: str) fails { sql.Error } {
+        script_locked(state, s)?
+    }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        begin_locked(state, mode)?
+    }
+    fn commit(tx_id: u64) fails { sql.Error } {
+        finish_locked(state, tx_id, true)?
+    }
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        finish_locked(state, tx_id, false)?
+    }
+    fn run_savepoint(_tx_id: u64, _op: sql.SavepointOp, _seq: u64) fails { sql.Error } {
+        fail sql.Error.Usage
+    }
+}
+
+pub layer OpenWith(path: str, config: duckdb.Config): sql.Db, Diagnostics needs { duckdb.Engine } fails { sql.Error } {
+    let state: std.sync.Mutex<State> = connect_with(path, config)?
+    defer close(move state)
+
+    fn dialect() -> sql.Dialect { .Duckdb }
+    fn last_error() -> Option<duckdb.Error> {
+        state.with { mut st: State => st.last.clone() }
+    }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        run_locked(state, tx, kind, s, params)?
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        batch_locked(state, tx, ops)?
+    }
+    fn exec_script(s: str) fails { sql.Error } {
+        script_locked(state, s)?
+    }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        begin_locked(state, mode)?
+    }
+    fn commit(tx_id: u64) fails { sql.Error } {
+        finish_locked(state, tx_id, true)?
+    }
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        finish_locked(state, tx_id, false)?
+    }
+    fn run_savepoint(_tx_id: u64, _op: sql.SavepointOp, _seq: u64) fails { sql.Error } {
+        fail sql.Error.Usage
+    }
+}
+
+pub layer OpenReadOnly(path: str): sql.Db, Diagnostics needs { duckdb.Engine } fails { sql.Error } {
+    let state: std.sync.Mutex<State> = connect_read_only(path)?
     defer close(move state)
 
     fn dialect() -> sql.Dialect { .Duckdb }

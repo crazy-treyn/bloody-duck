@@ -31,11 +31,34 @@ priv fn cursor(env: u64, owner: u64, result: u64) -> Cursor needs { Engine } fai
 
 pub fn Cursor.close(move c: Cursor) needs { Engine } {
     let Cursor { env, owner, batch, result, .. } = move c
+    let unfinished = Engine.batch_unfinished(batch)
     Engine.batch_free(batch)
     Engine.result_closing(owner, result)
+    if unfinished {
+        let err: u64 = 0
+        let _ = Engine.interrupt(owner, mut err)
+        let _ = Engine.free_error(mut err)
+    }
     let _ = Engine.free_result(mut result)
     Engine.child_release(owner)
     Engine.release(env)
+}
+
+/// Drain any remaining chunks to completion, commit statement side effects,
+/// close the cursor, and return the changed-row count.
+pub fn Cursor.finish(move c: Cursor) -> u64 needs { Engine } fails { Error } {
+    let Cursor { env, owner, batch, result, .. } = move c
+    defer {
+        Engine.batch_free(batch)
+        Engine.result_closing(owner, result)
+        let _ = Engine.free_result(mut result)
+        Engine.child_release(owner)
+        Engine.release(env)
+    }
+    let changed: u64 = 0
+    let err: u64 = 0
+    checked(Engine.drain(result, mut changed, mut err), mut err)?
+    changed
 }
 
 pub fn Statement.scan(mut stmt: Statement, params: [Value]) -> Cursor needs { Engine } fails { Error } {

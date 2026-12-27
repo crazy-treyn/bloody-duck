@@ -41,7 +41,7 @@ priv fn probe_commit(conn: Connection, stmt: u64) needs { Engine } fails { Error
 }
 
 priv fn no_transaction(e: Error) -> bool {
-    e.code == 6002 && e.message.contains("cannot rollback - no transaction is active")
+    e.code == 6002 && error_body(e.message).contains("cannot rollback - no transaction is active")
 }
 
 priv fn rollback_guard(mut conn: Connection) needs { Engine } {

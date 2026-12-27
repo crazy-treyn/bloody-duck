@@ -126,15 +126,15 @@ In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `t
 | Exactly one non-null BIGINT | `conn.scalar_i64(sql)?` or `conn.scalar_i64_params(sql, params)?` |
 | Small owned result | `let result = conn.query(sql, params)?` gives `result.names` and `result.rows`. Check length before indexing. |
 | Many rows | Aggregate in SQL first. For client work use `each_chunk` below or `conn.scan(sql)?` with `defer duckdb.Cursor.close(move cursor)` and `while cursor.next()? { … }`. |
-| Bulk writes | Fill `conn.column_batch` (flat) or `conn.column_tree` (nested), then `conn.insert_columns(table, names, mut batch)?`. Close each batch and allocate a fresh one after insertion. |
+| Bulk writes | Fill `conn.column_batch` (flat) or `conn.column_tree` (nested), then `conn.insert_columns(table, names, mut batch)?` or `conn.insert_columns_into(duckdb.TableRef { schema: "raw", table }, names, mut batch)?`. Call `batch.reset()?` to reuse the batch across chunks, or close and allocate a fresh one. |
 
 - Bind data with `?` and `.Int`, `.Text`, `.Bool`, `.Null`, etc. Clone borrowed strings for `.Text`. Allowlist dynamic identifiers. Keep SQL trusted. Only `exec_script` accepts multiple statements.
 - `sum(BIGINT)` returns HUGEINT. Use `scalar` to preserve it, or `coalesce(sum(cents), 0)::BIGINT` if zero is appropriate for empty input and the total fits.
 - Open a file once with `duckdb.open(path)?`. For parallel work see [below](#run-queries-in-parallel). Close cursors and Arrow readers before reusing the connection.
 - To cancel, pass `let control = conn.control()?` to another task and call `control.interrupt()?`. A control is copyable and needs no close. Once the session has ended, `interrupt` returns `false` and `progress` returns `.None`.
-- Core functions, Parquet, and JSON are registered automatically on first open (CSV needs no registration either). Bind paths as in `conn.scalar_i64_params("SELECT count(*) FROM read_parquet(?)", [.Text(path.clone())])?`.
+- Core functions, Parquet, and JSON are registered automatically on first open (CSV needs no registration either). Ordinary dynamic-libc Linux and macOS builds also support runtime `INSTALL`/`LOAD` of external DuckDB extensions (`duckdb.loadable_extensions_enabled()` reports availability; static Linux glibc builds disable `dlopen`-based extensions). Bind paths as in `conn.scalar_i64_params("SELECT count(*) FROM read_parquet(?)", [.Text(path.clone())])?`.
 - For known CSV layouts specify `auto_detect=false`, delimiter, quote, escape and column types. Automatic dialect detection can accept an unmatched quote. Explicit columns match by position, so validate header names in order before importing a known feed. Typed NDJSON can coerce `399.7` into `400`. For strict JSON integers check `json_type` before casting. Bind export paths with `COPY (…) TO (?)`. See [checked CSV and NDJSON to Parquet](https://github.com/crazy-treyn/bloody-duck/blob/v0.1.2/docs/native-guide.md#read-and-write-parquet-csv-and-json).
-- Even in memory, the engine can access host files. For apps without file imports or exports, consider `duckdb.open_with(path, duckdb.Config { external_access: false })?`. Read-only mode alone still allows exports.
+- Even in memory, the engine can access host files. For read-only files without exports, use `duckdb.open_read_only(path)?` (sets `read_only: true` and `external_access: false`). For apps without file imports or exports, consider `duckdb.open_with(path, duckdb.Config { external_access: false })?`. Auto-install, auto-load, community/unsigned extensions, and persistent secrets all default to `false`, and `async_threads` is bounded by default. Use `e.kind()` (`duckdb.ErrorKind`) for structured error classification and `conn.exec_script_indexed(sql)` to identify the 1-based failing statement in scripts.
 
 ## Reuse statements and group writes
 
@@ -197,7 +197,7 @@ test "count each region in parallel" {
 
 - `fork { f(db)? }`, `all { f(db, 0)?, f(db, 1)? }` and `par_map` all work. `par_map` closures cannot fail, so return `try f(db, k)` and unwrap afterwards.
 - Use a `Pool` when many tasks need a connection with a limit and a timeout. Call `pool.with { mut conn: duckdb.Connection => … }?` from a named function. Blood refuses it directly inside `all` and `par_map`. For many repeated small queries keep a few workers, each with one connection and prepared statement, fed by a `std.sync.Channel`.
-- `Pool.open(path, config)?` uses default engine settings. `Pool.new(duckdb.open_with(path, db_config)?, config)?` sets them. Each checkout is a new session. Use `conn.tx`, since a checkout that returns with an open transaction fails.
+- `Pool.open(path, config)?` uses default engine settings. `Pool.open_with(path, db_config, config)?`, `Pool.open_read_only(path, config)?`, or `Pool.new(duckdb.open_with(path, db_config)?, config)?` set them. Use `Pool.shutdown_and_wait(pool)` to stop accepting checkouts and wait for active ones to finish. Each checkout is a new session. Use `conn.tx`, since a checkout that returns with an open transaction fails.
 - A pool does not isolate untrusted SQL: global settings, `ATTACH`, secrets and extensions are shared. Plain `SET` changes a setting for everyone if DuckDB keeps it globally, such as `default_order` or `threads`.
 - Close every cursor and stream before `pool.with` returns. A checkout that leaves a `SELECT` not read to its end stops it and fails.
 - A `SELECT` with a writing CTE (`WITH x AS (UPDATE … RETURNING …) SELECT …`) commits only when read to the end. Use `exec` or `query`.
@@ -252,7 +252,7 @@ Use `query_one<T>()` for one required row, `query_opt<T>()` for zero or one and 
 
 In a CLI, provide `duckdb.Engine` and `std.sys.Host` in `main`. Handle opening `duckdb.sql.Memory` separately from running queries. On a query failure, read `duckdb.sql.Diagnostics.last_error()` inside the layer for the native message. Local decode errors leave the previous diagnostic unchanged. Bind dates as text with `CAST($as_of AS DATE)` and return `day::VARCHAR` for a `str` field. See the [complete typed CLI](https://github.com/crazy-treyn/bloody-duck/blob/v0.1.2/examples/typed/main.blood).
 
-Use `duckdb.sql.Open(path)` in place of `duckdb.sql.Memory` for persistence. The SQL layer owns one connection, runs queries one at a time and materializes rows. For parallel queries use the native driver. Use `sql.tx` and the transaction handle it supplies when grouping SQL operations. A separate native in-memory database has its own tables.
+Use `duckdb.sql.Open(path)`, `duckdb.sql.OpenWith(path, config)`, or `duckdb.sql.OpenReadOnly(path)` in place of `duckdb.sql.Memory` for persistence. The SQL layer owns one connection, runs queries one at a time and materializes rows. For parallel queries use the native driver. Use `sql.tx` and the transaction handle it supplies when grouping SQL operations. A separate native in-memory database has its own tables.
 
 ### Arrow views and owned batches
 
@@ -281,7 +281,7 @@ test "read list values through borrowed Arrow columns" {
 - If your decoder fails with `arrow.Error`, use `column.try_visit { a: duckdb.arrow.ArrayView => try decode(a) }?`. For a custom error, use `let result = column.visit { a: duckdb.arrow.ArrayView => try decode(a) }?` then `result?`.
 - `sum_i64()?`, `min_i64()?` and `max_i64()?` expect BIGINT. Use `sum_f64()?` for DOUBLE and `null_count()?` for missing values. Cast integer list literals to `BIGINT[]` if needed. To sum only present lists, normalize null parents with `coalesce(payments, []::BIGINT[])` before flattening.
 - `column.to_array()?` retains one column. `reader.next_batch()?` **advances** and returns the next owned `arrow.RecordBatch`. Use it from the start if you need the whole batch later.
-- `duckdb.arrow.append(conn, table, batch)?` stages values by field name and inserts the whole batch atomically into an existing table. Use a second connection for the sink if the reader is still active. Maps, unions and Arrow extension metadata need an explicit conversion before export.
+- `duckdb.arrow.append(conn, table, batch)?` (or `duckdb.arrow.append_into(conn, duckdb.TableRef { schema: "raw", table }, batch)?`) stages values by field name and inserts the whole batch atomically into an existing table (empty batches also validate destination existence and permissions). Use `reader.write_ipc_stream(mut out)?` to stream Arrow IPC frames with bounded memory. Use a second connection for the sink if the reader is still active. Maps, unions and Arrow extension metadata need an explicit conversion before export.
 
 ## Verify a native app
 

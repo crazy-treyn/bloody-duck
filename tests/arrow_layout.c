@@ -69,11 +69,15 @@ static void nested_layout(arrow_reader *r, struct ArrowSchema *strings, struct A
     r->batch.children[0] = &data;
     idx_t path[] = {0, 0, UINT64_MAX, 0};
     idx_t children;
-    bool dictionary, ordered;
-    assert(bloodduck_arrow_field(r, path, 1, &children, &dictionary, &ordered));
-    assert(children == 1 && !dictionary && !ordered);
-    assert(bloodduck_arrow_field(r, path, 2, &children, &dictionary, &ordered));
-    assert(!children && dictionary && ordered);
+    bool dictionary, ordered, nullable;
+    assert(bloodduck_arrow_field(r, path, 1, &children, &dictionary, &ordered, &nullable));
+    assert(children == 1 && !dictionary && !ordered && !nullable);
+    assert(bloodduck_arrow_field(r, path, 2, &children, &dictionary, &ordered, &nullable));
+    assert(!children && dictionary && ordered && !nullable);
+    keys.flags |= ARROW_FLAG_NULLABLE;
+    assert(bloodduck_arrow_field(r, path, 2, &children, &dictionary, &ordered, &nullable));
+    assert(nullable);
+    keys.flags &= ~ARROW_FLAG_NULLABLE;
     assert(bloodduck_arrow_length(r, path, 1) == 2 && bloodduck_arrow_length(r, path, 2) == 3);
     assert(bloodduck_arrow_length(r, path, 3) == 2 && bloodduck_arrow_length(r, path, 4) == UINT64_MAX);
     assert(bloodduck_arrow_length(r, NULL, 0) == UINT64_MAX);
@@ -91,12 +95,26 @@ static void nested_layout(arrow_reader *r, struct ArrowSchema *strings, struct A
     assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
     starts[2] = 4;
     assert(bloodduck_arrow_length(r, path, 2) == UINT64_MAX);
-    starts[2] = 3;
+    // Non-zero first offset and non-monotonic interior offset must be rejected.
+    starts[0] = 1; starts[2] = 3;
+    assert(!bloodduck_arrow_visit(r, path, 1, visit, &parent));
+    assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
+    starts[0] = 0; starts[1] = 4; starts[2] = 3;
+    assert(!bloodduck_arrow_visit(r, path, 1, visit, &parent));
+    assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
+    starts[1] = 2; starts[2] = 3;
+    // Out-of-bounds dictionary key on a valid row must be rejected; null row is ignored.
+    indices[0] = 2; // valid bit 0 is set, dict len is 2 -> OOB!
+    assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
+    indices[0] = 1;
+    indices[1] = 99; // valid bit 1 is 0 (NULL) -> ignored!
+    assert(bloodduck_arrow_visit(r, path, 2, visit, &check) && check.calls == 2);
+    indices[1] = 0;
     dict.dictionary = NULL;
     assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
     dict.dictionary = labels;
     keys.format = "u";
-    assert(!bloodduck_arrow_field(r, path, 2, &children, &dictionary, &ordered));
+    assert(!bloodduck_arrow_field(r, path, 2, &children, &dictionary, &ordered, &nullable));
     keys.format = "C";
     dict.n_buffers = 3;
     assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
@@ -107,7 +125,7 @@ static void nested_layout(arrow_reader *r, struct ArrowSchema *strings, struct A
     dict_buffers[1] = NULL;
     assert(!bloodduck_arrow_visit(r, path, 2, visit, &check));
     dict_buffers[1] = indices;
-    assert(check.calls == 1);
+    assert(check.calls == 2);
 
     list.format = "+s";
     data.n_buffers = 1;
@@ -125,7 +143,7 @@ static void nested_layout(arrow_reader *r, struct ArrowSchema *strings, struct A
     list.format = "+w:x";
     assert(bloodduck_arrow_length(r, path, 2) == UINT64_MAX);
     list.n_children = 2;
-    assert(!bloodduck_arrow_field(r, path, 1, &children, &dictionary, &ordered));
+    assert(!bloodduck_arrow_field(r, path, 1, &children, &dictionary, &ordered, &nullable));
     assert(releases == 1);
     r->schema.children[0] = strings;
     r->batch.children[0] = labels;
@@ -167,7 +185,17 @@ int main(void) {
     data.n_buffers = 3;
     offsets[2] = -1;
     assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 4, NULL, 0) == UINT64_MAX);
-    offsets[2] = 3;
+    offsets[0] = 1; offsets[2] = 3;
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 4, NULL, 0) == UINT64_MAX);
+    offsets[0] = 0; offsets[1] = 3; offsets[2] = 2;
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 4, NULL, 0) == UINT64_MAX);
+    offsets[1] = 1; offsets[2] = 3;
+    // Arrow StringView/BinaryView formats (vu/vz) must be rejected cleanly.
+    field.format = "vu";
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 1, NULL, 0) == UINT64_MAX);
+    field.format = "vz";
+    assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 1, NULL, 0) == UINT64_MAX);
+    field.format = "u";
     data.offset = 1;
     assert(bloodduck_arrow_copy(&r, (idx_t[]){0}, 1, 3, NULL, 0) == UINT64_MAX);
     data.offset = 0;

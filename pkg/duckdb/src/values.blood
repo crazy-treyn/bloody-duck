@@ -22,6 +22,88 @@ pub fn HugeInt.to_bigint(x: HugeInt) -> std.bigint.BigInt {
     std.bigint.BigInt.from_i64(x.upper).shl(64).add(std.bigint.BigInt.from_u64(x.lower))
 }
 
+priv fn u128_digits(upper: u64, lower: u64) -> str {
+    if upper == 0 && lower == 0 { return "0" }
+    let hi = upper
+    let lo = lower
+    let rev = std.bytes.Bytes.with_capacity(40)
+    while hi != 0 || lo != 0 {
+        let q_hi = hi / 10
+        let r1 = hi % 10
+        let lo_hi = lo >> 32
+        let lo_lo = lo & 0xffffffffu64
+        let mid = (r1 << 32) | lo_hi
+        let q_mid = mid / 10
+        let r2 = mid % 10
+        let low = (r2 << 32) | lo_lo
+        let q_low = low / 10
+        let rem = low % 10
+        hi = q_hi
+        lo = (q_mid << 32) | q_low
+        rev.push_byte((48u64 + rem).to_u8())
+    }
+    let out = std.bytes.Bytes.with_capacity(rev.len())
+    let i = rev.len()
+    while i > 0 {
+        i -= 1
+        out.push_byte(rev.view_of()[i])
+    }
+    out.to_str() ?? "0"
+}
+
+priv fn hugeint_abs_parts(x: HugeInt) -> (bool, u64, u64) {
+    if x.upper >= 0 { return (false, x.upper.to_u64(), x.lower) }
+    let mag_lo = if x.lower == 0 { 0u64 } else { (std.u64.MAX - x.lower) + 1 }
+    let mag_hi = if x.lower == 0 { (std.u64.MAX - x.upper.to_u64()) + 1 } else { std.u64.MAX - x.upper.to_u64() }
+    (true, mag_hi, mag_lo)
+}
+
+/// Format an exact signed 128-bit integer in base 10 without floating-point loss.
+pub fn HugeInt.to_exact_text(x: HugeInt) -> str {
+    let (neg, hi, lo) = hugeint_abs_parts(x)
+    let digits = u128_digits(hi, lo)
+    if neg { "-$digits" } else { digits }
+}
+
+priv fn format_decimal_exact(unscaled: HugeInt, scale: u8) -> str {
+    let (neg, hi, lo) = hugeint_abs_parts(unscaled)
+    let digits = u128_digits(hi, lo)
+    let s = scale.to_u64()
+    let out = std.bytes.Bytes.with_capacity(digits.len() + s + 3)
+    if neg { out.push_byte(45) } // '-'
+    if s == 0 {
+        out.push_str(digits)
+    } else if digits.len() <= s {
+        out.push_str("0.")
+        for _ in 0..(s - digits.len()) { out.push_byte(48) }
+        out.push_str(digits)
+    } else {
+        let split = digits.len() - s
+        out.push_str(digits[0..split])
+        out.push_byte(46) // '.'
+        out.push_str(digits[split..digits.len()])
+    }
+    out.to_str() ?? "0"
+}
+
+/// Format an exact numeric or text value to base-10 text without floating-point
+/// rounding. Preserves trailing fractional zeros on `Decimal` (e.g. `"42.00"`,
+/// `"0.0000"`). Returns `.None` for `Null`, binary, temporal, float, or composite
+/// variants where a single canonical text representation depends on the caller.
+pub fn Value.to_exact_text(value: Value) -> Option<str> {
+    match value {
+        .Bool(b) => .Some(if b { "true" } else { "false" })
+        .Int(i) => .Some("$i")
+        .UInt(u) => .Some("$u")
+        .Text(s) => .Some(s.clone())
+        .Bit(b) => .Some(b.clone())
+        .HugeInt(x) => .Some(x.to_exact_text())
+        .UHugeInt { upper, lower } => .Some(u128_digits(upper, lower))
+        .Decimal { unscaled, scale, .. } => .Some(format_decimal_exact(unscaled, scale))
+        _ => .None
+    }
+}
+
 /// Owned result cell or bound parameter. Date is days from 1970-01-01.
 /// Time and Timestamp count microseconds from midnight and the Unix epoch.
 /// S, Ms and Ns variants keep their source resolution. UUID words follow
