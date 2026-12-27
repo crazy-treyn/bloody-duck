@@ -1,4 +1,27 @@
-# Verify a release
+# Releasing Bloody Duck
+
+## Cut a release (`vX.Y.Z`)
+
+Cutting a new release takes two steps: bump the version on `master`, then dispatch the [release workflow](.github/workflows/release.yml).
+
+1. **Bump versions and update `CHANGELOG.md`:**
+   ```sh
+   python3 scripts/bump-version.py X.Y.Z
+   # Edit CHANGELOG.md to describe the release under ## [X.Y.Z]
+   python3 scripts/bump-version.py --check X.Y.Z
+   git add -A && git commit -m "Release vX.Y.Z" && git push origin master
+   ```
+   *(Only if upgrading DuckDB itself: update the vendored headers/notices and DuckDB SHA-256 checksums in `README.md`, `SKILL.md`, `examples/quickstart/README.md`, and `scripts/with-duckdb.{sh,ps1}` first.)*
+
+2. **Run the automated release workflow:**
+   ```sh
+   # Normal release (reuses the verified Windows /MD archive from the previous release):
+   gh workflow run release.yml -f version=X.Y.Z
+
+   # DuckDB engine upgrade (rebuilds Windows /MD static libraries from source):
+   gh workflow run release.yml -f version=X.Y.Z -f rebuild_windows_engine=true
+   ```
+   The workflow verifies all version pins and `CHANGELOG.md`, runs the full native suite on Ubuntu 24.04, macOS 15, and Windows Server 2025, builds `bloody-duck-X.Y.Z-browser.zip`, runs Playwright on Chromium, Firefox, and WebKit, generates `SHA256SUMS`, and creates a **Draft GitHub Release** (`vX.Y.Z`) with all verified assets attached. Review the draft and click **Publish release** (or pass `-f draft=false` to publish immediately).
 
 ## Pull request checks
 

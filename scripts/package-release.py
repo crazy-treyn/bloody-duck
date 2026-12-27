@@ -17,7 +17,7 @@ NAME = f"bloody-duck-{VERSION}"
 # Require a complete checkout, even when packaging before the first Git commit.
 REQUIRED = {
     ".": ".gitattributes .gitignore README.md RELEASING.md SECURITY.md CONTRIBUTING.md CHANGELOG.md LICENSE workspace.blood package.lock",
-    ".github/workflows": "browser.yml native.yml",
+    ".github/workflows": "browser.yml native.yml release.yml",
     "assets": "icon.svg",
     "bench": "README.md compare.py lookup.go lookup.rs lookup-ns.json compile.py main.blood native.c package.blood run.sh streaming.py tpch.blood tpch.go tpch.py tpch.rs tpch-ns.json workloads.blood workloads.sh",
     "docs": (
@@ -47,7 +47,7 @@ REQUIRED = {
     "research": "architecture.md",
     "research/probe": ".gitignore lib.blood package.blood reference.c run.sh",
     "scripts": (
-        "build-native.py build-windows-engine.ps1 check-abi.py measure-size.sh "
+        "build-native.py build-windows-engine.ps1 bump-version.py check-abi.py measure-size.sh "
         "package-release.py ci-linux.sh test-cache.sh "
         "test-consumer.sh test-docs.sh test-engine-tsan.sh test-native.sh test-ownership.sh test.sh verify-release.sh "
         "shared-clang static-clang windows-clang.c with-duckdb.ps1 with-duckdb.sh"

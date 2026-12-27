@@ -1,0 +1,294 @@
+name: Cut Bloody Duck release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: SemVer release version without leading v (e.g. 0.1.1)
+        type: string
+        required: true
+      reuse_windows_from:
+        description: Existing release tag to reuse duckdb-*-windows-x64-md.tar.gz from (ignored if rebuild_windows_engine is true)
+        type: string
+        default: v0.1.0
+      rebuild_windows_engine:
+        description: Rebuild DuckDB Windows /MD static libraries from source (only needed when upgrading DuckDB)
+        type: boolean
+        default: false
+      draft:
+        description: Create as a Draft GitHub Release for review before publishing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Validate release version and tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      commit: ${{ steps.check.outputs.commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify version pins, CHANGELOG, and tag availability
+        id: check
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/master" ]]; then
+            echo "Releases must be cut from master (got $GITHUB_REF)" >&2
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid SemVer version: $VERSION" >&2
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+            echo "Tag v$VERSION already exists" >&2
+            exit 1
+          fi
+          python3 scripts/bump-version.py --check "$VERSION"
+          ./scripts/package-release.py "$RUNNER_TEMP/src"
+          (cd "$RUNNER_TEMP/src" && sha256sum --check "bloody-duck-$VERSION.tar.gz.sha256")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  windows-engine:
+    name: Prepare Windows /MD DuckDB archive
+    needs: preflight
+    runs-on: ${{ inputs.rebuild_windows_engine && 'windows-2022' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Reuse verified Windows /MD archive from previous release
+        if: ${{ !inputs.rebuild_windows_engine }}
+        env:
+          REUSE_TAG: ${{ inputs.reuse_windows_from }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/win-md
+          gh release download "$REUSE_TAG" -R "$GITHUB_REPOSITORY" \
+            -p 'duckdb-*-windows-x64-md.tar.gz' -p 'SHA256SUMS' -D build/win-md
+          (cd build/win-md && grep 'windows-x64-md\.tar\.gz$' SHA256SUMS | sha256sum --check)
+      - name: Rebuild static DuckDB for Blood's Windows /MD runtime
+        if: ${{ inputs.rebuild_windows_engine }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ tools required' }
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          ./scripts/build-windows-engine.ps1
+          New-Item -ItemType Directory -Force build/win-md | Out-Null
+          Move-Item build/duckdb-*-windows-x64-md.tar.gz build/win-md/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-md-archive
+          path: build/win-md/duckdb-*-windows-x64-md.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  native:
+    name: Verify native (${{ matrix.runner }})
+    needs: [preflight, windows-engine]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install pinned Blood on Linux or macOS
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -sm)" in
+            'Linux x86_64')
+              host=linux-x86_64
+              sha=e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
+              check=(sha256sum)
+              ;;
+            'Darwin arm64')
+              host=macos-arm64
+              sha=092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7
+              check=(shasum -a 256)
+              ;;
+            *) echo 'Unsupported native host' >&2; exit 1 ;;
+          esac
+          dest="$RUNNER_TEMP/blood"
+          mkdir "$dest"
+          curl --proto '=https' -fsSL --retry 3 -o "$dest/compiler.tar.gz" \
+            "https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-$host.tar.gz"
+          echo "$sha  $dest/compiler.tar.gz" | "${check[@]}" -c -
+          tar -xzf "$dest/compiler.tar.gz" -C "$dest"
+          "$dest/blood" --version
+          echo "$dest" >> "$GITHUB_PATH"
+      - name: Test Linux native suite and external install
+        if: runner.os == 'Linux'
+        run: ./scripts/ci-linux.sh
+      - name: Test Apple Silicon native suite and external install
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          python3 scripts/build-native.py
+          DUCKDB_LIB_DIR="$(./scripts/with-duckdb.sh --lib-dir)" python3 tests/installation.py
+      - name: Download prepared Windows /MD archive
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-md-archive
+          path: build/win-md
+      - name: Test Windows native suite and external install
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ tools required' }
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $zip = 'blood-0.0.24-windows-x86_64.zip'
+          $archive = Join-Path $env:RUNNER_TEMP $zip
+          $install = Join-Path $env:RUNNER_TEMP 'install.ps1'
+          $dest = Join-Path $env:RUNNER_TEMP 'blood'
+          $sha = '4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2'
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v0.0.24/$zip" -OutFile $archive -MaximumRetryCount 3
+          Invoke-WebRequest 'https://raw.githubusercontent.com/anomalyco/blood/41b020de0f8213cccfbd1d538d937ca0eb4b9c1a/tools/install/install.ps1' -OutFile $install -MaximumRetryCount 3
+          if ((Get-FileHash $install).Hash -ne 'd9d321a1b85fa34f6dd2ba8ebcf2ab4229d657381c043e84cebd7d6b281574df') { throw 'Installer checksum mismatch' }
+          if ((Get-FileHash $archive).Hash -ne $sha) { throw 'Compiler checksum mismatch' }
+          $checks = Join-Path $env:RUNNER_TEMP 'SHA256SUMS.txt'
+          "$sha  $zip" | Set-Content -Encoding ascii -Path $checks
+          pwsh -NoProfile -File $install -ArchivePath $archive -ChecksumsPath $checks -InstallRoot $dest -NoPathUpdate -SkipDoctor
+          if ($LASTEXITCODE -ne 0) { throw 'Blood installation failed' }
+          $env:PATH = "$dest\bin;C:\Program Files\LLVM\bin;$env:PATH"
+          python scripts/build-native.py
+          if ($LASTEXITCODE -ne 0) { throw 'Build or validation failed' }
+          & ./tests/windows-install.ps1
+          $winArchive = (Get-ChildItem build/win-md/duckdb-*-windows-x64-md.tar.gz | Select-Object -First 1).FullName
+          $winLibDir = Join-Path $env:RUNNER_TEMP 'duckdb-win-md'
+          New-Item -ItemType Directory -Force $winLibDir | Out-Null
+          tar.exe -xzf $winArchive -C $winLibDir
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to extract Windows /MD archive' }
+          $env:DUCKDB_LIB_DIR = $winLibDir
+          python tests/installation.py
+          if ($LASTEXITCODE -ne 0) { throw 'External installation failed' }
+
+  browser:
+    name: Build and verify browser ZIP
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e4815b5ff11cda4a541946976a4d75be8ad3aa034198628327e1e251067d79e
+      BLOOD_NO_VERDICT_CACHE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install the pinned Blood compiler
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/blood"
+          mkdir "$dest"
+          curl --proto '=https' -fsSL --retry 3 -o "$dest/compiler.tar.gz" \
+            'https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz'
+          echo 'e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94  compiler.tar.gz' | (cd "$dest" && sha256sum -c -)
+          tar -xzf "$dest/compiler.tar.gz" -C "$dest"
+          echo "$dest" >> "$GITHUB_PATH"
+      - name: Build and verify browser bundle
+        working-directory: web
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          blood pkg fetch
+          blood test --release
+          blood check
+          blood lint
+          npm run test:node
+          npm run package -- "$GITHUB_SHA"
+          npm run test:install
+          cd ../build
+          sha256sum -c bloody-duck-*-browser.zip.sha256
+      - name: Verify Chromium, Firefox and WebKit without network access
+        run: |
+          docker run --rm --network none --shm-size=1g \
+            -v "$PWD/web:/project/web:ro" -v "$PWD/build/web:/project/build/web:ro" \
+            -e DUCKDB_WEB_SITE=/project/build/web/installed -w /project/web \
+            "$PLAYWRIGHT" node checks/suite.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: browser-zip
+          path: build/bloody-duck-*-browser.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Create GitHub Release
+    needs: [preflight, windows-engine, native, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-zip
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-md-archive
+          path: dist
+      - name: Generate SHA256SUMS and create GitHub Release
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+          DRAFT: ${{ inputs.draft }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum bloody-duck-*.zip duckdb-*-windows-x64-md.tar.gz > SHA256SUMS)
+          cat dist/SHA256SUMS
+          python3 scripts/bump-version.py --notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+          flags=()
+          if [[ "$DRAFT" == "true" ]]; then
+            flags+=(--draft)
+          fi
+          gh release create "v$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$COMMIT" \
+            --title "Bloody Duck v$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "${flags[@]}" \
+            dist/bloody-duck-*.zip \
+            dist/duckdb-*-windows-x64-md.tar.gz \
+            dist/SHA256SUMS
