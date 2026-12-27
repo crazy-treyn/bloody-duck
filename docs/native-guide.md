@@ -530,17 +530,39 @@ test "native guide: validate strict integer cents before writing Parquet" {
 
 ### Reject malformed CSV with a known layout
 
-DuckDB can infer a dialect that treats double quotes as ordinary text, even with `strict_mode=true`. If a feed promises quoted fields, specify its dialect and columns. The same query below reads an embedded comma and escaped quotes, then rejects a missing closing quote.
+DuckDB can infer a dialect that treats double quotes as ordinary text, even with `strict_mode=true`. Specify the dialect and column types for a known feed.
+
+Explicit `columns` assign values by position. A swapped or duplicate header can silently put data in the wrong column. For a file that stays unchanged during import, read the first record as text with `header=false` and check its names in order before reading the typed rows.
 
 ```blood
-test "native guide: explicit CSV dialect accepts punctuation and rejects truncation" {
+priv fn csv_header_is_id_note(conn: duckdb.Connection, path: str) -> bool needs { duckdb.Engine } fails { duckdb.Error } {
+    let probe = """
+        SELECT first, second FROM read_csv(?, auto_detect=false, header=false,
+            delim=',', quote='"', escape='"', strict_mode=true,
+            columns={'first': 'VARCHAR', 'second': 'VARCHAR'}) LIMIT 1
+        """
+    let rows = conn.query(probe, [.Text(path.clone())])?
+    if rows.rows.len() != 1 { return false }
+    if rows.rows[0][0] is .Text(first) && rows.rows[0][1] is .Text(second) {
+        return first == "id" && second == "note"
+    }
+    false
+}
+
+test "native guide: explicit CSV header and dialect checks reject wrong names and truncation" {
     provide { duckdb.Engine, std.sys.SystemEnv, std.sys.SystemFs } {
         let tmp = std.r#test.TempDir.with_prefix("duckdb-native-csv")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let folder = std.r#test.TempDir.path(tmp)
         let valid_path = std.path.join(folder, "valid.csv")
+        let header_only_path = std.path.join(folder, "header-only.csv")
+        let wrong_path = std.path.join(folder, "wrong.csv")
+        let duplicate_path = std.path.join(folder, "duplicate.csv")
         let broken_path = std.path.join(folder, "broken.csv")
         std.sys.write_text(valid_path, "id,note\n1,\"hello, world\"\n2,\"it's \"\"fine\"\"\"\n")?
+        std.sys.write_text(header_only_path, "id,note\n")?
+        std.sys.write_text(wrong_path, "note,id\n1,\"hello, world\"\n")?
+        std.sys.write_text(duplicate_path, "id,id\n1,\"hello, world\"\n")?
         std.sys.write_text(broken_path, "id,note\n1,\"truncated\n")?
 
         let db = duckdb.open_memory()?
@@ -548,16 +570,24 @@ test "native guide: explicit CSV dialect accepts punctuation and rejects truncat
         let conn = db.connect()?
         defer duckdb.Connection.close(move conn)
 
-        let query = """
+        let read = """
             SELECT note FROM read_csv(?, auto_detect=false, header=true,
                 delim=',', quote='"', escape='"', strict_mode=true,
                 columns={'id': 'BIGINT', 'note': 'VARCHAR'}) ORDER BY id
             """
-        let rows = conn.query(query, [.Text(valid_path.clone())])?
+
+        assert csv_header_is_id_note(conn, valid_path)?
+        assert csv_header_is_id_note(conn, header_only_path)?
+        assert !csv_header_is_id_note(conn, wrong_path)?
+        assert !csv_header_is_id_note(conn, duplicate_path)?
+
+        let rows = conn.query(read, [.Text(valid_path.clone())])?
         assert rows.rows.len() == 2
         if rows.rows[0][0] is .Text(a) { assert a == "hello, world" } else { assert false }
         if rows.rows[1][0] is .Text(b) { assert b == "it's \"fine\"" } else { assert false }
-        assert (try conn.query(query, [.Text(broken_path.clone())])) is .Err(_)
+        let header_only = conn.query(read, [.Text(header_only_path.clone())])?
+        assert header_only.rows.len() == 0
+        assert (try conn.query(read, [.Text(broken_path.clone())])) is .Err(_)
     }
 }
 ```
