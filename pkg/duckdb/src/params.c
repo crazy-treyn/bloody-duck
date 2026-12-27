@@ -403,23 +403,6 @@ int32_t bloodduck_bind_null(duckdb_v2_factory_handle factory, duckdb_v2_value_ha
     return code;
 }
 
-// Names arrive as a contiguous sequence of nonempty NUL-terminated strings.
-// Views remain borrowed only until DuckDB has copied its parameter map.
-static bool identifier_views(const uint8_t *names, size_t length, duckdb_v2_identifier_t *views, size_t count) {
-    if (!count) return length == 0;
-    if (!names || !views) return false;
-    size_t offset = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (offset >= length) return false;
-        const uint8_t *start = names + offset;
-        const uint8_t *end = memchr(start, 0, length - offset);
-        if (!end || end == start) return false;
-        views[i] = (duckdb_v2_identifier_t){(const char *)start, (idx_t)(end - start)};
-        offset += views[i].len + 1;
-    }
-    return offset == length;
-}
-
 int32_t bloodduck_run_named(duckdb_v2_prepared_statement_handle statement,
                             const uint8_t *names, size_t length,
                             const duckdb_v2_value_handle *values, size_t count,
@@ -427,7 +410,7 @@ int32_t bloodduck_run_named(duckdb_v2_prepared_statement_handle statement,
     duckdb_v2_identifier_t *views = count ? calloc(count, sizeof(*views)) : NULL;
     if (count && !views) return -1;
     int32_t code = -2;
-    if (identifier_views(names, length, views, count))
+    if (bloodduck_identifier_views(names, length, views, count))
         code = duckdb_v2_prepared_statement_execute(statement, views, values, count, out, err);
     free(views);
     return code;
@@ -439,7 +422,7 @@ int32_t bloodduck_bind_struct(duckdb_v2_factory_handle factory, const uint8_t *n
     duckdb_v2_identifier_t *views = count ? calloc(count, sizeof(*views)) : NULL;
     if (count && !views) return -1;
     int32_t code = -2;
-    if (identifier_views(names, length, views, count))
+    if (bloodduck_identifier_views(names, length, views, count))
         code = duckdb_v2_value_create_struct(factory, views, values, count, out, err);
     free(views);
     return code;

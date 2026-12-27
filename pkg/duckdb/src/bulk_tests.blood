@@ -368,6 +368,17 @@ test "insert_columns_into targets schema and catalog and reset reuses batches" {
         assert conn.insert_columns_into(TableRef { catalog: "ambig", schema: "main", table: "orders" }, ["id", "note"], mut batch)? == 1
         assert conn.scalar_i64("SELECT count(*) FROM ambig.main.orders")? == 1
 
+        // Schema-only TableRef must also resist user-defined current_catalog() macro shadowing,
+        // and validate table/schema identifiers locally before issuing any SQL.
+        conn.exec_script("ATTACH ':memory:' AS second; CREATE SCHEMA second.raw; CREATE TABLE second.raw.orders(id BIGINT, note VARCHAR); USE second; CREATE MACRO current_catalog() AS 'memory'")?
+        batch.reset()?
+        batch.write_i64(0, [10])?
+        batch.write_text(1, ["shadow"])?
+        assert (try conn.insert_columns_into(TableRef { schema: "raw", table: "" }, ["id", "note"], mut batch)) is .Err(e) && e.message.contains("nonempty identifier")
+        assert conn.insert_columns_into(TableRef { schema: "raw", table: "orders" }, ["id", "note"], mut batch)? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM second.raw.orders")? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM memory.raw.orders")? == 5
+
         // Read-only database rejects bulk inserts cleanly.
         let tmp = std.r#test.TempDir.with_prefix("duckdb-bulk-ro")?
         defer std.r#test.TempDir.close_quiet(move tmp)

@@ -294,10 +294,12 @@ test "security defaults, bounded async_threads and advanced config options" {
             let bad_csv = std.path.join(bad_dir, "bad.csv")
             std.sys.write_text(ok_csv, "v\n1\n")?
             std.sys.write_text(bad_csv, "v\n2\n")?
-            match move (try open_with(":memory:", Config { threads: 1, allowed_directories: [""], external_access: false })) {
+            let bad_db = std.path.join(bad_dir, "should_not_exist.duckdb")
+            match move (try open_with(bad_db, Config { threads: 1, allowed_directories: [""], external_access: false })) {
                 .Ok(d) => { Database.close(move d); assert false }
                 .Err(e) => assert e.kind() == .Usage,
             }
+            assert !std.sys.Fs.exists(bad_db)?
             let db = open_with(":memory:", Config { threads: 1, allowed_directories: [ok_dir.clone()], external_access: false })?
             defer Database.close(move db)
             let conn = db.connect()?
@@ -306,7 +308,10 @@ test "security defaults, bounded async_threads and advanced config options" {
             assert (try conn.scalar_i64_params("SELECT v FROM read_csv(?)", [.Text(bad_csv.clone())])) is .Err(_)
         }
         {
-            // Combining allowed_directories + external_access=false + disabled_filesystems must succeed.
+            // Combining allowed_directories + external_access=false + disabled_filesystems must succeed,
+            // and LocalFileSystem disablement overrides allowed_directories.
+            let probe_csv = std.path.join(root_dir, "probe.csv")
+            std.sys.write_text(probe_csv, "v\n1\n")?
             let db = open_with(":memory:", Config {
                 threads: 1,
                 allowed_directories: [root_dir.clone()],
@@ -316,7 +321,7 @@ test "security defaults, bounded async_threads and advanced config options" {
             defer Database.close(move db)
             let conn = db.connect()?
             defer Connection.close(move conn)
-            assert (try conn.exec("SELECT * FROM read_csv('/etc/hosts')")) is .Err(e) && e.kind() == .Permission
+            assert (try conn.scalar_i64_params("SELECT v FROM read_csv(?)", [.Text(probe_csv.clone())])) is .Err(e) && e.kind() == .Permission
         }
     }
 }

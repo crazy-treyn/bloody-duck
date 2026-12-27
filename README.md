@@ -45,7 +45,7 @@ blood pkg add github:crazy-treyn/bloody-duck@v0.1.2 --path pkg/duckdb --allow-ff
 
 2. **Download DuckDB v2.0.1 static libraries** (once per machine) and set `LIBRARY_PATH` (or `LIB` on Windows):
 
-**Linux x86-64** (AVX2, glibc, Clang 16+, libstdc++ headers)
+**Linux x86-64** (x86-64-v3 / AVX2, glibc, Clang 18+, libstdc++ headers)
 
 ```sh
 mkdir -p ~/.cache/duckdb-v2.0.1
@@ -65,7 +65,7 @@ tar -xzf /tmp/duckdb.tar.gz -C ~/Library/Caches/duckdb-v2.0.1
 export LIBRARY_PATH="$HOME/Library/Caches/duckdb-v2.0.1"
 ```
 
-**Windows x64** (AVX2, Clang 16+, LLD, Visual Studio C++ Build Tools + Windows SDK, x64 Developer PowerShell)
+**Windows x64** (x86-64-v3 / AVX2, Clang 16+, LLD, Visual Studio C++ Build Tools + Windows SDK, x64 Developer PowerShell)
 
 ```powershell
 $dir = "$env:LOCALAPPDATA\duckdb-v2.0.1-md"
@@ -167,9 +167,9 @@ Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25),
 
 | Target | Build requirements |
 | --- | --- |
-| Linux x86-64 with AVX2 | Clang 16+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock` and binutils |
+| Linux x86-64 (x86-64-v3 / AVX2) | Clang 18+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock` and binutils |
 | macOS 15+ on Apple Silicon | Xcode Command Line Tools and an ARM64 terminal |
-| Windows x64 with AVX2 | LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK. Tested in CI on Windows Server only; Windows 10/11 desktop is not yet verified. Blood's [Windows support](https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-bootstrap.md) is experimental. |
+| Windows x64 (x86-64-v3 / AVX2) | LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK. Tested in CI on Windows Server only; Windows 10/11 desktop is not yet verified. Blood's [Windows support](https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-bootstrap.md) is experimental. |
 
 ### Linux and macOS
 

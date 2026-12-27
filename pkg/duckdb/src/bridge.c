@@ -9,12 +9,15 @@
 
 #if defined(__linux__) && defined(__x86_64__)
 #include <unistd.h>
+#if (defined(__clang__) && __clang_major__ < 18) || (!defined(__clang__) && defined(__GNUC__) && __GNUC__ < 11)
+#error "Bloody Duck on Linux x86-64 requires Clang 18+ or GCC 11+ for full x86-64-v3 CPU detection."
+#endif
 // Official DuckDB v2.0.1 x86-64 static archives compile with -march=x86-64-v3
 // and execute AVX2/BMI instructions inside C++ .init_array static constructors
 // before main(). Check x86-64-v3 support in .preinit_array for executables
 // (and high-priority constructor for -fPIC DSOs, where GNU ld forbids
 // .preinit_array), using compiler builtins rather than GNU inline asm so strict
-// FFI builds succeed and non-AVX2 hosts fail cleanly instead of SIGILL.
+// FFI builds succeed and non-v3 hosts fail cleanly instead of SIGILL.
 #if defined(__PIC__) && !defined(__PIE__)
 __attribute__((constructor(101), target("no-avx,no-avx2,no-fma,no-bmi,no-bmi2,no-f16c,no-lzcnt,no-movbe")))
 #else
@@ -22,15 +25,7 @@ __attribute__((target("no-avx,no-avx2,no-fma,no-bmi,no-bmi2,no-f16c,no-lzcnt,no-
 #endif
 static void bloodduck_check_x86_64_v3(void) {
     __builtin_cpu_init();
-#if (defined(__clang__) && __clang_major__ >= 18) || (!defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 11)
     if (__builtin_cpu_supports("x86-64-v3")) return;
-#else
-    if (__builtin_cpu_supports("sse3") && __builtin_cpu_supports("ssse3") &&
-        __builtin_cpu_supports("sse4.1") && __builtin_cpu_supports("sse4.2") &&
-        __builtin_cpu_supports("popcnt") && __builtin_cpu_supports("avx") &&
-        __builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi") &&
-        __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("fma")) return;
-#endif
     static const char msg[] =
         "Bloody Duck requires an x86-64-v3 CPU (AVX2, BMI1, BMI2, FMA, F16C, LZCNT, MOVBE, OSXSAVE).\n";
     ssize_t unused = write(2, msg, sizeof(msg) - 1);

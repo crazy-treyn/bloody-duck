@@ -650,10 +650,11 @@ test "closing a stopped cursor or arrow stream does not interrupt a newer query"
     }
 }
 
-priv fn hold_checkout(pool: Pool, held: std.sync.Atomic<bool>) -> i64 needs { Engine, std.tasks.Tasks } fails { Error } {
+priv fn hold_checkout(pool: Pool, held: std.sync.Atomic<bool>, release: std.sync.Atomic<bool>)
+    -> i64 needs { Engine, std.tasks.Tasks } fails { Error } {
     pool.with { mut c: Connection =>
         held.store(true, .SeqCst)
-        pause(60)
+        while !release.load(.SeqCst) { pause(1) }
         c.scalar_i64("SELECT 7::BIGINT")?
     }?
 }
@@ -677,19 +678,24 @@ test "pool open_with, open_read_only and shutdown_and_wait" {
             c.exec_script("CREATE TABLE t(v BIGINT); INSERT INTO t VALUES (42)")?
         }?
         let held = std.sync.Atomic.new<bool>(false)
+        let release = std.sync.Atomic.new<bool>(false)
         let cancel_code = std.sync.Atomic.new<i32>(0)
         let v = scope {
-            let t = fork { hold_checkout(pool, held)? }
+            let t = fork { hold_checkout(pool, held, release)? }
             while !held.load(.SeqCst) { pause(1) }
-            // Cancelling shutdown_and_wait before the checkout finishes reports CANCELLED.
+            // Cancelling shutdown_and_wait before the checkout finishes reports CANCELLED
+            // while the worker checkout is still visibly active.
             let timed = try { with_timeout(std.time.nanos(5000000)) { cancel_code.store(shutdown_wait_code(pool), .SeqCst) } }
             assert timed is .Err(_)
             assert cancel_code.load(.SeqCst) == CANCELLED
-            // Waiting without cancellation drains cleanly to zero in-use checkouts.
+            assert pool.stats().in_use == 1
+            // Release the checkout and verify shutdown_and_wait drains BEFORE joining t.
+            release.store(true, .SeqCst)
             let wait_res = try pool.shutdown_and_wait()
+            let in_use_after_wait = pool.stats().in_use
             let joined = std.tasks.Task.join(move t)
             wait_res?
-            assert pool.stats().in_use == 0
+            assert in_use_after_wait == 0
             joined?
         }
         assert v == 7

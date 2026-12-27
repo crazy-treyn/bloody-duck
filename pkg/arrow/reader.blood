@@ -191,10 +191,21 @@ priv fn read_child(s: duckdb.ArrowStream, path: [u64], index: u64, dt: arrow.Dat
     column(s, child.view_of(), dt, s.length(child.view_of())?)?
 }
 
+priv fn copy_slice(src: [u8]) -> std.bytes.Bytes {
+    if src.len == 0 { return std.bytes.Bytes.new() }
+    let out = std.bytes.Bytes.with_capacity(src.len)
+    out.push_bytes(src)
+    out
+}
+
 priv fn column(s: duckdb.ArrowStream, path: [u64], dt: arrow.DataType, n: u64) -> arrow.Array
     needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
     if dt is .Null { return .Null(arrow.NullArray.new(n)) }
-    let valid = s.copy_path(path, .Validity)?
+    // Copy validity, values/offsets, and payload in one validated FFI visit
+    // instead of repeating full offset and dictionary scans across copy_path calls.
+    let (valid, raw, payload) = s.with_buffers(path) { v: [u8], o: [u8], d: [u8] =>
+        (copy_slice(v), copy_slice(o), copy_slice(d))
+    }?
     let nulls = if valid.is_empty() {
         arrow.NullBuffer.none(n)
     } else {
@@ -213,7 +224,6 @@ priv fn column(s: duckdb.ArrowStream, path: [u64], dt: arrow.DataType, n: u64) -
         let values = read_child(s, path, 0, item.view().data_type)?
         return .FixedSizeList(arrow.FixedSizeListArray.from_parts(item.view().to_owned(), list_size, move values, move nulls, 0, n)?)
     }
-    let raw = s.copy_path(path, .Values)?
     let values = if dt is .Decimal128 { .. } {
         decimal_values(move raw, n)?
     } else { arrow.Buffer.from_bytes(move raw) }
@@ -236,7 +246,7 @@ priv fn column(s: duckdb.ArrowStream, path: [u64], dt: arrow.DataType, n: u64) -
         return .FixedSizeBinary(arrow.FixedSizeBinaryArray.from_parts(byte_width, move values, move nulls, 0, n)?)
     }
     if dt is .Utf8 | .LargeUtf8 | .Binary | .LargeBinary {
-        let data = arrow.Buffer.from_bytes(s.copy_path(path, .Data)?)
+        let data = arrow.Buffer.from_bytes(move payload)
         return .Binary(arrow.BinaryArray.from_parts(binary_kind(dt)?, move values, move data, move nulls, 0, n)?)
     }
     let p = arrow.PrimitiveArray.from_parts(dt.clone(), move values, move nulls, 0, n)?

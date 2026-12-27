@@ -44,7 +44,7 @@ Key session rule: `duckdb.sql.Memory` and `duckdb.sql.Open(path)` open their own
 | `append(conn: duckdb.Connection, table: str, batch: arrow.RecordBatch) -> u64` | `duckdb.Engine` / `duckdb.Error` | Borrows `batch` and executes one atomic `INSERT` matching columns **by name**. Empty batches still validate destination table, columns, and write permissions before returning `0`. |
 | `append_into(conn: duckdb.Connection, target: duckdb.TableRef, batch: arrow.RecordBatch) -> u64` | `duckdb.Engine` / `duckdb.Error` | Same atomic `INSERT`, targeting a schema- or catalog-qualified table (`"catalog"."schema"."table"`). |
 
-After any failed batch, `next_view` and `next_batch` fail with `"Arrow reader cannot resume after a failed batch"` until the reader is closed.
+After any failed batch or sink error, `next_view`, `next_batch`, and `write_ipc_stream` fail with `"Arrow reader cannot resume after a failed batch"` until the reader is closed.
 
 ### Supported layouts, temporal rules, and limits
 

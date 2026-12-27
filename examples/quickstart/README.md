@@ -5,9 +5,9 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
 ## Steps
 
 1. Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Git and the platform compiler:
-   - **Linux x86-64** with AVX2, glibc: Clang 16+ and the libstdc++ development files.
+   - **Linux x86-64** (x86-64-v3 / AVX2, glibc): Clang 18+ and the libstdc++ development files.
    - **macOS 15+ on Apple Silicon**: the Xcode Command Line Tools.
-   - **Windows x64** with AVX2: LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK, in an x64 Developer PowerShell. Blood's Windows support is experimental.
+   - **Windows x64** (x86-64-v3 / AVX2): LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK, in an x64 Developer PowerShell. Blood's Windows support is experimental.
 
 2. Create a project. `blood new quickstart` creates `main.blood` in the package root.
 
