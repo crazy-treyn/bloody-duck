@@ -52,8 +52,13 @@ priv fn invalid(message: str) -> Error {
 
 priv fn checked(code: i32, mut err: u64) needs { Engine } fails { Error } {
     if code == 0 { return }
-    if code == -5 && err == 0 { fail invalid("Expected DuckDB v2.0.1. Check the linked library.") }
-    if err == 0 { fail Error { code, message: "DuckDB call failed ($code)" } }
+    if err == 0 {
+        if code == -5 { fail invalid("Expected DuckDB v2.0.1. Check the linked library.") }
+        if code == -3 { fail invalid("Could not register core functions") }
+        if code == -9 { fail invalid("Could not register JSON") }
+        if code == -10 { fail invalid("Could not register Parquet") }
+        fail Error { code, message: "DuckDB call failed ($code)" }
+    }
     defer { let _ = Engine.free_error(mut err) }
     let buf = std.bytes.Bytes.new()
     let n = Engine.message(err, mut buf.slice_mut(0, 0))

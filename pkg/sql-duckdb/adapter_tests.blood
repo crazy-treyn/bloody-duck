@@ -273,3 +273,16 @@ test "DuckDB distinguishes PRAGMA settings from expanding pragma statements" {
         assert (try sql.exec("PRAGMA version", [])) is .Err(sql.Error.Usage)
     }
 }
+
+test "JSON and Parquet extensions work directly inside the SQL layer" {
+    provide { duckdb.Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("sql-duckdb-parquet")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "sales.parquet")
+        provide { duckdb.sql.Memory } {
+            assert sql"SELECT json_array_length('[1,2,3]')::BIGINT".scalar<i64>()? == 3
+            let _ = sql"COPY (SELECT 42::BIGINT AS x) TO ($path) (FORMAT PARQUET)".exec()?
+            assert sql"SELECT x FROM read_parquet($path)".scalar<i64>()? == 42
+        }
+    }
+}

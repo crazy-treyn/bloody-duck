@@ -22,7 +22,7 @@ Include the affected revision, impact, reproduction steps and relevant configura
 
 - `duckdb.Config.external_access` defaults to `true`, even for in-memory databases. Setting `external_access: false` sets `enable_external_access=false` and restricts engine file operations, but does not make arbitrary SQL safe.
 - `read_only: true` protects the initially attached database file against writes, but still permits temporary tables, file exports (`COPY ... TO`), and other attachments when `external_access` is `true`.
-- `autoinstall_extensions` defaults to `false`. Calling `duckdb.enable_json()` or `duckdb.enable_parquet()` registers statically linked extensions process-wide before the first database is opened.
+- `autoinstall_extensions` defaults to `false`. Statically linked `core_functions`, `json`, and `parquet` extensions are registered process-wide when the first database opens (no network downloads); `external_access: false` still blocks Parquet and JSON filesystem reads/writes while allowing in-memory JSON functions.
 - `memory_limit` limits DuckDB's buffer manager only; it does not cap total process memory or owned Blood allocations.
 - The native driver provides no network-service layer of its own, though SQL can access local files within the configured scope.
 

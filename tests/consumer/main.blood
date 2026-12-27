@@ -7,8 +7,6 @@ priv struct Totals {
 }
 
 priv fn export_sales() needs { duckdb.Engine } fails { duckdb.Error } {
-    duckdb.enable_json()?
-    duckdb.enable_parquet()?
     let db = duckdb.open_memory()?
     defer duckdb.Database.close(move db)
     let conn = db.connect()?

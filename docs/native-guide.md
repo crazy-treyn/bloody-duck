@@ -401,15 +401,15 @@ test "native guide: read chunks with each_chunk and Cursor" {
 
 ## Read and write Parquet, CSV, and JSON
 
-The native package ([pkg/duckdb/package.blood](../pkg/duckdb/package.blood)) statically links `core_functions_extension`, `parquet_extension`, and `json_extension`. No runtime downloads are required.
+The native package ([pkg/duckdb/package.blood](../pkg/duckdb/package.blood)) statically links `core_functions_extension`, `parquet_extension`, and `json_extension` and registers all three automatically when the first database opens. No runtime downloads or explicit registration calls are required.
 
 | Format | Registration | Write SQL (bind path as `?`) | Read SQL |
 | --- | --- | --- | --- |
-| Parquet | Call `duckdb.enable_parquet()?` before opening the first database. | `COPY ... TO (?) (FORMAT PARQUET)` | `read_parquet(?)` |
-| JSON | Call `duckdb.enable_json()?` before opening the first database. | `COPY ... TO (?) (FORMAT JSON)` | `read_json(?)`, `read_ndjson(?)` |
+| Parquet | Automatic on first open (no extra call needed). | `COPY ... TO (?) (FORMAT PARQUET)` | `read_parquet(?)` |
+| JSON | Automatic on first open (no extra call needed). | `COPY ... TO (?) (FORMAT JSON)` | `read_json(?)`, `read_ndjson(?)` |
 | CSV | Core function; no extra call needed. | `COPY ... TO (?) (FORMAT CSV, HEADER)` | `read_csv(?)` |
 
-Registration is process-wide and applies to databases opened afterward. Failure returns `"Could not register JSON"` or `"Could not register Parquet"`.
+`duckdb.enable_json()` and `duckdb.enable_parquet()` remain as deprecated, idempotent wrappers for existing callers. Failure during static registration returns `"Could not register JSON"` or `"Could not register Parquet"`.
 
 ### File access and paths
 
@@ -421,9 +421,6 @@ Registration is process-wide and applies to databases opened afterward. Failure 
 ```blood
 test "native guide: round-trip Parquet, CSV, and JSON files" {
     provide { duckdb.Engine, std.sys.SystemEnv, std.sys.SystemFs } {
-        duckdb.enable_json()?
-        duckdb.enable_parquet()?
-
         let tmp = std.r#test.TempDir.with_prefix("duckdb-native-formats")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let parquet_path = std.path.join(std.r#test.TempDir.path(tmp), "today's sales.parquet")
@@ -457,9 +454,6 @@ Declare the input types with `columns` so an unusual first record cannot change 
 ```blood
 test "native guide: read typed NDJSON and write Parquet" {
     provide { duckdb.Engine, std.sys.SystemEnv, std.sys.SystemFs } {
-        duckdb.enable_json()?
-        duckdb.enable_parquet()?
-
         let tmp = std.r#test.TempDir.with_prefix("duckdb-native-ndjson")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let folder = std.r#test.TempDir.path(tmp)
@@ -490,8 +484,6 @@ This import stages validated rows in a temporary table. A bad row fails the whol
 ```blood
 test "native guide: validate strict integer cents before writing Parquet" {
     provide { duckdb.Engine, std.sys.SystemEnv, std.sys.SystemFs } {
-        duckdb.enable_json()?
-        duckdb.enable_parquet()?
         let tmp = std.r#test.TempDir.with_prefix("duckdb-native-strict-cents")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let folder = std.r#test.TempDir.path(tmp)

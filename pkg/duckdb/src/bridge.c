@@ -16,6 +16,8 @@
 #include <string.h>
 
 extern int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor *);
+extern int32_t duckdb_extension_json_describe(duckdb_extension_descriptor *);
+extern int32_t duckdb_extension_parquet_describe(duckdb_extension_descriptor *);
 
 _Static_assert(DUCKDB_V2_STATEMENT_TYPE_TRANSACTION == 9 && DUCKDB_V2_STATEMENT_TYPE_EXPLAIN == 14 &&
                DUCKDB_V2_STATEMENT_TYPE_PRAGMA == 17, "Update statement_kind");
@@ -34,6 +36,8 @@ int32_t bloodduck_create(environment **out, duckdb_v2_error_info_handle *err) {
         code = duckdb_v2_library_version(&version, err);
         if (!code && (version.len != 6 || memcmp(version.ptr, "v2.0.1", 6))) code = -5;
         if (!code && duckdb_register_static_extension(duckdb_extension_core_functions_describe)) code = -3;
+        if (!code && duckdb_register_static_extension(duckdb_extension_json_describe)) code = -9;
+        if (!code && duckdb_register_static_extension(duckdb_extension_parquet_describe)) code = -10;
         if (!code) code = duckdb_v2_environment_create(&root.env, err);
     }
     if (!code) {

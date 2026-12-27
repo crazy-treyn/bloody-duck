@@ -1,11 +1,13 @@
 namespace duckdb
 
-/// Register JSON for subsequently opened instances. Call before opening the database.
+/// Deprecated: JSON is registered automatically when the first database opens.
+/// Kept as an idempotent wrapper for existing callers.
 pub fn enable_json() needs { Engine } fails { Error } {
     if Engine.register_json() != 0 { fail invalid("Could not register JSON") }
 }
 
-/// Register Parquet for subsequently opened instances. Call before opening the database.
+/// Deprecated: Parquet is registered automatically when the first database opens.
+/// Kept as an idempotent wrapper for existing callers.
 pub fn enable_parquet() needs { Engine } fails { Error } {
     if Engine.register_parquet() != 0 { fail invalid("Could not register Parquet") }
 }

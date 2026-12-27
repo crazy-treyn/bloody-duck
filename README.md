@@ -218,7 +218,7 @@ The wrappers download the [official DuckDB archives](https://github.com/duckdb/d
 
 **The native package embeds DuckDB in the executable.** Ship your app without a DuckDB DLL, shared library, server or package cache. Ordinary Blood builds still use the platform's system runtimes, including libstdc++ on Linux and the Microsoft Visual C++ runtime on Windows. The [source checkout](#build-from-source) also supports a fully static glibc build on Linux and a static Microsoft runtime build on Windows. Include the [client license](LICENSE), [DuckDB license](pkg/duckdb/src/duckdb/LICENSE) and [third-party notices](pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt) when distributing your application.
 
-Call `duckdb.enable_json()?` or `duckdb.enable_parquet()?` before opening the first database to use those extensions. Core functions, including `sum`, are always registered. By default the client disables automatic extension installation. DuckDB can still access files, even for an in-memory database. Keep SQL trusted, use bound parameters and consider `external_access: false`.
+Core functions, JSON, and Parquet are registered automatically when the first database opens—no extra extension calls or downloads are needed. By default the client disables automatic extension installation. DuckDB can still access files, even for an in-memory database. Keep SQL trusted, use bound parameters and consider `external_access: false`.
 
 **Shared linking is available from the Linux source checkout.** It shortens the edit loop and lets several applications share the same library. For the shortest edit loop, run the app through the wrapper.
 
@@ -240,13 +240,10 @@ LD_LIBRARY_PATH="$PWD/build" ./build/sales-dev
 
 | Sales application, release build | Executable | Gzip transfer | Separate DuckDB library |
 | --- | ---: | ---: | ---: |
-| Static core | 54.2 MiB | 19.3 MiB | None |
-| Static with JSON | 55.0 MiB | 19.6 MiB | None |
-| Static with Parquet | 56.8 MiB | 20.3 MiB | None |
-| Static with both | 57.6 MiB | 20.6 MiB | None |
-| Shared core | 211 KiB | 105 KiB | 92.1 MiB |
+| Static (core, JSON, Parquet) | 57.6 MiB | 20.6 MiB | None |
+| Shared (core, JSON, Parquet) | 211 KiB | 105 KiB | 92.1 MiB |
 
-Measured from the source checkout with Blood 0.0.25 and Clang 23.1.5 on Linux x86-64. Results vary with the application and toolchain. The [size check](scripts/measure-size.sh) runs every variant, checks output and inspects ELF dependencies. A static glibc executable may still depend on the host for services such as account or name lookup. The release test runs a static Parquet, SQL and Arrow consumer in a filesystem with no installed libraries, extension cache or network when Bubblewrap is available.
+Measured from the source checkout with Blood 0.0.25 and Clang 23.1.5 on Linux x86-64. Results vary with the application and toolchain. The [size check](scripts/measure-size.sh) runs each variant, checks JSON/Parquet and sales output, and inspects ELF dependencies. A static glibc executable may still depend on the host for services such as account or name lookup. The release test runs a static Parquet, SQL and Arrow consumer in a filesystem with no installed libraries, extension cache or network when Bubblewrap is available.
 
 Use `blood check` for quick feedback without linking. The normal application build links a cached DuckDB archive. It never recompiles DuckDB's C++ sources. Reproduce clean builds, small edits and the link portion separately with `./bench/compile.py --samples 5`.
 

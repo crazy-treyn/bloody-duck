@@ -65,8 +65,6 @@ test "early cursor close releases result and checked sum rejects overflow" {
 
 test "static JSON and Parquet round trip without installation" {
     provide { Engine, std.sys.SystemEnv, std.sys.SystemFs } {
-        enable_json()?
-        enable_parquet()?
         let tmp = std.r#test.TempDir.with_prefix("blood-parquet")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = std.path.join(std.r#test.TempDir.path(tmp), "sales.parquet")
@@ -77,6 +75,17 @@ test "static JSON and Parquet round trip without installation" {
         let _ = conn.exec("COPY (SELECT 42::BIGINT AS x) TO '${path.replace("'", "''")}' (FORMAT PARQUET)")?
         assert conn.scalar_i64_params("SELECT x FROM read_parquet(?)", [.Text(path.clone())])? == 42
         assert conn.scalar_i64("SELECT json_array_length('[1,2,3]')::BIGINT")? == 3
+        // Deprecated explicit helpers remain idempotent.
+        enable_json()?
+        enable_parquet()?
+        // external_access: false still blocks Parquet/JSON filesystem reads while allowing scalar JSON.
+        let locked = open_with(":memory:", Config { external_access: false })?
+        defer Database.close(move locked)
+        let lconn = locked.connect()?
+        defer Connection.close(move lconn)
+        assert lconn.scalar_i64("SELECT json_array_length('[1,2]')::BIGINT")? == 2
+        assert (try lconn.scalar_i64_params("SELECT x FROM read_parquet(?)", [.Text(path.clone())])) is .Err(_)
+        assert (try lconn.scalar_i64_params("SELECT count(*) FROM read_json(?)", [.Text(path.clone())])) is .Err(_)
     }
 }
 

@@ -43,33 +43,24 @@ measure() {
     ' bash "$label" "$entry"
 }
 measure static print-only plain.main
-measure static static-core sales.main
-measure shared shared-core sales.main
-for features in json parquet json-parquet; do
-    python3 - "$root/examples/sales/main.blood" "$features" <<'PY'
+measure static static-sales sales.main
+measure shared shared-sales sales.main
+python3 - "$root/examples/sales/main.blood" <<'PY'
 from pathlib import Path
 import sys
 
 source = Path(sys.argv[1]).read_text()
-features = sys.argv[2].split("-")
-setup = "".join(f"    duckdb.enable_{ext}()?\n" for ext in features)
-checks = ""
-if "json" in features:
-    checks += """    if conn.scalar_i64("SELECT json_array_length('[1,2,3]')::BIGINT")? != 3 {
+checks = """    if conn.scalar_i64("SELECT json_array_length('[1,2,3]')::BIGINT")? != 3 {
         fail duckdb.Error { code: -1, message: "JSON check failed" }
     }
-"""
-if "parquet" in features:
-    checks += """    let _ = conn.exec("COPY (SELECT 42::BIGINT AS x) TO 'data.parquet' (FORMAT PARQUET)")?
+    let _ = conn.exec("COPY (SELECT 42::BIGINT AS x) TO 'data.parquet' (FORMAT PARQUET)")?
     if conn.scalar_i64("SELECT x FROM read_parquet('data.parquet')")? != 42 {
         fail duckdb.Error { code: -1, message: "Parquet check failed" }
     }
 """
-for marker, text in [("    let db =", setup), ('    let _ = conn.exec("CREATE TABLE ', checks)]:
-    if source.count(marker) != 1:
-        raise SystemExit(f"Cannot locate {marker!r} in sales example")
-    source = source.replace(marker, text + marker)
-Path("sales/main.blood").write_text(source)
+marker = '    let _ = conn.exec("CREATE TABLE '
+if source.count(marker) != 1:
+    raise SystemExit(f"Cannot locate {marker!r} in sales example")
+Path("sales/main.blood").write_text(source.replace(marker, checks + marker))
 PY
-    measure static "static-$features" sales.main
-done
+measure static static-sales-verified sales.main
