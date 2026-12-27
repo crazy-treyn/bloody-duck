@@ -27,8 +27,6 @@ pub shareable extern service Engine {
     priv fn statement_kind(stmt: u64, mut kind: i32, mut err: u64) -> i32 = "duckdb_v2_sql_statement_get_type"
     priv fn run_named(stmt: u64, names: [u8], values: [u64], mut result: u64, mut err: u64) -> i32 = "bloodduck_run_named"
     priv fn arrow_prepared(stmt: u64, params: [u64], size: u64, mut stream: u64, mut count: u64, mut err: u64) -> i32 = "bloodduck_arrow_prepared"
-    priv fn register_json() -> i32 = "bloodduck_register_json"
-    priv fn register_parquet() -> i32 = "bloodduck_register_parquet"
     priv fn create(mut env: u64, mut err: u64) -> i32 = "bloodduck_create"
     priv fn retain(env: u64) = "bloodduck_retain"
     priv fn release(env: u64) = "bloodduck_release"

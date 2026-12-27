@@ -73,7 +73,7 @@ Native validation messages written by the client return `duckdb.Error` with `cod
 | --- | --- | --- |
 | `"Expected DuckDB v2.0.1. Check the linked library."` | Native startup detects a DuckDB library version other than `v2.0.1` (internal code `-5`, mapped to `code = -2`). | Re-download and verify the DuckDB v2.0.1 static archive (see [README](../README.md#install-in-your-application)) and check that `LIBRARY_PATH` / `LIB` points to it. |
 | `"DuckDB call failed ($code)"` | Any nonzero code (positive or negative, other than `-3`, `-5`, `-9`, `-10`) returned without DuckDB error text. | Inspect `code` against [duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h) and check the failing call inputs. |
-| `"Could not register core functions"` / `"Could not register JSON"` / `"Could not register Parquet"` | Static extension registration failed during startup (or via deprecated `enable_json()` / `enable_parquet()`). | Confirm the matching DuckDB v2.0.1 static libraries (`core_functions_extension`, `json_extension`, `parquet_extension`) are linked. |
+| `"Could not register core functions"` / `"Could not register JSON"` / `"Could not register Parquet"` | Static extension registration failed during startup. | Confirm the matching DuckDB v2.0.1 static libraries (`core_functions_extension`, `json_extension`, `parquet_extension`) are linked. |
 | `"NUL in memory limit"` / `"NUL in database path"` / `"NUL in SQL"` | Embedded `\0` byte in `Config.memory_limit`, path, or SQL text. | Remove NUL bytes from paths, config values, and SQL strings. Bind binary data as `.Bytes` or `.Text` parameters instead. |
 
 ## SQL execution, scalars, and cursors

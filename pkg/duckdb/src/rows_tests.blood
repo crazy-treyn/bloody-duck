@@ -75,9 +75,6 @@ test "static JSON and Parquet round trip without installation" {
         let _ = conn.exec("COPY (SELECT 42::BIGINT AS x) TO '${path.replace("'", "''")}' (FORMAT PARQUET)")?
         assert conn.scalar_i64_params("SELECT x FROM read_parquet(?)", [.Text(path.clone())])? == 42
         assert conn.scalar_i64("SELECT json_array_length('[1,2,3]')::BIGINT")? == 3
-        // Deprecated explicit helpers remain idempotent.
-        enable_json()?
-        enable_parquet()?
         // external_access: false still blocks Parquet/JSON filesystem reads while allowing scalar JSON.
         let locked = open_with(":memory:", Config { external_access: false })?
         defer Database.close(move locked)

@@ -225,8 +225,6 @@ DuckDB 2.0.1 has no savepoints. Commit conflicts report code `6002` with message
 | `Connection.control(conn: Connection) -> Control` | `Engine` / `Error` | Creates a monitoring and cancellation reference to `conn`. Any task can use it. |
 | `Control.progress(control: Control) -> Option<Progress>` | `Engine` / `Error` | Returns `.None` once stale, otherwise `.Some(Progress)`; only `percentage` is `-1` when unavailable. Enable `enable_progress_bar` for tracking. |
 | `Control.interrupt(control: Control) -> bool` | `Engine` / `Error` | Interrupts the connection's current query and returns `true`, or returns `false` once stale. `BEGIN`, `COMMIT` and `ROLLBACK` run by `exec`, `exec_script` or `tx` always finish. `true` does not mean a query was running. |
-| `enable_json()` | `Engine` / `Error` | Deprecated idempotent wrapper; JSON is registered automatically when the first database opens. Error: `"Could not register JSON"`. |
-| `enable_parquet()` | `Engine` / `Error` | Deprecated idempotent wrapper; Parquet is registered automatically when the first database opens. Error: `"Could not register Parquet"`. |
 
 A `Control` goes stale once its connection, and every statement, cursor, batch and stream made from that connection, has closed.
 

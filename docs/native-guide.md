@@ -409,7 +409,7 @@ The native package ([pkg/duckdb/package.blood](../pkg/duckdb/package.blood)) sta
 | JSON | Automatic on first open (no extra call needed). | `COPY ... TO (?) (FORMAT JSON)` | `read_json(?)`, `read_ndjson(?)` |
 | CSV | Core function; no extra call needed. | `COPY ... TO (?) (FORMAT CSV, HEADER)` | `read_csv(?)` |
 
-`duckdb.enable_json()` and `duckdb.enable_parquet()` remain as deprecated, idempotent wrappers for existing callers. Failure during static registration returns `"Could not register JSON"` or `"Could not register Parquet"`.
+Failure during static registration returns `"Could not register core functions"`, `"Could not register JSON"`, or `"Could not register Parquet"`.
 
 ### File access and paths
 

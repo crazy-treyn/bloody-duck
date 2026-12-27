@@ -37,8 +37,8 @@ REQUIRED = {
     "pkg/duckdb/skills/bloody-duck/agents": "openai.yaml",
     "pkg/duckdb/src": (
         "arrow.c arrow_bridge.blood bridge.c bridge.h bulk.blood bulk.c client.blood columns.c control.blood "
-        "describe.blood engine.blood extensions.blood json.c nested.blood nested.c params.c "
-        "parquet.c pool.blood prepared.blood rows.blood transaction.blood values.blood "
+        "describe.blood engine.blood nested.blood nested.c params.c "
+        "pool.blood prepared.blood rows.blood transaction.blood values.blood "
         "affinity_tests.blood bulk_tests.blood client_tests.blood describe_tests.blood guard_tests.blood nested_tests.blood parallel_tests.blood pool_tests.blood "
         "prepared_tests.blood rows_tests.blood transaction_tests.blood values_tests.blood vector_tests.blood"
     ),
