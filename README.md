@@ -34,7 +34,7 @@ The agent installs the native package and runs a test query. For a browser app, 
 
 Building a browser app? Skip to [Browser Wasm](#browser-wasm).
 
-For a native app, you need [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Git, `curl` and the tools listed for your platform. Bloody Duck keeps zero prebuilt binaries in Git—like Blood's official `kzg` and `blas.cblas` packages, you fetch the pinned DuckDB v2.0.1 static archives once and point the linker at them with `LIBRARY_PATH` (or `LIB` on Windows).
+For a native app, you need [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Git, `curl` and the tools listed for your platform. Download the pinned DuckDB v2.0.1 static archives once and point the linker at them with `LIBRARY_PATH` (or `LIB` on Windows).
 
 For a new app, pin Blood in the project and add `duckdb` from `v0.1.2`.
 

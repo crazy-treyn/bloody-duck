@@ -54,7 +54,7 @@ Writes still copy into DuckDB-owned storage. Taking ownership of a caller’s li
 
 ## Native linkage
 
-All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web`) live on `master` with zero prebuilt binaries in Git. Following Blood's official `pkg/kzg` and `pkg/blas/cblas` pattern, `pkg/duckdb/package.blood` declares its C bridge sources and links the DuckDB static archives via `LIBRARY_PATH` (Linux/macOS) or `LIB` (Windows).
+All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web`) live on `master` without prebuilt binaries in Git. `pkg/duckdb/package.blood` declares its C bridge sources and links the DuckDB static archives via `LIBRARY_PATH` (Linux/macOS) or `LIB` (Windows).
 
 On Linux and macOS, consumers download and SHA-256-verify the official DuckDB v2.0.1 static archives directly from `duckdb/duckdb` releases and set `LIBRARY_PATH`. On Windows, [build-windows-engine.ps1](../scripts/build-windows-engine.ps1) builds `/MD`-compatible static archives matching Blood's Windows runtime, published on GitHub Releases and linked via `LIB`. Browser apps fetch `web/duckdb.web` from `master` and unpack `bloody-duck-0.1.2-browser.zip` from the matching GitHub Release.
 
