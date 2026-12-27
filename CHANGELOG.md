@@ -13,7 +13,9 @@ Nothing has been released yet. Version 0.1.0 is unreleased: there is no release 
 - Native DuckDB 2.0.1 engine embedded in executables for Linux x86-64, macOS arm64 and Windows x64.
 - `duckdb.arrow` and `duckdb.sql` adapters.
 - Typed sales CLI with date filters and DuckDB diagnostics.
-- Borrowed Arrow column aggregates, null counts and owned dictionary keys.
+- Borrowed Arrow column aggregates, checked visitors, null counts and owned dictionary keys and labels.
+- Standalone tests in every starter, with native and browser guides available in the package cache.
+- Browser Parquet starter that streams Arrow batches to Blood and aggregates nullable temperatures.
 - Browser CSV starter with grouped totals and local file handling. The JavaScript host can register larger inputs directly with an explicit upload limit.
 - Browser Wasm engine with Arrow results, plus bundled JSON and Parquet extensions.
 - Public HTTPS and S3 reads.

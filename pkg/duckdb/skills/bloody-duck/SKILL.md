@@ -12,11 +12,20 @@ Use `duckdb` for native apps and `duckdb.web` for browser Wasm. This experimenta
 1. Pick [native](#native-quickstart) by default or [Wasm](#browser-wasm) for a browser. Inspect the existing `package.blood`, enclosing `workspace.blood` and `package.lock`. In an empty directory, create the requested app with `blood new my_app` or `blood new --lib sales_web` and enter it.
 2. Use [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24). For a new project, install the compiler if needed (`blood toolchain install 0.0.24` on Linux or macOS) and run `blood toolchain use 0.0.24` to pin it locally. **Check both `blood --version` and the manifest pin before adding packages.** Version output alone can miss a conflicting pin. Report any mismatch. Leave global settings alone.
 3. On a fresh checkout with a lockfile, run `blood pkg fetch`. If it refers back to itself after an intentional compiler change, confirm the version, run `blood pkg lock` then `blood pkg fetch` and review the lockfile diff. Keep the `.blood` store.
-4. Install only missing packages. For a new typed SQL app, [pin both DuckDB packages together](#optional-native-adapters) from the start. Run the checks for the chosen target and report the results. Offer tutorials and a local copy of this skill.
+4. Install only missing packages. With SQL or Arrow, [pin the driver and adapter together](#optional-native-adapters) from the start. Run the checks for the chosen target and report the results. Offer tutorials and a local copy of this skill.
 
 To inspect an installed package, run `blood pkg info duckdb --json` and substitute the package name for `duckdb` as needed. Read its README and public definitions under `cache_path` (`src/` for native and web, package root for SQL and Arrow). Keep edits outside the cache.
 
-To install the skill, copy `skills/bloody-duck/` from the package's `cache_path` into `.agents/skills/` (Codex) or `.claude/skills/` (Claude Code) and make the copy writable. Blood's language skill is in `~/.blood/default/share/skill`.
+If the Blood language skill is missing from your agent, read `SKILL.md` at the “Agent skill” path printed by `blood toolchain use`. The default compiler points to `~/.blood/default/share/skill/SKILL.md`. Use the project version when it differs.
+
+Bloody Duck ships its own skill, which package installation leaves in the cache. To install it for this project on Linux or macOS, use `duckdb.web` for a browser app and `.claude/skills` for Claude Code. Keep any existing skill intact.
+
+```sh
+cache=$(blood pkg info duckdb --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["cache_path"])')
+skills=.agents/skills
+mkdir -p "$skills" && mkdir "$skills/bloody-duck" &&
+  cp -R "$cache/skills/bloody-duck/." "$skills/bloody-duck/" && chmod -R u+rwX "$skills/bloody-duck"
+```
 
 **If asked for a tutorial**, offer these choices, then load only the one picked and build it with the user step by step:
 
@@ -65,7 +74,7 @@ test "bind an order and read it back" {
 }
 ```
 
-In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `try` on a fallible helper. Return 0 on success and report the error before returning 1 on failure. See the [sales executable](https://github.com/crazy-treyn/bloody-duck/blob/master/examples/sales/main.blood). A `duckdb.Error` carries `message` and `code`: positive for DuckDB, −2 for driver checks, or `duckdb.CLOSED`, `duckdb.POOL_TIMEOUT` and `duckdb.CANCELLED` from a pool.
+In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `try` on a fallible helper. Return 0 on success and report the error before returning 1 on failure. Find runnable examples in `cache_path/starter/quickstart.blood` and `starter/typed.blood`. In a new app, copy one to `main.blood` and match its namespace to the package name. Keep or adapt its tests when changing the query. `std.os.args()` starts at the first user argument. A `duckdb.Error` carries `message` and `code`: positive for DuckDB, −2 for driver checks, or `duckdb.CLOSED`, `duckdb.POOL_TIMEOUT` and `duckdb.CANCELLED` from a pool.
 
 ## Choose a native operation
 
@@ -83,12 +92,12 @@ In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `t
 - Open a file once with `duckdb.open(path)?`. For parallel work see [below](#run-queries-in-parallel). Close cursors and Arrow readers before reusing the connection.
 - To cancel, pass `let control = conn.control()?` to another task and call `control.interrupt()?`. A control is copyable and needs no close. Once the session has ended, `interrupt` returns `false` and `progress` returns `.None`.
 - Call `duckdb.enable_parquet()?` or `duckdb.enable_json()?` before the first open. CSV needs no registration. Bind paths as in `conn.scalar_i64_params("SELECT count(*) FROM read_parquet(?)", [.Text(path.clone())])?`.
-- For known CSV layouts specify `auto_detect=false`, delimiter, quote, escape and column types. Automatic dialect detection can accept an unmatched quote. Bind export paths with `COPY (…) TO (?)`. See [checked CSV and NDJSON to Parquet](https://github.com/crazy-treyn/bloody-duck/blob/master/docs/native-guide.md#read-and-write-parquet-csv-and-json).
+- For known CSV layouts specify `auto_detect=false`, delimiter, quote, escape and column types. Automatic dialect detection can accept an unmatched quote. Typed NDJSON can coerce `399.7` into `400`. For strict JSON integers check `json_type` before casting. Bind export paths with `COPY (…) TO (?)`. See [checked CSV and NDJSON to Parquet](https://github.com/crazy-treyn/bloody-duck/blob/master/docs/native-guide.md#read-and-write-parquet-csv-and-json).
 - Even in memory, the engine can access host files. For apps without file imports or exports, consider `duckdb.open_with(path, duckdb.Config { external_access: false })?`. Read-only mode alone still allows exports.
 
 ## Reuse statements and group writes
 
-Prepare once per repeated query. Neither `stmt.exec_many` nor `exec_script` is atomic by itself. Inside `conn.tx`, use the supplied connection. Normal return commits, including early return. Propagate failures with `?` or `fail` to roll back. Avoid nested transactions, manual transaction control and live streams. Use scoped chunks instead (`false` stops early). When testing rollback, give `try` a concrete type, for example `let failed: Result<u64, duckdb.Error> = try conn.tx { … }`.
+Prepare once per repeated query. A helper that calls `conn.tx` takes `mut conn: duckdb.Connection`. Call it with `mut conn`. Neither `stmt.exec_many` nor `exec_script` is atomic by itself. Inside `conn.tx`, use the supplied connection. Normal return commits, including early return. Propagate failures with `?` or `fail` to roll back. Avoid nested transactions, manual transaction control and live streams. Use scoped chunks instead (`false` stops early). When testing rollback, give `try` a concrete type, for example `let failed: Result<u64, duckdb.Error> = try conn.tx { … }`.
 
 ```blood
 test "write atomically and scan scoped chunks" {
@@ -104,10 +113,13 @@ test "write atomically and scan scoped chunks" {
             let rows: Vec<Vec<duckdb.Value>> = [[.Int(250)], [.Int(500)]]
             assert stmt.exec_many(rows.view_of())? == 2
             let sum: i64 = 0
+            let rows_seen: u64 = 0
             tx.each_chunk("SELECT cents FROM ledger") { c: duckdb.Cursor =>
+                rows_seen += c.row_count()
                 sum += c.sum_i64(0)?
                 true
             }?
+            assert rows_seen == 2
             sum
         }?
         assert total == 750
@@ -153,20 +165,31 @@ test "count each region in parallel" {
 
 ## Optional native adapters
 
-For a new typed SQL project on Linux, resolve the package commit once. On macOS use `pkg/macos-arm64`. On Windows use the full SHA from `git ls-remote` for `pkg/windows-x64` in both `--rev` flags.
+In a new project, resolve one package commit for the driver and any adapters. The commands below use Linux. On macOS use `pkg/macos-arm64`. On Windows use the full SHA from `git ls-remote` for `pkg/windows-x64` in both `--rev` flags.
 
 ```sh
 rev=$(git ls-remote --exit-code https://github.com/crazy-treyn/bloody-duck.git refs/heads/pkg/linux-x64 | cut -f1)
 blood pkg add github:crazy-treyn/bloody-duck --rev "$rev" --path duckdb --allow-ffi
+```
+
+Add only the adapters you need, using the same `rev` in the same shell.
+
+```sh
+# Typed SQL
 blood pkg add sql --caps Clock
 blood pkg add github:crazy-treyn/bloody-duck --rev "$rev" --path duckdb.sql --allow-ffi --caps Clock
 ```
 
-For Arrow, repeat the driver command with `--path duckdb.arrow`. Keep one platform and revision per lockfile. When adding an adapter later, match the existing driver. If its branch advanced, read `source.commit` from `blood pkg info duckdb --json`, replace each DuckDB `branch` with that `rev` in the manifest, run `blood pkg lock` and use `--rev` for the adapter. Reserve `blood pkg update` for intentional upgrades.
+```sh
+# Arrow
+blood pkg add github:crazy-treyn/bloody-duck --rev "$rev" --path duckdb.arrow --allow-ffi
+```
+
+Keep one platform and revision per lockfile. When adding an adapter later, match the existing driver. If its branch advanced, read `source.commit` from `blood pkg info duckdb --json`, replace each DuckDB `branch` with that `rev` in the manifest, run `blood pkg lock` and use `--rev` for the adapter. Reserve `blood pkg update` for intentional upgrades.
 
 ### Typed rows with sql.Db
 
-Blood SQL literals bind `$value` as data. Give each result column the derived field’s name. Use `Option<T>` for nullable fields. Helpers that run a Blood SQL literal usually declare `needs { sql.Db } fails { sql.Error }`.
+Blood SQL literals bind `$value` as data. DuckDB diagnostics can show numbered parameters such as `$1`. Match derived field names to SQL columns. Escape Blood keywords as in `r#region` for `region`. Use `Option<T>` for nullable fields. Helpers that run a Blood SQL literal usually declare `needs { sql.Db } fails { sql.Error }`.
 
 ```blood
 @derive(sql.Row)
@@ -180,9 +203,13 @@ test "read a typed order summary" {
         let customer = "O'Brien"
         let row = sql"SELECT $customer AS customer, count(*) AS orders FROM range(3)".query_one<OrderSummary>()?
         assert row.customer == customer && row.orders == 3
+        let missing = sql"SELECT $customer AS customer, 0::BIGINT AS orders WHERE false".query_opt<OrderSummary>()?
+        assert missing is .None
     }
 }
 ```
+
+Use `query_one<T>()` for one required row, `query_opt<T>()` for zero or one and `query_as<T>()` for a vector. The first two reject duplicates.
 
 In a CLI, provide `duckdb.Engine` and `std.sys.Host` in `main`. Handle opening `duckdb.sql.Memory` separately from running queries. On a query failure, read `duckdb.sql.Diagnostics.last_error()` inside the layer for the native message. Local decode errors leave the previous diagnostic unchanged. Bind dates as text with `CAST($as_of AS DATE)` and return `day::VARCHAR` for a `str` field. See the [complete typed CLI](https://github.com/crazy-treyn/bloody-duck/blob/master/examples/typed/main.blood).
 
@@ -211,25 +238,26 @@ test "read list values through borrowed Arrow columns" {
 ```
 
 - For parameterized reads use `duckdb.arrow.query_prepared(mut stmt, params, batch_size)?`. Arrow helpers can also fail with `arrow.Error`.
-- `next_view` borrows the current batch. `column.visit` lends typed views over DuckDB’s buffers synchronously. Return an owned value. Finish with all views before advancing or closing the reader. Check parent validity before interpreting nested children. `column.dictionary_keys()?` returns owned indices into `column.dictionary()?`. Null keys are `.None`.
+- `next_view` borrows the current batch. `column.visit` lends typed views over DuckDB’s buffers synchronously. Return an owned value. Finish with all views before advancing or closing the reader. Check parent validity before interpreting nested children. `column.dictionary_keys()?` returns owned indices into `column.dictionary()?`. Null keys are `.None`. Pair them with `let labels = column.dictionary()?.utf8_values()?` to keep the dictionary's text after the reader closes. Each label is an `Option<str>`.
+- If your decoder fails with `arrow.Error`, use `column.try_visit { a: duckdb.arrow.ArrayView => try decode(a) }?`. For a custom error, use `let result = column.visit { a: duckdb.arrow.ArrayView => try decode(a) }?` then `result?`.
 - `sum_i64()`, `min_i64()` and `max_i64()` expect BIGINT. Use `sum_f64()` for DOUBLE and `null_count()` for missing values. Cast integer list literals to `BIGINT[]` if needed. To sum only present lists, normalize null parents with `coalesce(payments, []::BIGINT[])` before flattening.
 - `column.to_array()?` retains one column. `reader.next_batch()?` **advances** and returns the next owned `arrow.RecordBatch`. Use it from the start if you need the whole batch later.
 - `duckdb.arrow.append(conn, table, batch)?` stages values by field name and inserts the whole batch atomically into an existing table. Use a second connection for the sink if the reader is still active. Maps, unions and Arrow extension metadata need an explicit conversion before export.
 
 ## Verify a native app
 
-Run `blood check`, `blood test` and `blood lint`. Include empty, NULL and rollback cases as appropriate. For binaries, run the actual query and `blood build --release`. Keep the manifest and lockfile together. Large native archives can disable test caching. For link failures check the target, compiler and cached `native/` directory. [Building from source](https://github.com/crazy-treyn/bloody-duck#build-from-source) is a separate workflow.
+Run `blood check`, `blood test` and `blood lint`. Include empty, NULL and rollback cases as appropriate. For binaries, run the actual query and `blood build --release`. Keep the manifest and lockfile together. Large native archives can disable test caching. For link failures check the target, compiler, cached `native/` directory and space in the temporary directory. See `docs/errors.md` in the installed package. [Building from source](https://github.com/crazy-treyn/bloody-duck#build-from-source) is a separate workflow.
 
 ## Browser Wasm
 
-After [setup](#setup-and-tutorials), install the browser package without `--allow-ffi`. For local builds, check that Clang supports WebAssembly and `wasm-ld` is available.
+After [setup](#setup-and-tutorials), install the browser package without `--allow-ffi`. The prebuilt examples need no local linker. For custom builds, try `blood build` before installing extra tools. A launcher can supply `wasm-ld` even when the shell cannot find it. If linking fails, check Clang’s Wasm target and LLD.
 
 ```sh
 blood pkg add github:crazy-treyn/bloody-duck --branch pkg/wasm32 --path duckdb.web
 blood pkg info duckdb.web --json
 ```
 
-The returned `cache_path` contains `docs/browser.md`, `starter/` with Blood source and `browser/` with matching workers, runtime, notices and prebuilt examples. Serve `browser/` on localhost or HTTPS. Verify `/sales.html` shows `Revenue: 750 cents`. Report this as a packaged demo check. Preserve existing projects and run their own checks separately.
+The returned `cache_path` contains `docs/browser.md`, `starter/` with Blood source and `browser/` with matching workers, runtime, notices and prebuilt examples. On localhost run `python3 -m http.server 8000 --bind 127.0.0.1 --directory "$cache/browser"` with `cache` set to that path. Verify `/sales.html` shows `Revenue: 750 cents`. Report this as a packaged demo check. Preserve existing projects and run their own checks separately.
 
 ### Build a starter from source
 
@@ -237,17 +265,20 @@ The returned `cache_path` contains `docs/browser.md`, `starter/` with Blood sour
 | --- | --- | --- | --- | --- |
 | `sales_web` | `starter/app.blood` | `sales_*` | `site/sales.wasm` | `/sales.html` |
 | `files_web` | `starter/files.blood` | `files_*` | `site/files.wasm` | `/files.html` |
+| `stream_web` | `starter/stream.blood` | `stream_*` | `site/stream.wasm` | `/stream.html` |
 
 1. Use the project matching your starter. Pin and install as above. Copy the contents of `browser/` to a fresh `site/`. On Unix use `chmod -R u+rwX site`. Remove `SHA256SUMS` and the chosen prebuilt Wasm file only from that copy.
-2. Replace the generated `lib.blood` with the matching starter source. Keep the Git dependency and add `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` in `package.blood`. Substitute `files_*` for uploads.
-3. Run `blood check` then `blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm` with the chosen library and output. Serve `site/` with same-origin workers and `application/wasm`. Check the matching page in a real browser.
+2. Replace the generated `lib.blood` with the matching starter source. Keep the Git dependency and add `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` in `package.blood`. Substitute `files_*` for CSV or `stream_*` for Parquet.
+3. Run `blood check`, `blood test` and `blood lint`. Build with `blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm` with the chosen library and output. Serve `site/` with same-origin workers and `application/wasm`. Check the matching page in a real browser.
 
 ### Custom apps
 
+For a site without demo pages, copy only the runtime files in `cache_path/docs/deployment.md`. See `docs/browser.md` beside it for the column types, Wasm exports and JS calls.
+
 - Import `loadApplication` and `attach` from `./engine.js`. Use one `duckdb.web.Client` per host. Await `host.drain()` after queueing work. Close the host before dropping the Blood handle.
 - For local uploads follow `starter/files.blood` and `browser/files.js`. Enable `{ files: true }`, copy at most 16 MiB per Blood payload and free the temporary allocation in `finally`. After `register_file("upload.csv", bytes)` completes with `.Done`, query `files/upload.csv`. Enable `extensions: ['parquet']` for Parquet or `['json']` for JSON.
-- For larger files, set `maxUploadBytes` on `attach` (up to 64 MiB). Call `await host.registerFile(name, bytes)` before the query and `await host.dropFile(name)` after consuming it. Await each file call between drains. Results and Blood payloads still have a 16 MiB ceiling.
-- Match `client.complete` events to request IDs. Handle `.Failed(message)` and consume `.Result` or `.Batch` bytes inside the callback. Read Arrow with `duckdb.web.reader(data)`, `next_layout` and the typed views. Check nulls before access. Request another batch with `next`. A stream ends automatically on `.End` or a failed `next`. Use `close_stream` only to stop early.
+- For larger files follow `starter/stream.blood` and `browser/stream.js`. Set `maxUploadBytes` on `attach` (up to 64 MiB). Call `await host.registerFile(name, bytes)` before the query and `await host.dropFile(name)` after consuming it. Await each file call between drains. Results and Blood payloads still have a 16 MiB ceiling.
+- Match `client.complete` events to request IDs. Handle `.Failed(message)` and consume `.Result` or `.Batch` bytes inside the callback. Read Arrow with `duckdb.web.reader(data)`, `next_layout` and the typed views. Check nulls before access. Keep the cursor from `.Opened(cursor)` and check the schema with `duckdb.web.reader(data)` before the first batch. Request another batch with `next(cursor)`. A stream ends automatically on `.End` or a failed `next`. Use `close_stream` only to stop early.
 - Use `exec` or `exec_prepared` for writes without output. Check transaction state before retrying after delivery failure. For `insert_arrow` match names in table order or stage and insert `BY NAME`. See the [browser guide](https://github.com/crazy-treyn/bloody-duck/blob/master/docs/browser.md).
 
 ### Remote Parquet in the browser

@@ -30,6 +30,12 @@ Read https://raw.githubusercontent.com/crazy-treyn/bloody-duck/master/pkg/duckdb
 
 The agent installs the native package and runs a test query. For a browser app, add “Use the browser Wasm package.” For a guided example, add “Then show me the tutorials.”
 
+If the raw link is unavailable, attach [SKILL.md](pkg/duckdb/skills/bloody-duck/SKILL.md) or use GitHub CLI with access to this repo.
+
+```sh
+gh api -H 'Accept: application/vnd.github.raw+json' repos/crazy-treyn/bloody-duck/contents/pkg/duckdb/skills/bloody-duck/SKILL.md
+```
+
 ## Install in your application
 
 Building a browser app? Skip to [Browser Wasm](#browser-wasm).
@@ -150,9 +156,10 @@ Serve `browser/` inside the reported `cache_path` on localhost or over HTTPS.
 
 - Open `/sales.html` to check the packaged example. It should show `Revenue: 750 cents`.
 - Open `/files.html` to [group a local CSV by department](web/files/app.blood). The file stays in your browser.
+- Open `/stream.html` to [stream Parquet from your device](web/stream/app.blood) in Arrow batches. Try the built-in sample or a file up to 64 MiB.
 - Open `/` for streaming and Amazon S3 examples. The S3 query reads a public Parquet file without an AWS key.
 
-[Build either starter from Blood source](docs/browser.md#install-and-build) when you're ready to customize it.
+[Build a starter from Blood source](docs/browser.md#install-and-build) when you're ready to customize it.
 
 Blood sends SQL and consumes Arrow batches. DuckDB runs locally in a worker. For [private S3 reads](web/README.md#read-a-private-s3-object-experimental), give the host a short-lived presigned GET URL or a temporary credential provider. Blood queries a name like `remote/sales.parquet`. Only apps that configure private files load the private worker. Both [public](web/README.md#query-a-public-s3-object) and private objects require CORS and byte ranges. When a private grant changes, close streams opened under an earlier grant and run a new query; see [streams and grant changes](web/README.md#streams-and-grant-changes). See the [browser guide](web/README.md) for a [minimal app](web/example/app.blood), deployment and benchmarks.
 
