@@ -24,7 +24,7 @@ typedef struct {
     duckdb_v2_column_data_collection_append_state_handle append;
     duckdb_v2_data_chunk_handle chunk;
     idx_t capacity, count;
-    size_t width, next;
+    size_t width, top_width, next;
     bool sealed;
     uint8_t *scratch;
     size_t scratch_size;
@@ -181,6 +181,7 @@ int32_t bloodduck_bulk_nested(duckdb_v2_factory_handle factory, uint64_t width,
     bulk_writer *b = calloc(1, sizeof(*b) + nodes * sizeof(bulk_slot));
     if (!b) return -1;
     b->width = nodes;
+    b->top_width = (size_t)width;
     duckdb_v2_logical_type_handle *types = calloc(width, sizeof(*types));
     if (!types) {
         free(b);
@@ -237,6 +238,38 @@ static void bulk_validity(uint8_t *dest, const uint8_t *src, uint64_t offset, ui
 
 static bool bulk_present(const uint8_t *validity, uint64_t bit) {
     return !validity || ((validity[bit >> 3] >> (bit & 7)) & 1);
+}
+
+// Avoid mutating/allocating DuckDB's validity mask when an incoming Arrow
+// bitmap has all bits set to 1.
+static bool bulk_all_valid(const uint8_t *src, uint64_t offset, uint64_t count) {
+    if (!src || !count) return true;
+    src += offset >> 3;
+    unsigned shift = offset & 7;
+    if (!shift) {
+        uint64_t full_bytes = count >> 3;
+        uint64_t i = 0;
+        while (i + 8 <= full_bytes) {
+            uint64_t word;
+            memcpy(&word, src + i, 8);
+            if (word != UINT64_MAX) return false;
+            i += 8;
+        }
+        while (i < full_bytes) {
+            if (src[i++] != 0xffu) return false;
+        }
+        unsigned rem = count & 7;
+        if (rem) {
+            uint8_t mask = (uint8_t)((1u << rem) - 1u);
+            if ((src[full_bytes] & mask) != mask) return false;
+        }
+        return true;
+    }
+    for (uint64_t i = 0; i < count; ++i) {
+        uint64_t bit = shift + i;
+        if (!((src[bit >> 3] >> (bit & 7)) & 1u)) return false;
+    }
+    return true;
 }
 
 // A raw mask write only affects one vector. DuckDB requires every field of
@@ -297,7 +330,7 @@ static DUCKDB_V2_ERROR bulk_begin(bulk_writer *b, uint64_t count, const uint8_t 
         : duckdb_v2_vector_get_child(b->slots[node->parent].vector, node->index, vector, err);
     if (!code) code = duckdb_v2_vector_set_size(*vector, count, err);
     if (!code) node->vector = *vector;
-    node->masked = validity && count;
+    node->masked = validity && count && !bulk_all_valid(validity, valid_offset, count);
     if (!code && node->masked) {
         uint64_t *mask;
         code = duckdb_v2_vector_flat_get_validity_mutable(*vector, &mask, err);
@@ -551,6 +584,21 @@ int32_t bloodduck_bulk_f64(bulk_writer *b, uint64_t col, const double *values, s
                                 n * sizeof(*values), 0, NULL, 0, 0, err);
 }
 
+static bool bulk_identifier_views(const uint8_t *names, size_t length, duckdb_v2_identifier_t *views, size_t count) {
+    if (!count) return length == 0;
+    if (!names || !views) return false;
+    size_t offset = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (offset >= length) return false;
+        const uint8_t *start = names + offset;
+        const uint8_t *end = memchr(start, 0, length - offset);
+        if (!end || end == start) return false;
+        views[i] = (duckdb_v2_identifier_t){(const char *)start, (idx_t)(end - start)};
+        offset += views[i].len + 1;
+    }
+    return offset == length;
+}
+
 int32_t bloodduck_bulk_bind(bulk_writer *b, duckdb_v2_sql_statement_handle stmt,
                             duckdb_v2_error_info_handle *err) {
     if (!b || !stmt || b->sealed || b->next) return -2;
@@ -560,4 +608,46 @@ int32_t bloodduck_bulk_bind(bulk_writer *b, duckdb_v2_sql_statement_handle stmt,
     DUCKDB_V2_ERROR code = duckdb_v2_statement_add_collection(stmt, &name, b->collection, NULL, 0, err);
     if (!code) b->sealed = true;
     return (int32_t)code;
+}
+
+int32_t bloodduck_bulk_bind_named(bulk_writer *b, duckdb_v2_sql_statement_handle stmt,
+                                  const uint8_t *names, size_t names_len,
+                                  duckdb_v2_error_info_handle *err) {
+    if (!b || !stmt || b->sealed || b->next) return -2;
+    const duckdb_v2_identifier_t table = {"__blood_input", sizeof("__blood_input") - 1};
+    if (!names_len) {
+        DUCKDB_V2_ERROR code = duckdb_v2_statement_add_collection(stmt, &table, b->collection, NULL, 0, err);
+        if (!code) b->sealed = true;
+        return (int32_t)code;
+    }
+    duckdb_v2_identifier_t *views = calloc(b->top_width, sizeof(*views));
+    if (!views) return -1;
+    int32_t code = -2;
+    if (bulk_identifier_views(names, names_len, views, b->top_width)) {
+        code = (int32_t)duckdb_v2_statement_add_collection(stmt, &table, b->collection, views, b->top_width, err);
+        if (!code) b->sealed = true;
+    }
+    free(views);
+    return code;
+}
+
+// Clear staged rows while retaining buffers so callers can reuse one batch
+// across multiple inserts once all statements borrowing it have been destroyed.
+int32_t bloodduck_bulk_reset(bulk_writer *b, duckdb_v2_error_info_handle *err) {
+    if (!b) return -2;
+    b->sealed = true;
+    if (b->append) duckdb_v2_column_data_collection_append_state_destroy(&b->append);
+    DUCKDB_V2_ERROR code = duckdb_v2_column_data_collection_clear(b->collection, err);
+    if (!code) code = duckdb_v2_data_chunk_clear(b->chunk, err);
+    if (!code) code = duckdb_v2_column_data_collection_append_state_create(b->collection, &b->append, err);
+    if (code) return (int32_t)code;
+    b->next = 0;
+    b->count = 0;
+    for (size_t i = 0; i < b->width; ++i) {
+        b->slots[i].masked = false;
+        b->slots[i].child_rows = 0;
+        b->slots[i].vector = NULL;
+    }
+    b->sealed = false;
+    return 0;
 }

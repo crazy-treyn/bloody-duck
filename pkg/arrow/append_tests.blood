@@ -445,3 +445,32 @@ test "invalid decimal payloads fail before insertion and null payloads are ignor
         """)? == 0
     }
 }
+
+test "append_into targets schemas and validates destination even on empty batches" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_with(":memory:", duckdb.Config { threads: 1 })?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        conn.exec_script("CREATE SCHEMA raw; CREATE TABLE raw.events(id BIGINT, tags VARCHAR[])")?
+
+        let flat_empty = arrow.RecordBatch.new_empty(arrow.Schema.new([arrow.Field.new("id", .Int64, true)]))?
+        assert (try append(conn, "no_such_table", flat_empty)) is .Err(_)
+        assert (try append_into(conn, duckdb.TableRef { schema: "raw", table: "no_such_table" }, flat_empty)) is .Err(_)
+        let wrong_col = arrow.RecordBatch.new_empty(arrow.Schema.new([arrow.Field.new("bad_col", .Int64, true)]))?
+        assert (try append_into(conn, duckdb.TableRef { schema: "raw", table: "events" }, wrong_col)) is .Err(_)
+        assert append_into(conn, duckdb.TableRef { schema: "raw", table: "events" }, flat_empty)? == 0
+
+        let nested_schema = arrow.Schema.new([
+            arrow.Field.new("id", .Int64, true),
+            arrow.Field.new("tags", .List { item: std.Box.new(arrow.Field.new("item", .Utf8, true)) }, true),
+        ])
+        let nested_empty = arrow.RecordBatch.new_empty(move nested_schema)?
+        assert (try append_into(conn, duckdb.TableRef { schema: "raw", table: "missing_nested" }, nested_empty)) is .Err(_)
+        assert append_into(conn, duckdb.TableRef { schema: "raw", table: "events" }, nested_empty)? == 0
+
+        let batch = fixture(mut conn, "SELECT i AS id, ['a', 'b']::VARCHAR[] AS tags FROM range(3) t(i)")?
+        assert append_into(conn, duckdb.TableRef { schema: "raw", table: "events" }, batch)? == 3
+        assert conn.scalar_i64("SELECT count(*) FROM raw.events")? == 3
+    }
+}

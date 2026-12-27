@@ -8,6 +8,7 @@
 typedef struct {
     duckdb_v2_vector_handle vector;
     duckdb_v2_vector_view view;
+    DUCKDB_V2_VECTOR_TYPE encoding;
     DUCKDB_V2_LOGICAL_TYPE_ID type;
     duckdb_v2_identifier_t name;
     duckdb_v2_logical_type_handle logical; // borrowed from the schema
@@ -18,6 +19,8 @@ typedef struct {
     duckdb_v2_schema_handle schema;
     duckdb_v2_data_chunk_handle chunk;
     bool prefetched;
+    bool streaming;
+    bool finished;
     idx_t width;
     idx_t length;
     column *columns;
@@ -29,6 +32,10 @@ void bloodduck_batch_free(batch *b) {
     if (b->schema) duckdb_v2_schema_destroy(&b->schema);
     free(b->columns);
     free(b);
+}
+
+bool bloodduck_batch_unfinished(batch *b) {
+    return b && b->streaming && !b->finished;
 }
 
 static int32_t decimal_param(duckdb_v2_logical_type_handle type, idx_t index, uint8_t *out,
@@ -50,9 +57,11 @@ static int32_t init_schema(batch *b, duckdb_v2_result_handle result, duckdb_v2_e
     // also binds its columns here. Keep the chunk so that next_batch exposes it.
     DUCKDB_V2_STATEMENT_TYPE type;
     CHECK(duckdb_v2_result_get_statement_type(result, &type, err));
-    if (type != DUCKDB_V2_STATEMENT_TYPE_SELECT) {
+    b->streaming = (type == DUCKDB_V2_STATEMENT_TYPE_SELECT);
+    if (!b->streaming) {
         CHECK(duckdb_v2_result_fetch_chunk(result, &b->chunk, err));
         b->prefetched = true;
+        if (!b->chunk) b->finished = true;
     }
     CHECK(duckdb_v2_result_get_schema(result, &b->schema, err));
     CHECK(duckdb_v2_schema_get_count(b->schema, &b->width, err));
@@ -73,6 +82,7 @@ static int32_t init_schema(batch *b, duckdb_v2_result_handle result, duckdb_v2_e
 
 int32_t bloodduck_batch_create(duckdb_v2_result_handle result, batch **out, idx_t *width,
                                duckdb_v2_error_info_handle *err) {
+    if (!out || !width) return -2;
     batch *b = calloc(1, sizeof(*b));
     if (!b) return -1;
     int32_t status = init_schema(b, result, err);
@@ -84,13 +94,14 @@ int32_t bloodduck_batch_create(duckdb_v2_result_handle result, batch **out, idx_
 
 int32_t bloodduck_column_type(batch *b, idx_t col, uint8_t *dest, size_t cap,
                               idx_t *length, duckdb_v2_error_info_handle *err) {
-    if (col >= b->width) return -2;
+    if (!b || col >= b->width || !length || (cap && !dest)) return -2;
     return duckdb_v2_logical_type_to_text(b->columns[col].logical, cap ? (char *)dest : NULL, cap, length, err);
 }
 
 idx_t bloodduck_name(batch *b, idx_t col, uint8_t *dest, size_t cap) {
+    if (!b || col >= b->width) return 0;
     duckdb_v2_identifier_t s = b->columns[col].name;
-    if (s.len && s.len <= cap) memcpy(dest, s.ptr, s.len);
+    if (s.len && s.len <= cap && dest) memcpy(dest, s.ptr, s.len);
     return s.len;
 }
 
@@ -105,9 +116,13 @@ static int32_t init_views(batch *b, idx_t n, duckdb_v2_error_info_handle *err) {
         CHECK(duckdb_v2_vector_get_vector_type(c->vector, &encoding, err));
         if (encoding == DUCKDB_V2_VECTOR_TYPE_OTHER) {
             CHECK(duckdb_v2_vector_flatten(c->vector, err));
-        } else if (encoding == DUCKDB_V2_VECTOR_TYPE_DICTIONARY) {
-            duckdb_v2_vector_view discarded;
-            CHECK(duckdb_v2_vector_get_view(c->vector, &discarded, err));
+            c->encoding = DUCKDB_V2_VECTOR_TYPE_FLAT;
+        } else {
+            c->encoding = encoding;
+            if (encoding == DUCKDB_V2_VECTOR_TYPE_DICTIONARY) {
+                duckdb_v2_vector_view discarded;
+                CHECK(duckdb_v2_vector_get_view(c->vector, &discarded, err));
+            }
         }
     }
     for (idx_t i = 0; i < b->width; ++i) {
@@ -120,6 +135,7 @@ static int32_t init_views(batch *b, idx_t n, duckdb_v2_error_info_handle *err) {
 
 int32_t bloodduck_next_batch(batch *b, duckdb_v2_result_handle result, idx_t *rows,
                               duckdb_v2_error_info_handle *err) {
+    if (!b || !rows) return -2;
     *rows = b->length = 0;
     idx_t n, capacity;
     // Only a null handle marks the end of a result.
@@ -128,9 +144,16 @@ int32_t bloodduck_next_batch(batch *b, duckdb_v2_result_handle result, idx_t *ro
             b->prefetched = false;
         } else {
             if (b->chunk) duckdb_v2_data_chunk_destroy(&b->chunk);
-            CHECK(duckdb_v2_result_fetch_chunk(result, &b->chunk, err));
+            int32_t status = duckdb_v2_result_fetch_chunk(result, &b->chunk, err);
+            if (status) {
+                b->finished = true;
+                return status;
+            }
         }
-        if (!b->chunk) return 0;
+        if (!b->chunk) {
+            b->finished = true;
+            return 0;
+        }
         CHECK(duckdb_v2_data_chunk_get_size(b->chunk, &n, err));
     } while (!n);
     CHECK(duckdb_v2_data_chunk_get_capacity(b->chunk, &capacity, err));
@@ -146,9 +169,23 @@ static inline bool valid(duckdb_v2_vector_view v, idx_t i) {
     return !v.validity || ((v.validity[i / 64] >> (i % 64)) & 1);
 }
 
+// Word-level scan for FLAT vectors without selection.
+static bool all_valid_words(const uint64_t *validity, idx_t count) {
+    idx_t full = count / 64;
+    for (idx_t w = 0; w < full; ++w) {
+        if (validity[w] != UINT64_MAX) return false;
+    }
+    idx_t rem = count & 63;
+    if (rem) {
+        uint64_t mask = (UINT64_C(1) << rem) - 1;
+        if ((validity[full] & mask) != mask) return false;
+    }
+    return true;
+}
+
 // The caller validates indices. Never expose a borrowed buffer outside the cursor.
 int32_t bloodduck_read(batch *b, idx_t col, idx_t row, int64_t *si, uint64_t *ui, double *fp) {
-    if (col >= b->width || row >= b->length) return -1;
+    if (!b || col >= b->width || row >= b->length) return -1;
     column *c = &b->columns[col];
     duckdb_v2_vector_view v = c->view;
     idx_t i = v.sel ? v.sel[row] : row;
@@ -177,21 +214,64 @@ int32_t bloodduck_read(batch *b, idx_t col, idx_t row, int64_t *si, uint64_t *ui
 }
 
 void bloodduck_copy_bytes(batch *b, idx_t col, idx_t row, uint8_t *dest, size_t len) {
-    duckdb_v2_vector_view v = b->columns[col].view;
-    const duckdb_v2_bytes *s = (const duckdb_v2_bytes *)v.data + (v.sel ? v.sel[row] : row);
-    if (len) memcpy(dest, len <= sizeof(s->value.inlined.inlined) ? s->value.inlined.inlined : s->value.pointer.ptr, len);
+    if (!b || !len || !dest || col >= b->width || row >= b->length) return;
+    column *c = &b->columns[col];
+    if (c->type != DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR && c->type != DUCKDB_V2_LOGICAL_TYPE_ID_BLOB) return;
+    duckdb_v2_vector_view v = c->view;
+    idx_t i = v.sel ? v.sel[row] : row;
+    if (!valid(v, i)) return;
+    const duckdb_v2_bytes *s = (const duckdb_v2_bytes *)v.data + i;
+    uint32_t actual = s->value.inlined.length;
+    if (len > actual) return;
+    const char *src = actual <= sizeof(s->value.inlined.inlined) ? s->value.inlined.inlined : s->value.pointer.ptr;
+    if (!src) return;
+    memcpy(dest, src, len);
 }
 
 // Read an entire BIGINT vector with one boundary crossing. Summation is exact
 // in 128 bits for a DuckDB chunk. The Blood caller receives a checked i64.
 int32_t bloodduck_sum(batch *b, idx_t col, int64_t *out) {
-    if (!b->length || col >= b->width || b->columns[col].type != DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT) return -1;
-    duckdb_v2_vector_view v = b->columns[col].view;
+    if (!b || !out || !b->length || col >= b->width || b->columns[col].type != DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT)
+        return -1;
+    column *c = &b->columns[col];
+    duckdb_v2_vector_view v = c->view;
     const int64_t *values = v.data;
     __int128 sum = 0;
-    for (idx_t row = 0; row < b->length; ++row) {
-        idx_t i = v.sel ? v.sel[row] : row;
-        if (valid(v, i)) sum += values[i];
+    if (c->encoding == DUCKDB_V2_VECTOR_TYPE_CONSTANT) {
+        idx_t i = v.sel ? v.sel[0] : 0;
+        if (valid(v, i)) sum = (__int128)values[i] * (__int128)b->length;
+    } else if (!v.sel && !v.validity) {
+        for (idx_t row = 0; row < b->length; ++row) sum += values[row];
+    } else if (!v.sel) {
+        idx_t full = b->length / 64;
+        for (idx_t w = 0; w < full; ++w) {
+            uint64_t bits = v.validity[w];
+            idx_t base = w * 64;
+            if (bits == UINT64_MAX) {
+                for (idx_t k = 0; k < 64; ++k) sum += values[base + k];
+            } else {
+                while (bits) {
+                    unsigned tz = (unsigned)__builtin_ctzll(bits);
+                    sum += values[base + tz];
+                    bits &= bits - 1;
+                }
+            }
+        }
+        idx_t rem = b->length & 63;
+        if (rem) {
+            idx_t base = full * 64;
+            uint64_t bits = v.validity[full] & ((UINT64_C(1) << rem) - 1);
+            while (bits) {
+                unsigned tz = (unsigned)__builtin_ctzll(bits);
+                sum += values[base + tz];
+                bits &= bits - 1;
+            }
+        }
+    } else {
+        for (idx_t row = 0; row < b->length; ++row) {
+            idx_t i = v.sel[row];
+            if (valid(v, i)) sum += values[i];
+        }
     }
     if (sum > INT64_MAX || sum < INT64_MIN) return -2;
     *out = (int64_t)sum;
@@ -201,15 +281,27 @@ int32_t bloodduck_sum(batch *b, idx_t col, int64_t *out) {
 // Copy into a reusable application buffer only on request. Validate all nulls
 // before touching the destination so a rejected column leaves it unchanged.
 int32_t bloodduck_copy_i64(batch *b, idx_t col, int64_t *out, size_t capacity) {
-    if (!b->length || col >= b->width || b->columns[col].type != DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT)
+    if (!b || !b->length || col >= b->width || b->columns[col].type != DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT)
         return -1;
-    duckdb_v2_vector_view v = b->columns[col].view;
-    if (capacity < v.count) return -2;
-    if (v.validity) {
-        for (idx_t i = 0; i < v.count; i++)
-            if (!valid(v, v.sel ? v.sel[i] : i)) return -3;
-    }
+    column *c = &b->columns[col];
+    duckdb_v2_vector_view v = c->view;
+    if (capacity < v.count || !out) return -2;
     const int64_t *values = v.data;
+    if (c->encoding == DUCKDB_V2_VECTOR_TYPE_CONSTANT) {
+        idx_t i = v.sel ? v.sel[0] : 0;
+        if (!valid(v, i)) return -3;
+        int64_t val = values[i];
+        for (idx_t r = 0; r < v.count; ++r) out[r] = val;
+        return 0;
+    }
+    if (v.validity) {
+        if (!v.sel) {
+            if (!all_valid_words(v.validity, v.count)) return -3;
+        } else {
+            for (idx_t i = 0; i < v.count; i++)
+                if (!valid(v, v.sel[i])) return -3;
+        }
+    }
     if (v.sel) {
         for (idx_t i = 0; i < v.count; i++) out[i] = values[v.sel[i]];
     } else {
@@ -223,7 +315,7 @@ int32_t bloodduck_copy_i64(batch *b, idx_t col, int64_t *out, size_t capacity) {
 // Return native type ids to match the cases in values.blood.
 int32_t bloodduck_read_extra(batch *b, idx_t col, idx_t row, int64_t *signed_word, uint64_t *lower,
                              uint64_t *upper, int32_t *a, int32_t *z) {
-    if (col >= b->width || row >= b->length) return -1;
+    if (!b || col >= b->width || row >= b->length) return -1;
     column *c = &b->columns[col];
     duckdb_v2_vector_view v = c->view;
     idx_t i = v.sel ? v.sel[row] : row;
@@ -286,6 +378,6 @@ int32_t bloodduck_read_extra(batch *b, idx_t col, idx_t row, int64_t *signed_wor
 
 int32_t bloodduck_owned_cell(batch *b, idx_t col, idx_t row, duckdb_v2_value_handle *out,
                              duckdb_v2_error_info_handle *err) {
-    if (col >= b->width || row >= b->length) return -2;
+    if (!b || col >= b->width || row >= b->length) return -2;
     return duckdb_v2_vector_get_value(b->columns[col].vector, row, out, err);
 }

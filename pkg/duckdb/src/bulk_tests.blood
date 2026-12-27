@@ -321,3 +321,58 @@ test "low-level column trees propagate struct and array masks through descendant
         """)? == 5
     }
 }
+
+test "insert_columns_into targets schema and catalog and reset reuses batches" {
+    provide { Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+        conn.exec_script("CREATE SCHEMA raw; CREATE TABLE raw.orders(id BIGINT PRIMARY KEY, note VARCHAR)")?
+
+        let batch = conn.column_batch([.Int64, .Text])?
+        defer ColumnBatch.close(move batch)
+        batch.write_i64(0, [1, 2])?
+        batch.write_text(1, ["a", "b"])?
+        // Catalog without schema must fail closed before sealing.
+        assert (try conn.insert_columns_into(TableRef { catalog: "memory", table: "orders" }, ["id", "note"], mut batch)) is .Err(_)
+        assert conn.insert_columns_into(TableRef { schema: "raw", table: "orders" }, ["id", "note"], mut batch)? == 2
+
+        // Reset clears rows and unseals the batch for reuse without reallocating.
+        batch.reset()?
+        batch.write_i64(0, [3, 4])?
+        batch.write_text(1, ["c", "d"])?
+        assert conn.insert_columns_into(TableRef { catalog: "memory", schema: "raw", table: "orders" }, ["id", "note"], mut batch)? == 2
+
+        // A failed insert (duplicate PK) can also be recovered via reset.
+        batch.reset()?
+        batch.write_i64(0, [1])?
+        batch.write_text(1, ["dup"])?
+        assert (try conn.insert_columns_into(TableRef { schema: "raw", table: "orders" }, ["id", "note"], mut batch)) is .Err(_)
+        batch.reset()?
+        batch.write_i64(0, [5])?
+        batch.write_text(1, ["e"])?
+        assert conn.insert_columns_into(TableRef { schema: "raw", table: "orders" }, ["id", "note"], mut batch)? == 1
+        assert conn.scalar_i64("SELECT count(*) FROM raw.orders")? == 5
+
+        // Read-only database rejects bulk inserts cleanly.
+        let tmp = std.r#test.TempDir.with_prefix("duckdb-bulk-ro")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "ro.duckdb")
+        {
+            let wdb = open_with(path, Config { threads: 1 })?
+            defer Database.close(move wdb)
+            let wconn = wdb.connect()?
+            defer Connection.close(move wconn)
+            let _ = wconn.exec("CREATE TABLE items(i BIGINT)")?
+        }
+        let rdb = open_read_only(path)?
+        defer Database.close(move rdb)
+        let rconn = rdb.connect()?
+        defer Connection.close(move rconn)
+        let rb = rconn.column_batch([.Int64])?
+        defer ColumnBatch.close(move rb)
+        rb.write_i64(0, [7])?
+        assert (try rconn.insert_columns("items", ["i"], mut rb)) is .Err(_)
+    }
+}

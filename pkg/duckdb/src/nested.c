@@ -7,8 +7,66 @@
 
 #define TRY_VALUE(call) do { int32_t status = (call); if (status) return status; } while (0)
 
+int32_t bloodduck_vector_cell(duckdb_v2_vector_handle v, idx_t idx, duckdb_v2_value_handle *value,
+                              duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_vector_get_value(v, idx, value, err);
+}
+
+int32_t bloodduck_free_cell(duckdb_v2_value_handle *value) {
+    return value ? (int32_t)duckdb_v2_value_destroy(value) : 0;
+}
+
+int32_t bloodduck_cell_logical(duckdb_v2_value_handle value, duckdb_v2_logical_type_handle *ty,
+                               duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_get_logical_type(value, ty, err);
+}
+
+int32_t bloodduck_type_id(duckdb_v2_logical_type_handle ty, DUCKDB_V2_LOGICAL_TYPE_ID *id,
+                          duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_logical_type_get_id(ty, id, err);
+}
+
+int32_t bloodduck_type_param_count(duckdb_v2_logical_type_handle ty, idx_t *count,
+                                   duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_logical_type_get_param_count(ty, count, err);
+}
+
+int32_t bloodduck_free_type(duckdb_v2_logical_type_handle *ty) {
+    return ty ? (int32_t)duckdb_v2_logical_type_destroy(ty) : 0;
+}
+
+int32_t bloodduck_cell_bigint(duckdb_v2_value_handle value, int64_t *out, duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_get_bigint(value, out, err);
+}
+
+int32_t bloodduck_cell_is_null(duckdb_v2_value_handle cell, bool *answer, duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_is_null(cell, answer, err);
+}
+
+int32_t bloodduck_cell_bool(duckdb_v2_value_handle cell, bool *answer, duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_get_bool(cell, answer, err);
+}
+
+int32_t bloodduck_cell_unsigned(duckdb_v2_value_handle cell, uint64_t *answer, duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_get_ubigint(cell, answer, err);
+}
+
+int32_t bloodduck_cell_double(duckdb_v2_value_handle cell, double *answer, duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_get_double(cell, answer, err);
+}
+
+int32_t bloodduck_cell_child_count(duckdb_v2_value_handle cell, idx_t *count, duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_get_child_count(cell, count, err);
+}
+
+int32_t bloodduck_cell_child(duckdb_v2_value_handle cell, idx_t index, duckdb_v2_value_handle *out,
+                             duckdb_v2_error_info_handle *err) {
+    return duckdb_v2_value_get_child(cell, index, out, err);
+}
+
 int32_t bloodduck_field(duckdb_v2_logical_type_handle type, idx_t index, uint8_t *dest, size_t cap,
                         idx_t *length, duckdb_v2_error_info_handle *err) {
+    if (!length || (cap && !dest)) return -2;
     duckdb_v2_identifier_t name;
     duckdb_v2_value_handle param = NULL;
     TRY_VALUE(duckdb_v2_logical_type_get_param(type, index, &name, &param, err));
@@ -20,6 +78,7 @@ int32_t bloodduck_field(duckdb_v2_logical_type_handle type, idx_t index, uint8_t
 
 int32_t bloodduck_value_bytes(duckdb_v2_value_handle cell, bool blob, uint8_t *dest, size_t cap,
                               idx_t *length, duckdb_v2_error_info_handle *err) {
+    if (!length || (cap && !dest)) return -2;
     duckdb_v2_str view;
     if (blob) TRY_VALUE(duckdb_v2_value_get_blob(cell, &view, err));
     else TRY_VALUE(duckdb_v2_value_get_varchar(cell, &view, err));

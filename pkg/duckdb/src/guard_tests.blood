@@ -31,8 +31,25 @@ test "commit conflict on caller enabling json diagnostics" {
         let other = db.connect()?
         defer Connection.close(move other)
         let _ = conn.exec("CREATE TABLE items(i BIGINT PRIMARY KEY)")?
+        let _ = conn.exec("CREATE TABLE conflict_tbl(v BIGINT)")?
+        let _ = conn.exec("INSERT INTO conflict_tbl VALUES (1)")?
         let _ = conn.exec("SET errors_as_json = true")?
-        assert (try conflict(mut conn, mut other)) is .Err(_)
+        let _ = other.exec("SET errors_as_json = true")?
+        // Duplicate-key commit failure is NOT a retryable conflict.
+        assert (try conflict(mut conn, mut other)) is .Err(e) && !e.is_conflict()
+        // rollback_if_active handles JSON no-active-transaction diagnostics cleanly.
+        conn.rollback_if_active()?
+        // Row-update write-write conflict IS a retryable conflict under JSON diagnostics.
+        conn.exec_script("BEGIN; UPDATE conflict_tbl SET v = 2")?
+        other.exec_script("BEGIN")?
+        assert (try other.exec("UPDATE conflict_tbl SET v = 3")) is .Err(e) && e.is_conflict()
+        conn.rollback_if_active()?
+        other.rollback_if_active()?
+        // Aborted transaction error is NOT a conflict under JSON diagnostics.
+        conn.exec_script("BEGIN")?
+        assert (try conn.exec("INSERT INTO items VALUES (1)")) is .Err(_)
+        assert (try conn.exec("SELECT 1")) is .Err(e) && e.code == 6002 && !e.is_conflict()
+        conn.rollback_if_active()?
         assert conn.scalar_i64("SELECT i FROM items")? == 1
         assert inner_transaction(mut conn)? == 1
         assert other.scalar_i64("SELECT count(*) FROM items")? == 2

@@ -219,6 +219,22 @@ pub fn ColumnBatch.write_binary(
     write_status(status, col, mut err)?
 }
 
+/// Target table identifier for bulk writes. Empty `catalog` and `schema` target
+/// the connection's current schema. Setting `catalog` requires a nonempty `schema`.
+pub struct TableRef {
+    pub catalog: str = ""
+    pub schema: str = ""
+    pub table: str
+}
+
+/// Clear all staged rows while retaining underlying DuckDB buffers so the batch
+/// can be reused for another `insert_columns` or `insert_columns_into` call.
+pub fn ColumnBatch.reset(mut batch: ColumnBatch) needs { Engine } fails { Error } {
+    ensure_session(batch.owner)?
+    let err: u64 = 0
+    checked(Engine.bulk_reset(batch.handle, mut err), mut err)?
+}
+
 priv fn quoted_column(name: str) -> str fails { Error } {
     if name.is_empty() || name.contains("\0") { fail invalid("Expected a nonempty identifier without NUL") }
     let quoted = "\""
@@ -227,27 +243,55 @@ priv fn quoted_column(name: str) -> str fails { Error } {
     quoted
 }
 
-/// Run a single parameter-free INSERT against the collection. Each name is
-/// one literal identifier. Binding seals the batch. Always close it afterwards.
-pub fn Connection.insert_columns(conn: Connection, table: str, names: [str], mut batch: ColumnBatch)
+priv fn quoted_target(target: TableRef) -> str fails { Error } {
+    if !target.catalog.is_empty() && target.schema.is_empty() {
+        fail invalid("Catalog requires a schema name")
+    }
+    let out = ""
+    if !target.catalog.is_empty() {
+        out.push(quoted_column(target.catalog)?)
+        out.push(".")
+    }
+    if !target.schema.is_empty() {
+        out.push(quoted_column(target.schema)?)
+        out.push(".")
+    }
+    out.push(quoted_column(target.table)?)
+    out
+}
+
+/// Run a single parameter-free INSERT against the collection into an optionally
+/// catalog- and schema-qualified target. Each name is one literal identifier.
+/// Binding seals the batch until `ColumnBatch.reset` or `ColumnBatch.close`.
+pub fn Connection.insert_columns_into(conn: Connection, target: TableRef, names: [str], mut batch: ColumnBatch)
     -> u64 needs { Engine } fails { Error } {
     if batch.owner != conn.owner { fail invalid("Column batch belongs to a different connection") }
     if names.len != batch.width { fail invalid("Column names must match the batch width") }
     let sql = "INSERT INTO "
-    sql.push(quoted_column(table)?)
+    sql.push(quoted_target(target)?)
     sql.push(" (")
+    let col_names = std.bytes.Bytes.new()
     for i in 0..names.len {
         if i > 0 { sql.push(",") }
         sql.push(quoted_column(names[i])?)
+        col_names.push_str(names[i])
+        col_names.push_byte(0)
     }
     sql.push(") SELECT * FROM __blood_input")
     let stmt = parse_one(conn, sql)?
     defer { let _ = Engine.free_statement(mut stmt) }
     let err: u64 = 0
     let result: u64 = 0
-    let status = Engine.bulk_bind(batch.handle, stmt, mut err)
+    let status = Engine.bulk_bind_named(batch.handle, stmt, col_names.view_of(), mut err)
     if status == -2 && err == 0 { fail invalid("Column batch incomplete or already inserted") }
     checked(status, mut err)?
-    checked(Engine.execute(conn.handle, stmt, 0, 0, 0, mut result, mut err), mut err)?
+    checked(Engine.execute(conn.handle, stmt, mut result, mut err), mut err)?
     drain_prepared(result)?
+}
+
+/// Run a single parameter-free INSERT against the collection. Each name is
+/// one literal identifier. Binding seals the batch until `reset` or `close`.
+pub fn Connection.insert_columns(conn: Connection, table: str, names: [str], mut batch: ColumnBatch)
+    -> u64 needs { Engine } fails { Error } {
+    conn.insert_columns_into(TableRef { table: table.clone() }, names, mut batch)?
 }

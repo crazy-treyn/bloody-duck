@@ -21,13 +21,17 @@ printf 'INPUT(-lduckdb)\n' >"$work/lib/libduckdb_static.a"
 for extension in core_functions json parquet; do
     ar rcs "$work/lib/lib${extension}_extension.a"
 done
+for capability in duckdb_loadable_extensions duckdb_httplib; do
+    ar rcs "$work/lib/lib${capability}.a"
+done
 export BLOOD_DIRECT_LD=0 LIBRARY_PATH="$work/lib" LD_LIBRARY_PATH="$work/lib" BLOOD_CC="$PWD/scripts/shared-clang"
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_OBJ_CACHE="$work/objects" TSAN_OPTIONS=halt_on_error=1
 unset BLOOD_TEST_VM BLOOD_DB
 echo "Running TSan with instrumented DuckDB at $lib"
 for test in native_stress control bulk; do
     "$BLOOD_CC" -std=c11 -O1 -g -pthread -fsanitize=thread -fno-omit-frame-pointer \
-        "tests/$test.c" -lduckdb_static -lcore_functions_extension -ljson_extension -lparquet_extension -lstdc++ -lm -o "$work/$test"
+        "tests/$test.c" -lcore_functions_extension -ljson_extension -lparquet_extension \
+        -lduckdb_loadable_extensions -lduckdb_httplib -lduckdb_static -lstdc++ -ldl -lm -o "$work/$test"
     LD_TRACE_LOADED_OBJECTS=1 "$work/$test" >"$work/loaded"
     grep -Fq "libduckdb.so => $work/lib/libduckdb.so " "$work/loaded"
     (cd "$work"; HOME="$PWD" timeout 180s "./$test")

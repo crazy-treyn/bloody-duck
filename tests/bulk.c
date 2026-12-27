@@ -582,6 +582,33 @@ int main(void) {
     check_temporal();
     check_binary();
     check_chunks();
+
+    // Verify bloodduck_bulk_reset and bloodduck_bulk_bind_named reuse buffers cleanly.
+    {
+        const int32_t types[] = {14};
+        bulk_writer *rb = NULL;
+        uint64_t rcap = 0;
+        OK(bloodduck_bulk_create(factory, types, 1, &rb, &rcap, NULL));
+        run("CREATE TABLE reused(x BIGINT)", NULL);
+        const uint8_t cname[] = "x";
+        for (int round = 0; round < 3; ++round) {
+            int64_t vals[2] = {round * 10 + 1, round * 10 + 2};
+            OK(bloodduck_bulk_i64(rb, 0, vals, 2, NULL));
+            duckdb_v2_sql_statement_handle stmt = parse("INSERT INTO reused BY NAME SELECT * FROM __blood_input");
+            OK(bloodduck_bulk_bind_named(rb, stmt, cname, sizeof(cname), NULL));
+            duckdb_v2_result_handle res = NULL;
+            idx_t chg = 0;
+            OK(duckdb_v2_statement_execute(conn, stmt, NULL, NULL, 0, &res, NULL));
+            OK(duckdb_v2_result_drain(res, &chg, NULL));
+            assert(chg == 2);
+            OK(duckdb_v2_result_destroy(&res));
+            OK(duckdb_v2_sql_statement_destroy(&stmt));
+            OK(bloodduck_bulk_reset(rb, NULL));
+        }
+        bloodduck_bulk_close(rb);
+        expect_true("SELECT count(*)=6 AND sum(x)=69 FROM reused", NULL);
+    }
+
     OK(duckdb_v2_connection_destroy(&conn));
     OK(duckdb_v2_instance_destroy(&db));
     bloodduck_release(env);

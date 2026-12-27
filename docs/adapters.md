@@ -29,10 +29,11 @@ Key session rule: `duckdb.sql.Memory` and `duckdb.sql.Open(path)` open their own
 | `duckdb.arrow.Reader` | linear | Owns the active Arrow stream and pins the connection until closed. |
 | `query(mut conn: duckdb.Connection, sql: str, batch_size: u64) -> Reader` | `duckdb.Engine` / `duckdb.Error` | Runs trusted SQL (`batch_size = 0` uses DuckDB's default of 131,072 rows). Open outside `Connection.tx`. |
 | `query_prepared(mut stmt: duckdb.Statement, params: [duckdb.Value], batch_size: u64) -> Reader` | `duckdb.Engine` / `duckdb.Error` | Parameterized Arrow query. Open outside `Connection.tx`. |
-| `Reader.schema(reader) -> view arrow.Schema` | none | Schema metadata before or after reading (all fields are conservatively nullable). |
+| `Reader.schema(reader) -> view arrow.Schema` | none | Schema metadata before or after reading (preserves DuckDB's Arrow field `nullable` flag). |
 | `Reader.next_view(mut r) -> Option<BatchView>` | `duckdb.Engine` / `duckdb.Error` | Advances and borrows the current batch synchronously (zero-copy). Finish views before advancing or closing. |
 | `Reader.next_batch(mut r) -> Option<arrow.RecordBatch>` | `duckdb.Engine` / `duckdb.Error, arrow.Error` | Advances and copies the batch into Blood-owned Arrow buffers that survive closing the reader. |
-| `Reader.close(move r)` | `duckdb.Engine` | Consumes and closes the reader, releasing the connection slot. |
+| `Reader.write_ipc_stream(mut r, mut out) -> u64` | `duckdb.Engine` / `duckdb.Error, arrow.Error, E` | Streams Arrow IPC frames batch-by-batch into a `std.io.Write` sink with O(1 batch) memory and returns total rows written. |
+| `Reader.close(move r)` | `duckdb.Engine` | Interrupts an unfinished stream, consumes and closes the reader, and releases the connection slot. |
 | `BatchView.num_rows()` / `num_columns()` / `schema()` / `column(i) -> ColumnView` | `column` fails `duckdb.Error` | Inspect the borrowed batch. |
 | `ColumnView.len()` / `data_type()` / `child(i)` / `dictionary()` / `to_array()` / `visit<T>(body)` | Child and dictionary access and `visit` can fail with `duckdb.Error`. `to_array` can also fail with `arrow.Error`. | `visit` passes a borrowed [ArrayView](../pkg/arrow/README.md#borrow-the-current-batch). `to_array` returns an owned column. |
 | `ColumnView.dictionary_keys() -> Vec<Option<u64>>` | `duckdb.Engine` / `duckdb.Error, arrow.Error` | Copy checked dictionary indices. A null key becomes `.None`. Use `column.dictionary()?` for the values. |
@@ -40,7 +41,8 @@ Key session rule: `duckdb.sql.Memory` and `duckdb.sql.Open(path)` open their own
 | `ColumnView.try_visit<T>(body) -> T` | `duckdb.Engine` / `duckdb.Error, arrow.Error` | Return `Result<T, arrow.Error>` from a checked decoder. The method propagates the error after the visit. |
 | `ColumnView.null_count() -> u64` | `duckdb.Engine` / `duckdb.Error` | Counts the current column's nulls, including null keys for dictionary arrays. Each child has its own mask. |
 | `ColumnView.sum_i64()`, `min_i64()`, `max_i64()`, `sum_f64()` | `duckdb.Engine` / `duckdb.Error, arrow.Error` | Read valid BIGINT or DOUBLE values in the current batch. Empty and all-null columns return `.None`. The integer sum wraps on overflow. |
-| `append(conn: duckdb.Connection, table: str, batch: arrow.RecordBatch) -> u64` | `duckdb.Engine` / `duckdb.Error` | Borrows `batch` and executes one atomic `INSERT` matching columns **by name**. Empty batch returns `0` after input validation without checking the destination. |
+| `append(conn: duckdb.Connection, table: str, batch: arrow.RecordBatch) -> u64` | `duckdb.Engine` / `duckdb.Error` | Borrows `batch` and executes one atomic `INSERT` matching columns **by name**. Empty batches still validate destination table, columns, and write permissions before returning `0`. |
+| `append_into(conn: duckdb.Connection, target: duckdb.TableRef, batch: arrow.RecordBatch) -> u64` | `duckdb.Engine` / `duckdb.Error` | Same atomic `INSERT`, targeting a schema- or catalog-qualified table (`"catalog"."schema"."table"`). |
 
 After any failed batch, `next_view` and `next_batch` fail with `"Arrow reader cannot resume after a failed batch"` until the reader is closed.
 
@@ -92,6 +94,8 @@ For full Arrow usage and nested examples, see [pkg/arrow/README.md](../pkg/arrow
 | `duckdb.sql.Diagnostics` | `pub service Diagnostics { fn last_error() -> Option<duckdb.Error> }` | Returns the last native error on this layer. Shared across callers; local Blood decode failures do not update it; successful queries leave the previous error intact. |
 | `duckdb.sql.Memory` | `pub layer Memory: sql.Db, Diagnostics needs { duckdb.Engine } fails { sql.Error }` | Opens its own in-memory DuckDB database and connection. |
 | `duckdb.sql.Open(path: str)` | `pub layer Open(path: str): sql.Db, Diagnostics needs { duckdb.Engine } fails { sql.Error }` | Opens `path` and closes the `Database` handle after retaining the connection. Subject to duplicate-open rules. |
+| `duckdb.sql.OpenWith(path: str, config: duckdb.Config)` | `pub layer OpenWith(path: str, config: duckdb.Config): sql.Db, Diagnostics needs { duckdb.Engine } fails { sql.Error }` | Opens `path` with explicit `duckdb.Config` settings. |
+| `duckdb.sql.OpenReadOnly(path: str)` | `pub layer OpenReadOnly(path: str): sql.Db, Diagnostics needs { duckdb.Engine } fails { sql.Error }` | Opens an existing `path` with `duckdb.open_read_only` (`read_only: true`, `external_access: false`). |
 
 ### Transactions, parameters, and error mapping
 

@@ -10,11 +10,18 @@ typedef struct {
     struct ArrowSchema schema;
     struct ArrowArray batch;
     bool prefetched;
+    bool streaming;
+    bool finished;
 } arrow_reader;
 
-duckdb_v2_arrow_result_handle bloodduck_arrow_result(arrow_reader *r) { return r->result; }
+duckdb_v2_arrow_result_handle bloodduck_arrow_result(arrow_reader *r) { return r ? r->result : NULL; }
+
+bool bloodduck_arrow_unfinished(arrow_reader *r) {
+    return r && r->streaming && !r->finished;
+}
 
 void bloodduck_arrow_close(arrow_reader *r) {
+    if (!r) return;
     if (r->batch.release)
         r->batch.release(&r->batch);
     if (r->schema.release)
@@ -28,9 +35,11 @@ static int32_t start_reader(arrow_reader *r, int32_t status, arrow_reader **out,
     // Anything but a SELECT runs to its end here. See init_schema in columns.c.
     DUCKDB_V2_STATEMENT_TYPE type;
     if (!status) status = duckdb_v2_arrow_result_get_statement_type(r->result, &type, err);
-    if (!status && type != DUCKDB_V2_STATEMENT_TYPE_SELECT) {
+    if (!status) r->streaming = (type == DUCKDB_V2_STATEMENT_TYPE_SELECT);
+    if (!status && !r->streaming) {
         status = duckdb_v2_arrow_result_fetch_array(r->result, &r->batch, err);
         r->prefetched = true;
+        if (!status && !r->batch.release) r->finished = true;
     }
     if (!status) status = duckdb_v2_arrow_result_get_schema(r->result, &r->schema, err);
     const struct ArrowSchema *s = &r->schema;
@@ -48,6 +57,7 @@ static int32_t start_reader(arrow_reader *r, int32_t status, arrow_reader **out,
 
 int32_t bloodduck_arrow_open(duckdb_v2_connection_handle conn, duckdb_v2_sql_statement_handle stmt,
                              idx_t size, arrow_reader **out, idx_t *count, duckdb_v2_error_info_handle *err) {
+    if (!out || !count) return -2;
     arrow_reader *r = calloc(1, sizeof(*r));
     if (!r)
         return -1;
@@ -58,6 +68,7 @@ int32_t bloodduck_arrow_open(duckdb_v2_connection_handle conn, duckdb_v2_sql_sta
 int32_t bloodduck_arrow_prepared(duckdb_v2_prepared_statement_handle stmt,
                                  const duckdb_v2_value_handle *params, size_t n, idx_t size,
                                  arrow_reader **out, idx_t *count, duckdb_v2_error_info_handle *err) {
+    if (!out || !count) return -2;
     arrow_reader *r = calloc(1, sizeof(*r));
     if (!r)
         return -1;
@@ -66,6 +77,7 @@ int32_t bloodduck_arrow_prepared(duckdb_v2_prepared_statement_handle stmt,
 }
 
 int32_t bloodduck_arrow_next(arrow_reader *r, idx_t *rows, duckdb_v2_error_info_handle *err) {
+    if (!r || !rows) return -2;
     struct ArrowArray *a = &r->batch;
     *rows = 0;
     // End of stream is signaled by a released array. An empty array with a
@@ -78,9 +90,15 @@ int32_t bloodduck_arrow_next(arrow_reader *r, idx_t *rows, duckdb_v2_error_info_
                 a->release(a);
             memset(a, 0, sizeof(*a));
             int32_t status = duckdb_v2_arrow_result_fetch_array(r->result, a, err);
-            if (status) return status;
+            if (status) {
+                r->finished = true;
+                return status;
+            }
         }
-        if (!a->release) return 0;
+        if (!a->release) {
+            r->finished = true;
+            return 0;
+        }
         if (a->length < 0 || a->offset || a->null_count || a->dictionary ||
             a->n_children != r->schema.n_children || (a->n_children && !a->children))
             return -2;
@@ -108,6 +126,9 @@ static bool arrow_shape(const struct ArrowSchema *s) {
     if (!s || !s->release || !s->format || s->metadata || s->n_children < 0 ||
         (s->n_children && !s->children)) return false;
     const char *fmt = s->format;
+    // Arrow StringView/BinaryView ("vu"/"vz") use 3 + k variadic buffers and
+    // are not exposed through the fixed 3-buffer view interface.
+    if (!strcmp(fmt, "vu") || !strcmp(fmt, "vz")) return false;
     if (s->dictionary)
         return !s->n_children && fmt[0] && !fmt[1] && strchr("cCsSiIlL", fmt[0]);
     if (!strcmp(fmt, "+s")) return true;
@@ -128,6 +149,70 @@ static bool arrow_array_matches(const struct ArrowSchema *s, const struct ArrowA
     return a->n_buffers == buffers && a->buffers && (a->null_count <= 0 || a->buffers[0]);
 }
 
+// Validate Arrow offset buffers completely (starts at 0, monotonic non-decreasing,
+// bounded by max_end) before exposing buffers to zero-copy visitors.
+static bool arrow_offsets_i32_ok(const void *buf, size_t n, int64_t *end_out, bool exact, int64_t limit) {
+    if (!buf) return false;
+    const uint8_t *p = (const uint8_t *)buf;
+    int32_t prev;
+    memcpy(&prev, p, 4);
+    if (prev != 0) return false;
+    for (size_t i = 1; i <= n; ++i) {
+        int32_t cur;
+        memcpy(&cur, p + i * 4, 4);
+        if (cur < prev || (int64_t)cur > limit) return false;
+        prev = cur;
+    }
+    if (exact && (int64_t)prev != limit) return false;
+    if (end_out) *end_out = prev;
+    return true;
+}
+
+static bool arrow_offsets_i64_ok(const void *buf, size_t n, int64_t *end_out, bool exact, int64_t limit) {
+    if (!buf) return false;
+    const uint8_t *p = (const uint8_t *)buf;
+    int64_t prev;
+    memcpy(&prev, p, 8);
+    if (prev != 0) return false;
+    for (size_t i = 1; i <= n; ++i) {
+        int64_t cur;
+        memcpy(&cur, p + i * 8, 8);
+        if (cur < prev || cur > limit) return false;
+        prev = cur;
+    }
+    if (exact && prev != limit) return false;
+    if (end_out) *end_out = prev;
+    return true;
+}
+
+static bool arrow_dict_keys_ok(const struct ArrowSchema *s, const struct ArrowArray *a) {
+    if (!a->dictionary || a->dictionary->length < 0) return false;
+    size_t n = (size_t)a->length;
+    if (!n) return true;
+    if (!a->buffers[1]) return false;
+    uint64_t dict_len = (uint64_t)a->dictionary->length;
+    const uint8_t *valid = (a->null_count != 0 && a->buffers[0]) ? (const uint8_t *)a->buffers[0] : NULL;
+    const uint8_t *keys = (const uint8_t *)a->buffers[1];
+    char kind = s->format[0];
+    for (size_t i = 0; i < n; ++i) {
+        if (valid && !((valid[i >> 3] >> (i & 7)) & 1)) continue;
+        uint64_t idx = 0;
+        switch (kind) {
+        case 'c': { int8_t v; memcpy(&v, keys + i, 1); if (v < 0) return false; idx = (uint64_t)v; break; }
+        case 'C': { uint8_t v; memcpy(&v, keys + i, 1); idx = v; break; }
+        case 's': { int16_t v; memcpy(&v, keys + i * 2, 2); if (v < 0) return false; idx = (uint64_t)v; break; }
+        case 'S': { uint16_t v; memcpy(&v, keys + i * 2, 2); idx = v; break; }
+        case 'i': { int32_t v; memcpy(&v, keys + i * 4, 4); if (v < 0) return false; idx = (uint64_t)v; break; }
+        case 'I': { uint32_t v; memcpy(&v, keys + i * 4, 4); idx = v; break; }
+        case 'l': { int64_t v; memcpy(&v, keys + i * 8, 8); if (v < 0) return false; idx = (uint64_t)v; break; }
+        case 'L': { uint64_t v; memcpy(&v, keys + i * 8, 8); idx = v; break; }
+        default: return false;
+        }
+        if (idx >= dict_len) return false;
+    }
+    return true;
+}
+
 static bool arrow_child_length(const struct ArrowSchema *s, const struct ArrowArray *parent,
                                const struct ArrowArray *child) {
     if (!strcmp(s->format, "+s")) return parent->length == child->length;
@@ -137,26 +222,17 @@ static bool arrow_child_length(const struct ArrowSchema *s, const struct ArrowAr
                (uint64_t)parent->length <= PTRDIFF_MAX / width &&
                (uint64_t)child->length == (uint64_t)parent->length * width;
     }
-    // List offsets can only address elements within the child. Blood's
-    // constructor checks every offset when building the owned array.
-    if (!parent->buffers[1]) return false;
-    size_t n = parent->length;
-    if (!strcmp(s->format, "+l")) {
-        int32_t end;
-        memcpy(&end, (const uint8_t *)parent->buffers[1] + n * 4, 4);
-        return end == child->length;
-    }
-    if (!strcmp(s->format, "+L")) {
-        int64_t end;
-        memcpy(&end, (const uint8_t *)parent->buffers[1] + n * 8, 8);
-        return end == child->length;
-    }
+    size_t n = (size_t)parent->length;
+    if (!strcmp(s->format, "+l"))
+        return arrow_offsets_i32_ok(parent->buffers[1], n, NULL, true, child->length);
+    if (!strcmp(s->format, "+L"))
+        return arrow_offsets_i64_ok(parent->buffers[1], n, NULL, true, child->length);
     return false;
 }
 
 static bool arrow_lookup(arrow_reader *r, const idx_t *path, size_t depth,
                          const struct ArrowSchema **schema, const struct ArrowArray **array) {
-    if (!path || !depth || depth > 65 || r->schema.n_children < 0 || !r->schema.children) return false;
+    if (!r || !path || !depth || depth > 65 || r->schema.n_children < 0 || !r->schema.children) return false;
     const struct ArrowSchema *s = &r->schema;
     const struct ArrowArray *a = &r->batch;
     if (array && (r->prefetched || !a->release || !a->children || a->offset || a->null_count ||
@@ -180,12 +256,14 @@ static bool arrow_lookup(arrow_reader *r, const idx_t *path, size_t depth,
 }
 
 bool bloodduck_arrow_field(arrow_reader *r, const idx_t *path, size_t depth, idx_t *children,
-                           bool *dictionary, bool *ordered) {
+                           bool *dictionary, bool *ordered, bool *nullable) {
     const struct ArrowSchema *s;
-    if (!arrow_lookup(r, path, depth, &s, NULL)) return false;
+    if (!children || !dictionary || !ordered || !nullable || !arrow_lookup(r, path, depth, &s, NULL))
+        return false;
     *children = s->n_children;
     *dictionary = s->dictionary != NULL;
     *ordered = (s->flags & ARROW_FLAG_DICTIONARY_ORDERED) != 0;
+    *nullable = (s->flags & ARROW_FLAG_NULLABLE) != 0;
     return true;
 }
 
@@ -202,26 +280,30 @@ typedef struct {
 } arrow_buffers;
 
 static bool arrow_data(const struct ArrowSchema *s, const struct ArrowArray *a, arrow_buffers *b) {
-    size_t n = a->length;
+    size_t n = (size_t)a->length;
     const char *fmt = s->format;
     if (!strcmp(fmt, "n")) return true;
     if (a->null_count && a->buffers[0]) b->size[0] = (n + 7) / 8;
     if (a->n_buffers == 3) {
-        if (!a->buffers[1]) return false;
-        int64_t end;
+        int64_t end = 0;
         if (*fmt == 'u' || *fmt == 'z') {
-            int32_t small;
-            memcpy(&small, (const uint8_t *)a->buffers[1] + 4 * n, 4);
-            end = small;
+            if (!arrow_offsets_i32_ok(a->buffers[1], n, &end, false, PTRDIFF_MAX)) return false;
             b->size[1] = 4 * (n + 1);
         } else {
-            memcpy(&end, (const uint8_t *)a->buffers[1] + 8 * n, 8);
+            if (!arrow_offsets_i64_ok(a->buffers[1], n, &end, false, PTRDIFF_MAX)) return false;
             b->size[1] = 8 * (n + 1);
         }
-        if (end < 0 || end > PTRDIFF_MAX) return false;
-        b->size[2] = end;
+        b->size[2] = (size_t)end;
     } else if (!strcmp(fmt, "+l") || !strcmp(fmt, "+L")) {
-        b->size[1] = (n + 1) * (fmt[1] == 'l' ? 4 : 8);
+        int64_t child_len = (a->n_children == 1 && a->children && a->children[0]) ? a->children[0]->length : -1;
+        if (child_len < 0) return false;
+        if (fmt[1] == 'l') {
+            if (!arrow_offsets_i32_ok(a->buffers[1], n, NULL, true, child_len)) return false;
+            b->size[1] = (n + 1) * 4;
+        } else {
+            if (!arrow_offsets_i64_ok(a->buffers[1], n, NULL, true, child_len)) return false;
+            b->size[1] = (n + 1) * 8;
+        }
     } else if (!strcmp(fmt, "+s") || !strncmp(fmt, "+w:", 3)) {
         // Only the validity bitmap belongs to these parents.
     } else if (!strcmp(fmt, "b")) {
@@ -246,6 +328,7 @@ static bool arrow_data(const struct ArrowSchema *s, const struct ArrowArray *a, 
     else if (fmt[0] && !fmt[1] && strchr("iIf", *fmt)) b->size[1] = n * 4;
     else if (fmt[0] && !fmt[1] && strchr("lLg", *fmt)) b->size[1] = n * 8;
     else return false;
+    if (s->dictionary && !arrow_dict_keys_ok(s, a)) return false;
     for (int64_t i = 0; i < a->n_buffers; ++i) {
         if (b->size[i] && !a->buffers[i]) return false;
         b->data[i] = b->size[i] ? a->buffers[i] : NULL;

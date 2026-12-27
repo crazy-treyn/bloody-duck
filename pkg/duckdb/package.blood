@@ -4,16 +4,16 @@ Package {
     src: "src"
     test_caps: [.Fs, .Env, .Clock, .Scheduler]
     ffi: Ffi {
-        symbols: ["duckdb_v2_*", "bloodduck_*"]
+        symbols: ["bloodduck_*"]
         common: Link {
             c_sources: ["src/bridge.c", "src/params.c", "src/arrow.c", "src/columns.c", "src/nested.c", "src/bulk.c"]
-            libs: ["duckdb_static", "core_functions_extension", "parquet_extension", "json_extension"]
+            libs: ["core_functions_extension", "parquet_extension", "json_extension"]
         }
-        linux: Link { libs: ["stdc++", "m"] }
-        macos: Link { libs: ["c++"] }
+        linux: Link { libs: ["duckdb_loadable_extensions", "duckdb_httplib", "duckdb_static", "stdc++", "dl", "m"] }
+        macos: Link { libs: ["duckdb_loadable_extensions", "duckdb_httplib", "duckdb_static", "c++"] }
         windows: Link {
             c_flags: ["-DDUCKDB_STATIC_BUILD"]
-            libs: ["rstrtmgr"]
+            libs: ["duckdb_static", "rstrtmgr", "ws2_32", "bcrypt"]
         }
     }
 }

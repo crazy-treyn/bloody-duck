@@ -286,3 +286,32 @@ test "JSON and Parquet extensions work directly inside the SQL layer" {
         }
     }
 }
+
+test "OpenWith and OpenReadOnly enforce configuration and block exports" {
+    provide { duckdb.Engine, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("sql-duckdb-ro")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let missing = std.path.join(dir, "missing.duckdb")
+        let open_missing = try {
+            provide { OpenReadOnly(missing) } {
+                sql"SELECT 1".scalar<i64>()?
+            }
+        }
+        assert open_missing is .Err(sql.Error.Connection)
+        assert !std.sys.Fs.exists(missing)?
+
+        let path = std.path.join(dir, "data.duckdb")
+        let export_csv = std.path.join(dir, "exfil.csv")
+        provide { OpenWith(path, duckdb.Config { threads: 1, async_threads: 1 }) } {
+            assert sql"SELECT current_setting('async_threads')::BIGINT".scalar<i64>()? == 1
+            sql.exec_script("CREATE TABLE items(v BIGINT); INSERT INTO items VALUES (77)")?
+        }
+        provide { OpenReadOnly(path) } {
+            assert sql"SELECT v FROM items".scalar<i64>()? == 77
+            assert (try sql.exec("DELETE FROM items", [])) is .Err(_)
+            assert (try sql.exec("COPY (SELECT * FROM items) TO '${export_csv.replace("'", "''")}'", [])) is .Err(_)
+        }
+        assert !std.sys.Fs.exists(export_csv)?
+    }
+}

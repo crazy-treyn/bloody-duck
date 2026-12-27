@@ -135,7 +135,7 @@ priv fn field_at(s: duckdb.ArrowStream, path: [u64]) -> arrow.Field
     } else {
         data_type(fmt)?
     }
-    arrow.Field.new(field.name, move dt, true)
+    arrow.Field.new(field.name, move dt, field.nullable)
 }
 
 priv fn reader_from(move stream: duckdb.ArrowStream) -> Reader needs { duckdb.Engine } fails { duckdb.Error } {
@@ -255,4 +255,35 @@ pub fn Reader.next_batch(mut r: Reader) -> Option<arrow.RecordBatch>
         columns.push(column(r.stream, [i], r.schema.fields[i].data_type, n)?)
     }
     .Some(arrow.RecordBatch.with_row_count(r.schema.clone(), move columns, n)?)
+}
+
+/// Stream all remaining batches as an Arrow IPC stream with bounded O(1 batch)
+/// memory by clearing a single message buffer after each sink callback.
+/// Returns the total number of rows written.
+pub fn Reader.write_ipc_stream(
+    mut r: Reader,
+    options: arrow.IpcWriteOptions,
+    sink: |[u8]| -> () from { sink } fails E,
+) -> u64 needs { duckdb.Engine } fails { duckdb.Error, arrow.Error, E } {
+    let wire = std.bytes.Bytes.with_capacity(1024u64)
+    let _ = arrow.write_schema_message(mut wire, r.schema, options)?
+    sink(wire.view_of())?
+    wire.clear()
+
+    let scratch = arrow.IpcCompressScratch.new()
+    let emitted_dicts: Vec<arrow.EmittedDict> = []
+    let dummy_blocks = std.bytes.Bytes.new()
+    let total_rows: u64 = 0
+    while r.next_batch()? is .Some(batch) {
+        total_rows += batch.num_rows()
+        arrow.write_batch_dictionaries(mut wire, batch, options, mut scratch, mut dummy_blocks, mut emitted_dicts)?
+        dummy_blocks.clear()
+        let _ = arrow.write_record_batch_message(mut wire, batch, options, mut scratch)?
+        sink(wire.view_of())?
+        wire.clear()
+    }
+    wire.push_u32_le(0xffffffffu32)
+    wire.push_u32_le(0u32)
+    sink(wire.view_of())?
+    total_rows
 }

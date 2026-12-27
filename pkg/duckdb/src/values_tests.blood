@@ -375,3 +375,73 @@ test "casts with retained connection after parents close" {
         assert !cursor.next()?
     }
 }
+
+test "adversarial string, blob, float, unsigned and exact-text boundaries" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+
+        // Inline and out-of-line string/blob length thresholds including embedded NULs.
+        for len in [0u64, 1, 11, 12, 13, 22, 23, 24, 25, 100, 4096, 70000] {
+            let b = std.bytes.Bytes.with_capacity(len)
+            for i in 0..len { b.push_byte((65u64 + (i % 26)).to_u8()) }
+            let s = b.to_str() ?? ""
+            let got_s = conn.scalar("SELECT ?::VARCHAR", [.Text(s.clone())])?
+            assert got_s is .Text(out_s) && out_s == s
+            let raw = std.bytes.Bytes.into_vec(move b)
+            let got_b = conn.scalar("SELECT ?::BLOB", [.Bytes(raw.clone())])?
+            assert got_b is .Bytes(out_b) && out_b == raw
+        }
+        for nul_str in ["\0", "a\0b", "123456789012\0after_inline"] {
+            let got = conn.scalar("SELECT ?::VARCHAR", [.Text(nul_str.clone())])?
+            assert got is .Text(out_s) && out_s == nul_str && out_s.len() == nul_str.len()
+            let raw = Vec.with_capacity<u8>(nul_str.len())
+            for i in 0..nul_str.len() { raw.push(nul_str.byte(i)) }
+            let got_b = conn.scalar("SELECT ?::BLOB", [.Bytes(raw.clone())])?
+            assert got_b is .Bytes(out_b) && out_b == raw
+        }
+
+        // IEEE float edge cases: NaN, +Inf, -Inf, -0.0
+        let flt = conn.query("SELECT 'NaN'::DOUBLE, 'Inf'::DOUBLE, '-Inf'::DOUBLE, (-0.0)::DOUBLE", [])?
+        let r = flt.rows[0].view_of()
+        assert r[0] is .Real(nan_v) && nan_v != nan_v
+        assert r[1] is .Real(pinf) && pinf > 1.0e300 && pinf == pinf
+        assert r[2] is .Real(ninf) && ninf < -1.0e300 && ninf == ninf
+        assert r[3] is .Real(nz) && nz == 0.0
+        // Round-trip NaN / +/-Inf through parameter binding
+        if r[0] is .Real(nan_v) {
+            assert conn.scalar("SELECT isnan(?::DOUBLE)", [.Real(nan_v)])? is .Bool(true)
+        }
+        if r[1] is .Real(pinf) {
+            assert conn.scalar("SELECT isinf(?::DOUBLE) AND ?::DOUBLE > 0", [.Real(pinf), .Real(pinf)])? is .Bool(true)
+        }
+        if r[2] is .Real(ninf) {
+            assert conn.scalar("SELECT isinf(?::DOUBLE) AND ?::DOUBLE < 0", [.Real(ninf), .Real(ninf)])? is .Bool(true)
+        }
+
+        // UInt(u64.MAX) and TIMESTAMP_TZ_NS boundaries
+        let umax = conn.scalar("SELECT ?::UBIGINT", [.UInt(std.u64.MAX)])?
+        assert umax is .UInt(u) && u == std.u64.MAX
+        assert umax.to_exact_text() == .Some("18446744073709551615")
+        for ns in [-1000000000i64, 0i64, 1700000000123456789i64] {
+            let ts = conn.scalar("SELECT ?::TIMESTAMPTZ_NS", [.TimestampTzNs(ns)])?
+            assert ts is .TimestampTzNs(got_ns) && got_ns == ns
+        }
+
+        // Exact 128-bit & DECIMAL base-10 formatting without floats
+        let hmin = HugeInt { lower: 0, upper: std.i64.MIN }
+        let hmax = HugeInt { lower: std.u64.MAX, upper: std.i64.MAX }
+        assert hmin.to_exact_text() == "-170141183460469231731687303715884105728"
+        assert hmax.to_exact_text() == "170141183460469231731687303715884105727"
+        assert HugeInt.from_i64(0).to_exact_text() == "0"
+        assert HugeInt.from_i64(-1).to_exact_text() == "-1"
+        assert (Value.UHugeInt { upper: std.u64.MAX, lower: std.u64.MAX }).to_exact_text() == .Some("340282366920938463463374607431768211455")
+        assert (Value.Decimal { unscaled: HugeInt.from_i64(0), precision: 8, scale: 4 }).to_exact_text() == .Some("0.0000")
+        assert (Value.Decimal { unscaled: HugeInt.from_i64(4200), precision: 10, scale: 2 }).to_exact_text() == .Some("42.00")
+        assert (Value.Decimal { unscaled: HugeInt.from_i64(-5), precision: 10, scale: 3 }).to_exact_text() == .Some("-0.005")
+        assert (Value.Decimal { unscaled: HugeInt.from_i64(-12345), precision: 5, scale: 0 }).to_exact_text() == .Some("-12345")
+        assert Value.Null.to_exact_text() is .None
+    }
+}

@@ -10,7 +10,7 @@ fi
 version=v2.0.1
 mode=${DUCKDB_LINK:-static}
 host=$(uname -sm)
-files=(libduckdb_static.a libcore_functions_extension.a libparquet_extension.a libjson_extension.a)
+files=(libduckdb_static.a libcore_functions_extension.a libparquet_extension.a libjson_extension.a libduckdb_loadable_extensions.a libduckdb_httplib.a)
 case "$host" in
 'Darwin arm64')
     if [[ $mode != static ]]; then
@@ -85,6 +85,8 @@ f2a263301f663ce554fae98f68692f23e6569d505ac801f3b613ad0ac93c3ced  libduckdb_stat
 04afa455403f58b47049305d214b67f09c7ef6f8f1df31e0444b831d35b08c00  libcore_functions_extension.a
 012af7566f8768a7653eb1271fb3b0bbbec43b5d8817f2d711ed6788b32e6d36  libjson_extension.a
 865d22fd26f135cd18d2c80796a58b41d64d1d268bd5010f632976eb708ddfbe  libparquet_extension.a
+988a6e5e96d96f56bba1e85ad388923b0154fae787efd090aa705ab439f90d9c  libduckdb_loadable_extensions.a
+bac4c1d48df70146b33f99d889e6719b6f61c89d43851e246ef7ae798c96add8  libduckdb_httplib.a
 PINS
 )
 
@@ -161,6 +163,9 @@ install_linux() (
         printf 'INPUT(-lduckdb)\n' > "$stage/lib/libduckdb_static.a"
         for ext in core_functions parquet json; do
             ar rcs "$stage/lib/lib${ext}_extension.a"
+        done
+        for cap in duckdb_loadable_extensions duckdb_httplib; do
+            ar rcs "$stage/lib/lib${cap}.a"
         done
     fi
     if [[ -e $libs || -L $libs ]]; then mv -T "$libs" "$stage/old"; fi

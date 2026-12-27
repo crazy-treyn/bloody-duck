@@ -245,7 +245,7 @@ priv fn write_node(mut batch: duckdb.ColumnBatch, col: u64, array: arrow.Array, 
     }
 }
 
-priv fn append_nested(conn: duckdb.Connection, table: str, input: arrow.RecordBatch)
+priv fn append_nested(conn: duckdb.Connection, target: duckdb.TableRef, input: arrow.RecordBatch)
     -> u64 needs { duckdb.Engine } fails { duckdb.Error } {
     let nodes = Vec.new<duckdb.ColumnNode>()
     let slots: u64 = 0
@@ -256,7 +256,6 @@ priv fn append_nested(conn: duckdb.Connection, table: str, input: arrow.RecordBa
         names.push(field.name.clone())
         describe_node(field.data_type, field.name, 1, mut slots, mut nodes)?
     }
-    if input.num_rows() == 0 { return 0 }
     let batch = conn.column_tree(input.num_columns(), nodes.view_of())?
     defer duckdb.ColumnBatch.close(move batch)
     let scratch = std.bytes.Bytes.new()
@@ -271,5 +270,5 @@ priv fn append_nested(conn: duckdb.Connection, table: str, input: arrow.RecordBa
         }
         at += count
     }
-    conn.insert_columns(table, names.view_of(), mut batch)?
+    conn.insert_columns_into(target, names.view_of(), mut batch)?
 }

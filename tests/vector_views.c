@@ -77,5 +77,40 @@ int main(void) {
     child[64] = child[66] = INT64_MIN;
     assert(bloodduck_sum(&b, 1, &total) == -2);
     assert(init_views(&b, 4, NULL) == -4);
+
+    // Bounds & NULL guards on bloodduck_name and bloodduck_copy_bytes.
+    uint8_t scratch[16] = {0};
+    assert(bloodduck_name(NULL, 0, scratch, sizeof(scratch)) == 0);
+    assert(bloodduck_name(&b, 3, scratch, sizeof(scratch)) == 0);
+    columns[0].name = (duckdb_v2_identifier_t){"abc", 3};
+    assert(bloodduck_name(&b, 0, NULL, sizeof(scratch)) == 3);
+    assert(bloodduck_name(&b, 0, scratch, sizeof(scratch)) == 3 && !memcmp(scratch, "abc", 3));
+    bloodduck_copy_bytes(NULL, 0, 0, scratch, 3);
+    bloodduck_copy_bytes(&b, 3, 0, scratch, 3);
+    bloodduck_copy_bytes(&b, 0, 0, scratch, 3); // BIGINT column is ignored safely
+
+    // CONSTANT vector O(1) sum & copy_i64, plus 64-bit word validity sweeps.
+    int64_t constant_val = 7;
+    duckdb_v2_sel_t zero_sel = 0;
+    column extra_cols[2] = {0};
+    extra_cols[0].type = DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT;
+    extra_cols[0].encoding = DUCKDB_V2_VECTOR_TYPE_CONSTANT;
+    extra_cols[0].view = (duckdb_v2_vector_view){&constant_val, NULL, &zero_sel, 100};
+    int64_t flat_vals[130];
+    for (int i = 0; i < 130; ++i) flat_vals[i] = 1;
+    uint64_t flat_mask[3] = {UINT64_MAX, UINT64_MAX ^ (UINT64_C(1) << 1), 0x3u}; // row 65 is NULL
+    extra_cols[1].type = DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT;
+    extra_cols[1].encoding = DUCKDB_V2_VECTOR_TYPE_FLAT;
+    extra_cols[1].view = (duckdb_v2_vector_view){flat_vals, flat_mask, NULL, 130};
+    batch b2 = {.width = 2, .length = 100, .columns = extra_cols};
+    assert(bloodduck_sum(&b2, 0, &total) == 0 && total == 700);
+    int64_t out100[100] = {0};
+    assert(bloodduck_copy_i64(&b2, 0, out100, 100) == 0 && out100[0] == 7 && out100[99] == 7);
+    b2.length = 130;
+    assert(bloodduck_sum(&b2, 1, &total) == 0 && total == 129);
+    int64_t out130[130] = {0};
+    assert(bloodduck_copy_i64(&b2, 1, out130, 130) == -3);
+    flat_mask[1] = UINT64_MAX;
+    assert(bloodduck_copy_i64(&b2, 1, out130, 130) == 0 && out130[65] == 1 && out130[129] == 1);
     return 0;
 }

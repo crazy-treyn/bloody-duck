@@ -61,15 +61,26 @@ Use `duckdb.open_with(path, config)?` to pass a `duckdb.Config` struct when crea
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `threads` | `u64` | `0` | Leave thread count to DuckDB when `0`; otherwise set `threads`. |
+| `threads` | `u64` | `0` | Leave worker thread count to DuckDB when `0`; otherwise set `threads`. |
+| `external_threads` | `u64` | `0` | Leave external thread count to DuckDB when `0`; otherwise set `external_threads`. |
+| `async_threads` | `u64` | `0` | Background I/O worker count. When `0`, bounds DuckDB's default to `min(threads, 4)` (or `4` when `threads == 0`) instead of `4 * cores`. |
 | `memory_limit` | `str` | `""` | Use DuckDB's default buffer manager limit when empty; otherwise set `memory_limit` (for example `"256MB"`). NUL fails with `"NUL in memory limit"`. |
 | `read_only` | `bool` | `false` | Protect the initially attached, existing database file against writes. |
 | `external_access` | `bool` | `true` | Set `enable_external_access`, controlling external file reads, writes, and attachments. |
 | `autoinstall_extensions` | `bool` | `false` | Set `autoinstall_known_extensions`. Automatic installation is off by default. |
+| `autoload_extensions` | `bool` | `false` | Set `autoload_known_extensions`. Automatic loading is off by default. |
+| `allow_community_extensions` | `bool` | `false` | Set `allow_community_extensions`. Community extensions are off by default. |
+| `allow_unsigned_extensions` | `bool` | `false` | Set `allow_unsigned_extensions`. Unsigned extensions are off by default. |
+| `allow_persistent_secrets` | `bool` | `false` | Set `allow_persistent_secrets`. Persistent secret storage is off by default. |
+| `extension_directory` / `temp_directory` / `max_temp_directory_size` | `str` | `""` | Set the corresponding DuckDB directory/size option when nonempty. |
+| `max_execution_time_ms` | `u64` | `0` | Set `max_execution_time` (milliseconds) when nonzero. |
+| `disabled_filesystems` | `str` | `""` | Comma-separated filesystem names passed to `disabled_filesystems` after attach. |
+| `allowed_directories` | `Vec<str>` | `[]` | Allowlisted directories applied before disabling `enable_external_access`. |
+| `lock_configuration` | `bool` | `false` | Lock configuration against later `SET` statements after opening. |
 
 Keep these limits in mind:
 
-- `read_only: true` protects the attached database file, but still allows temporary tables, file exports, and other attachments when `external_access` is `true`.
+- `read_only: true` alone protects the attached database file, but still allows temporary tables, file exports, and other attachments when `external_access` is `true`. Use `duckdb.open_read_only(path)?` to set both `read_only: true` and `external_access: false` (and fail without creating a `.duckdb` or `.wal` file if `path` is missing).
 - DuckDB rejects a read-only in-memory database.
 - `memory_limit` does not cap total process memory or owned Blood allocations.
 - Disabling `external_access` restricts engine file operations, not arbitrary SQL safety. Keep SQL trusted, bind parameters, and isolate untrusted workloads at the process level.
@@ -116,7 +127,8 @@ Pick the execution method that matches the result you expect. See [exact values]
 | --- | --- | --- |
 | `conn.exec(sql)` | `u64` | Executes one statement to completion, drains results, and returns the changed-row count. |
 | `conn.exec_params(sql, params)` | `u64` | Executes one parameterized statement and returns the changed-row count. |
-| `conn.exec_script(sql)` | unit | Executes multiple statements sequentially with no implicit transaction. |
+| `conn.exec_script(sql)` / `conn.exec_script_indexed(sql)` | unit | Executes multiple statements sequentially with no implicit transaction; `exec_script_indexed` fails with `ScriptError { statement, error }` giving the 1-based failing statement ordinal. |
+| `conn.statement_kind(sql)` | `duckdb.StatementKind` | Classifies a single SQL statement using DuckDB's parser without executing it. |
 | `conn.scalar_i64(sql)` / `conn.scalar_i64_params(sql, params)` | `i64` | Requires one row and one non-null `BIGINT` column. Performs no implicit casts. |
 | `conn.scalar(sql, params)` | `duckdb.Value` | Requires one row and one column of any supported type, including SQL `NULL` as `.Null`. |
 | `conn.query(sql, params)` | `duckdb.Rows` | Materializes all owned rows into `Rows { names: Vec<str>, rows: Vec<Vec<Value>> }`. |
@@ -306,7 +318,7 @@ test "insert column slices as one statement" {
 }
 ```
 
-`exec_many` performs one prepared execution per parameter set and stops on the first failure. For larger inputs, `ColumnBatch` stages copied chunks for one atomic insert. Write every column in order with the same number of rows, up to `batch.capacity()`, then repeat for each chunk. Binding seals the batch, even if execution later fails. Close it after use. Each table or column name is one literal identifier. A dot is part of the name.
+`exec_many` performs one prepared execution per parameter set and stops on the first failure. For larger inputs, `ColumnBatch` stages copied chunks for one atomic insert. Write every column in order with the same number of rows, up to `batch.capacity()`, then repeat for each chunk. Binding seals the batch, even if execution later fails; call `batch.reset()?` to clear and reuse the same batch across multiple inserts, or close it after use. Each table or column name in `insert_columns` is one literal identifier (a dot is part of the name). To target a specific schema or attached catalog, use `conn.insert_columns_into(duckdb.TableRef { catalog: ..., schema: "raw", table: "quotes" }, names, mut batch)?`.
 
 - `write_buffers` accepts 8–64-bit signed and unsigned integers, 32/64-bit floats, booleans, dates, times, timestamps and decimals. Use little-endian bytes with offsets in elements. Dates are 32-bit days, times and timestamps use the 64-bit units from the matching native value type. Decimal input always uses a signed, unscaled 128-bit integer. The writer validates precision before narrowing to DuckDB's storage width.
 - `write_binary` accepts `.Text` or `.Bytes`. Pass the offsets buffer, the large-offset flag, a starting offset index, the payload and the validity bitmap and bit offset. Ordinary offsets are signed 32-bit little-endian integers, large offsets are 64-bit. Include one extra offset for the end. Text requires valid UTF-8, including after embedded NUL bytes.
@@ -359,7 +371,8 @@ Only one active result is allowed per connection at a time. Each `cursor.next()?
 | `Cursor.copy_i64(c, col, mut dest) -> u64` | Copies a non-null `BIGINT` column in one call. Fails with `"Destination is shorter than the chunk"` or `"Column contains NULL"` before writing. |
 | `Cursor.value(c, row, col) -> Value` | Copies one owned cell from the current chunk. |
 | `Cursor.collect(mut c) -> Rows` | Materializes all remaining chunks into owned `Rows`. |
-| `Cursor.close(move c)` | Closes the cursor and releases the connection slot. |
+| `Cursor.finish(move c)` | Drains remaining chunks to completion (committing writing CTEs) and closes the cursor. |
+| `Cursor.close(move c)` | Interrupts an unfinished streaming query so closing does not block, then releases the connection slot. |
 
 You can optionally run `SET max_streaming_buffer_size = '256KB'` on a connection to tune DuckDB's queue of unread results, then run `RESET max_streaming_buffer_size` after closing the reader. Neither that setting nor `memory_limit` caps total process memory. See the [streaming benchmark](../bench/README.md#peak-memory-during-a-long-scan) for measured comparisons.
 
@@ -401,7 +414,7 @@ test "native guide: read chunks with each_chunk and Cursor" {
 
 ## Read and write Parquet, CSV, and JSON
 
-The native package ([pkg/duckdb/package.blood](../pkg/duckdb/package.blood)) statically links `core_functions_extension`, `parquet_extension`, and `json_extension` and registers all three automatically when the first database opens. No runtime downloads or explicit registration calls are required.
+The native package ([pkg/duckdb/package.blood](../pkg/duckdb/package.blood)) statically links `core_functions_extension`, `parquet_extension`, and `json_extension` and registers all three automatically when the first database opens. No runtime downloads or explicit registration calls are required. On ordinary dynamic-libc Linux and macOS builds, `duckdb_loadable_extensions` and `duckdb_httplib` are also linked so `INSTALL`/`LOAD` of external DuckDB extensions works on demand (`duckdb.loadable_extensions_enabled()` reports availability; fully static Linux glibc builds safely disable `dlopen`-based extensions).
 
 | Format | Registration | Write SQL (bind path as `?`) | Read SQL |
 | --- | --- | --- | --- |
@@ -745,12 +758,12 @@ test "native guide: share a pool between tasks" {
 }
 ```
 
-- **Open:** `Pool.open(path, config)?` uses default engine settings. For anything else open the database yourself and pass it to `Pool.new(move db, config)?`. The pool then owns `db` and closes it, even if `Pool.new` fails.
+- **Open:** `Pool.open(path, config)?` uses default engine settings. `Pool.open_with(path, db_config, config)?` and `Pool.open_read_only(path, config)?` pass engine configuration directly, or open the database yourself and pass it to `Pool.new(move db, config)?`. The pool then owns `db` and closes it, even if `Pool.new` fails.
 - **Wait:** `max_connections` defaults to 8 and `acquire_timeout_ms` to 5000. A checkout that waits longer fails with `duckdb.POOL_TIMEOUT`. `0` fails at once. A nested checkout needs a second connection, so pass `conn` down instead.
 - **State:** every checkout is a new session. Temporary tables, `USE` and prepared statements never reach the next one. Run any per-session `SET` inside the checkout. Plain `SET` still reaches everyone for settings that DuckDB keeps globally, such as `default_order`, `threads` and `memory_limit`.
 - **Transactions:** use `conn.tx`. If the body returns with a manual transaction still open, the pool rolls it back and the checkout fails.
 - **Results:** close every cursor and stream inside the body. If a `SELECT` is left that was not read to its end, the pool stops it and the checkout fails.
-- **Stop:** `Pool.shutdown(pool)` refuses new checkouts, fails the waiting ones with `duckdb.CLOSED` and lets running ones finish. It does not wait for them.
+- **Stop:** `Pool.shutdown(pool)` refuses new checkouts, fails the waiting ones with `duckdb.CLOSED` and lets running ones finish without waiting. `Pool.shutdown_and_wait(pool)` also waits until all active checkouts finish.
 - **Share:** `pool.share()` returns another handle for a task that outlives the scope. Close each handle once.
 - **Cancel:** take `conn.control()?` inside the checkout and hand it to a watcher. It cannot interrupt the next user, because every checkout is a new session.
 
@@ -807,7 +820,7 @@ DuckDB also splits a single query across engine threads. All connections to one 
 
 ## Handle duckdb.Error and error codes
 
-Driver calls report failures as `duckdb.Error { code: i32, message: str }`, where `message` is an owned Blood string.
+Driver calls report failures as `duckdb.Error { code: i32, message: str }`, where `message` is an owned Blood string. Use `e.kind()` (`duckdb.ErrorKind`) for structured classification instead of matching diagnostic text.
 
 | Code | Meaning |
 | --- | --- |
