@@ -92,6 +92,19 @@ DUCKDB_WEB_SITE=../build/web/installed npm test
 
 Opt-in remote/S3 checks: `npm run test:remote`, `npm run test:presigned`, `web/checks/private-s3.sh` (from repo root).
 
+## Commit Messages
+
+Write commit messages and PR titles using Conventional Commits:
+
+```text
+<type>(<scope>): <imperative summary>
+```
+
+- **Types:** `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`.
+- **Scope:** Name the affected module, subsystem, or package (for example `bridge`, `arrow`, `sql`, `pool`, `bulk`, `web`, `ci`). Use a comma-separated pair (for example `arrow,bridge`) when a commit spans two subsystems, or omit the scope for repo-wide changes.
+- **Subject:** Keep it concise (~72 characters max), lowercase, imperative mood, stating the concrete code or behavior change in the diff.
+- **Body:** For multi-part or non-obvious commits, include a blank line followed by concise bullet points stating what changed and why, grounded strictly in the technical change itself.
+
 ## Cutting a Release
 
 Follow the 2-step automated release runbook in [RELEASING.md](RELEASING.md#cut-a-release-vxyz):
