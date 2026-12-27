@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Bloody Duck `0.1.1` is experimental and pre-1.0. We publish security fixes on `master` and new release tags.
+Bloody Duck `0.1.2` is experimental and pre-1.0. We publish security fixes on `master` and new release tags.
 
 ## Report a vulnerability
 
@@ -43,7 +43,7 @@ Include the affected revision, impact, reproduction steps and relevant configura
 ### Errors, logging, and notices
 
 - Error messages from DuckDB or the host may include SQL text, URLs, or data values. Redact errors before collecting telemetry or logs, and never log or persist temporary credentials or presigned URLs.
-- When distributing applications, keep the [client license](LICENSE), [DuckDB license](pkg/duckdb/src/duckdb/LICENSE), and [third-party notices](pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt). Browser deployments must keep `NOTICE.txt` (from `bloody-duck-0.1.1-browser.zip`).
+- When distributing applications, keep the [client license](LICENSE), [DuckDB license](pkg/duckdb/src/duckdb/LICENSE), and [third-party notices](pkg/duckdb/DuckDB-THIRD-PARTY-NOTICES.txt). Browser deployments must keep `NOTICE.txt` (from `bloody-duck-0.1.2-browser.zip`).
 
 ### Non-goals
 

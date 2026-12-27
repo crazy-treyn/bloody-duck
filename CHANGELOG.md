@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-27
+
+### Changed
+
+- Automatically register the statically linked native `json` and `parquet` extensions alongside `core_functions` when the first database opens (including `duckdb.sql.Memory` and `duckdb.sql.Open`), matching shared-library behavior and reporting extension-specific startup diagnostics.
+- Document custom browser Wasm module wiring (`ffi` exports, `duckdb_next`/`duckdb_receive`, `std.hot.box_*` handles, and `engine.js` options) directly in `web/duckdb.web/README.md`.
+
+### Removed
+
+- Removed `duckdb.enable_json()` and `duckdb.enable_parquet()` (no longer needed now that both extensions register automatically on native).
+
 ## [0.1.1] - 2026-12-27
 
 ### Changed

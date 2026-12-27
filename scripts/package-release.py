@@ -11,7 +11,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 NAME = f"bloody-duck-{VERSION}"
 
 # Require a complete checkout, even when packaging before the first Git commit.

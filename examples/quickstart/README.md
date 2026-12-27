@@ -20,10 +20,10 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
 
 3. Check that the project reports `blood 0.0.25`. See [compiler setup](../../docs/errors.md#compiler-version-and-stale-locks) if it reports a different version.
 
-4. Add `duckdb` from `v0.1.1` and fetch the verified DuckDB v2.0.1 static archives once per machine:
+4. Add `duckdb` from `v0.1.2` and fetch the verified DuckDB v2.0.1 static archives once per machine:
 
    ```sh
-   blood pkg add github:crazy-treyn/bloody-duck@v0.1.1 --path pkg/duckdb --allow-ffi
+   blood pkg add github:crazy-treyn/bloody-duck@v0.1.2 --path pkg/duckdb --allow-ffi
    ```
 
    **Linux x86-64**
@@ -51,7 +51,7 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
    ```powershell
    $dir = "$env:LOCALAPPDATA\duckdb-v2.0.1-md"
    New-Item -ItemType Directory -Force $dir | Out-Null
-   curl.exe -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.1/duckdb-2.0.1-windows-x64-md.tar.gz -o "$dir\duckdb.tar.gz"
+   curl.exe -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.1.2/duckdb-2.0.1-windows-x64-md.tar.gz -o "$dir\duckdb.tar.gz"
    if ((Get-FileHash "$dir\duckdb.tar.gz" -Algorithm SHA256).Hash -ne '1B757DAAFA0A6919536C63D0BB1DF7C58577228B6810BC0181B1F54DE2C9CCBB') { throw 'Checksum mismatch' }
    tar.exe -xzf "$dir\duckdb.tar.gz" -C $dir
    $env:LIB = "$dir;$env:LIB"

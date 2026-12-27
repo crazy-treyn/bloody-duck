@@ -1,7 +1,7 @@
 # duckdb.arrow
 
 > [!WARNING]
-> **duckdb.arrow is experimental and pre-1.0 (`v0.1.1`).** This adapter targets Blood 0.0.25 and DuckDB 2.0.1; Blood is in early pre-alpha. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
+> **duckdb.arrow is experimental and pre-1.0 (`v0.1.2`).** This adapter targets Blood 0.0.25 and DuckDB 2.0.1; Blood is in early pre-alpha. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
 
 Add `duckdb.arrow` with `blood pkg add` from the [same release tag](https://github.com/crazy-treyn/bloody-duck#optional-adapters) as the driver. It uses DuckDB 2.0.1’s v2 Arrow execution API and Blood’s `arrow` package. No IPC serialization is required for queries or appends.
 
