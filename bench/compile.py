@@ -83,7 +83,7 @@ def measure(work, env, mode, profile, samples):
     checking = profile == "check"
     log = work / ".blood/linkers/link.seconds"
     for index in range(samples):
-        with TemporaryDirectory(dir=work / ".blood") as trial:
+        with TemporaryDirectory(dir=work.parent) as trial:
             tmp = Path(trial)
             exe = tmp / "sales"
             trial_env = dict(env, BLOOD_OBJ_CACHE=str(tmp / "objects"), DUCKDB_LINK=mode)
