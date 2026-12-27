@@ -81,6 +81,8 @@ class Installation(unittest.TestCase):
         self.base = Path(temp.name)
         self.app = self.base / "consumer"
         invoke(self.env, self.base, "blood", "new", "consumer")
+        self.blood("toolchain", "use", "0.0.24")
+        self.assertTrue(self.blood("--version").startswith("blood 0.0.24 "))
 
     def blood(self, *args, fails=False):
         return invoke(self.env, self.app, "blood", *args, fails=fails)
@@ -146,6 +148,30 @@ class Installation(unittest.TestCase):
         shutil.copyfile(ROOT / "tests/consumer/main.blood", self.app / "main.blood")
         self.blood("run", "--release")
         self.assertTrue((self.app / "sales.parquet").read_bytes().startswith(b"PAR1"))
+
+    def test_typed_cli_with_pinned_driver_and_adapter(self):
+        # Follow the skill's initial install with one immutable revision.
+        for name in ("duckdb", "duckdb.sql"):
+            flags = ["--caps", "Clock"] if name == "duckdb.sql" else []
+            if flags:
+                self.blood("pkg", "add", "sql", *flags)
+            self.blood("pkg", "add", self.url, "--rev", self.rev, "--path", name, "--allow-ffi", *flags)
+            info = json.loads(self.blood("pkg", "info", name, "--json"))
+            self.assertEqual(info["source"]["commit"], self.rev)
+            self.assertTrue(info["allow_ffi"])
+        source = (ROOT / "examples/typed/main.blood").read_text(encoding="utf-8")
+        (self.app / "main.blood").write_text(source.replace("namespace typed_sales", "namespace consumer"),
+                                             encoding="utf-8")
+        self.blood("check")
+        output = self.blood("run")
+        self.assertIn("2026-01-05 | O'Brien | $42.50 | paid", output)
+        self.assertIn("2026-01-12 | Acme Co | $27.00 | -", output)
+        self.assertIn("3 sales, total $87.75", output)
+        self.assertIn("1 sale, total $42.50", self.blood("run", "--", "2026-01-10"))
+        self.assertIn("0 sales, total $0.00", self.blood("run", "--", "2025-12-31"))
+        error = self.blood("run", "--", "2026-02-30", fails=True)
+        self.assertIn("query failed: Conversion Error", error)
+        self.assertIn("2026-02-30", error)
 
     def test_add_adapter_after_branch_advances(self):
         # Move only this test's branch. An unchanged tree isolates the revision

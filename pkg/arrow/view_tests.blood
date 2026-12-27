@@ -129,6 +129,7 @@ test "borrowed traversal exposes list offsets child values struct masks and dict
             let empty = batch.column(3)?
             let child = empty.child(0)?
             assert child.len() == 0 && child.sum_i64()? is .None
+            assert child.min_i64()? is .None && child.max_i64()? is .None && child.null_count()? == 0
             assert reader.next_view()? is .None
             assert saved is .Dictionary(_) && saved.is_null(0)
         }
@@ -265,6 +266,83 @@ test "heterogeneous borrowed and owned batches agree across tiny boundaries" {
             assert colors == etotal
             assert flags == btotal
         }
+    }
+}
+
+test "borrowed stats handle mixed and all-null columns and reject wrong logical types" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = query(mut conn, """
+            SELECT CASE WHEN i%2 = 0 THEN NULL ELSE i END AS n,
+                   CASE WHEN i%2 = 0 THEN NULL ELSE i * 0.5 END::DOUBLE AS d,
+                   NULL::BIGINT AS no_big, NULL::DOUBLE AS no_double,
+                   NULL AS blank, i::UBIGINT AS u,
+                   TIMESTAMP '2025-01-01' AS ts
+            FROM range(5) t(i)
+        """, 8)?
+        defer Reader.close(move reader)
+        let .Some(batch) = reader.next_view()? else { assert false; return }
+        let n = batch.column(0)?
+        assert n.data_type() is .Int64
+        assert n.sum_i64()? == .Some(4) && n.min_i64()? == .Some(1) && n.max_i64()? == .Some(3)
+        assert n.null_count()? == 3
+        let d = batch.column(1)?
+        assert d.data_type() is .Float64 && d.sum_f64()? == .Some(2.0) && d.null_count()? == 3
+        let no_big = batch.column(2)?
+        assert no_big.sum_i64()? is .None && no_big.min_i64()? is .None && no_big.max_i64()? is .None
+        assert no_big.null_count()? == 5
+        let no_double = batch.column(3)?
+        assert no_double.sum_f64()? is .None && no_double.null_count()? == 5
+        assert batch.column(4)?.null_count()? == 5
+        let u = batch.column(5)?
+        let ts = batch.column(6)?
+        assert u.data_type() is .UInt64 && ts.data_type() is .Timestamp { .. }
+        let bad_f64: Option<Option<f64>> = try n.sum_f64()
+        let bad_ts_f64: Option<Option<f64>> = try ts.sum_f64()
+        let bad_dmin: Option<Option<i64>> = try d.min_i64()
+        let bad_dmax: Option<Option<i64>> = try d.max_i64()
+        let bad_usum: Option<Option<i64>> = try u.sum_i64()
+        let bad_umin: Option<Option<i64>> = try u.min_i64()
+        let bad_umax: Option<Option<i64>> = try u.max_i64()
+        let bad_tsmin: Option<Option<i64>> = try ts.min_i64()
+        let bad_tsmax: Option<Option<i64>> = try ts.max_i64()
+        assert bad_f64 is .None && bad_ts_f64 is .None
+        assert bad_dmin is .None && bad_dmax is .None
+        assert bad_usum is .None && bad_umin is .None && bad_umax is .None
+        assert bad_tsmin is .None && bad_tsmax is .None
+        assert reader.next_view()? is .None
+    }
+}
+
+test "borrowed null_count counts physical masks for nested and dictionary columns" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = query(mut conn, """
+            SELECT CASE WHEN i=1 THEN NULL WHEN i=2 THEN [] ELSE [i, NULL] END AS vals,
+                   CASE WHEN i=1 THEN NULL ELSE {'k': i, 'pair': [i, -i]::BIGINT[2]} END AS obj,
+                   CASE WHEN i=0 THEN NULL ELSE 'green'::ENUM('red','green') END AS color,
+                   CASE WHEN i=3 THEN NULL ELSE [i, i]::BIGINT[2] END AS fixed,
+                   NULL::BIGINT AS blank,
+                   CASE WHEN i=2 THEN NULL ELSE 'β' END AS label
+            FROM range(4) t(i)
+        """, 8)?
+        defer Reader.close(move reader)
+        let .Some(batch) = reader.next_view()? else { assert false; return }
+        let vals = batch.column(0)?
+        assert vals.null_count()? == 1 && vals.child(0)?.null_count()? == 2
+        assert batch.column(1)?.null_count()? == 1
+        let color = batch.column(2)?
+        assert color.null_count()? == 1 && color.dictionary()?.null_count()? == 0
+        assert batch.column(3)?.null_count()? == 1
+        assert batch.column(4)?.null_count()? == 4
+        assert batch.column(5)?.null_count()? == 1
+        assert reader.next_view()? is .None
     }
 }
 

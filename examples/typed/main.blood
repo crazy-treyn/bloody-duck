@@ -1,0 +1,96 @@
+namespace typed_sales
+
+priv const DEFAULT_AS_OF: str = "2026-01-31"
+
+@derive(sql.Row)
+pub struct Sale {
+    pub sold_on: str
+    pub customer: str
+    pub cents: i64
+    pub note: Option<str>
+}
+
+priv fn add_sale(sold_on: str, customer: str, cents: i64, note: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO sales VALUES (CAST($sold_on AS DATE), $customer, $cents, $note)".exec()?
+}
+
+priv fn format_cents(cents: i64) -> str {
+    let dollars = cents / 100
+    let remainder = cents % 100
+    if remainder < 10 {
+        "$$${dollars}.0${remainder}"
+    } else {
+        "$$${dollars}.${remainder}"
+    }
+}
+
+priv fn report(as_of: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE sales(sold_on DATE, customer VARCHAR, cents BIGINT, note VARCHAR)")?
+    add_sale("2026-01-05", "O'Brien", 4250, .Some("paid"))?
+    add_sale("2026-01-12", "Acme Co", 2700, .None)?
+    add_sale("2026-01-20", "O'Brien", 1825, .Some("invoice 104"))?
+    add_sale("2026-02-03", "Acme Co", 9900, .Some("future order"))?
+
+    let sales = sql"""
+        SELECT CAST(sold_on AS VARCHAR) AS sold_on, customer, cents, note
+        FROM sales
+        WHERE sold_on <= CAST($as_of AS DATE)
+        ORDER BY sold_on
+    """.query_as<Sale>()?
+
+    let out = "Sales as of $as_of\n"
+    let total: i64 = 0
+    for sale in sales {
+        total += sale.cents
+        let note = sale.note ?? "-"
+        out.push("${sale.sold_on} | ${sale.customer} | ${format_cents(sale.cents)} | $note\n")
+    }
+    let noun = if sales.len() == 1 { "sale" } else { "sales" }
+    out.push("${sales.len()} $noun, total ${format_cents(total)}\n")
+    out
+}
+
+priv fn query_failure(e: sql.Error) -> str needs { duckdb.sql.Diagnostics } {
+    match duckdb.sql.Diagnostics.last_error() {
+        .Some(native) => native.message,
+        .None => "local SQL error $e (no native DuckDB diagnostic)",
+    }
+}
+
+priv fn sales_report(as_of: str) -> Result<str, str> needs { sql.Db, duckdb.sql.Diagnostics } {
+    match try { report(as_of)? } {
+        .Ok(text) => .Ok(text),
+        .Err(e) => .Err(query_failure(e)),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() > 1 {
+            std.sys.Stdio.eprintln("Usage: typed_sales [YYYY-MM-DD]")
+            return 2
+        }
+        let as_of = if args.len() == 1 { args[0].clone() } else { DEFAULT_AS_OF }
+
+        let outcome = try {
+            provide { duckdb.Engine, duckdb.sql.Memory } {
+                sales_report(as_of)
+            }
+        }
+        match outcome {
+            .Ok(.Ok(text)) => {
+                std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
+                0
+            }
+            .Ok(.Err(message)) => {
+                std.sys.Stdio.eprintln("query failed: $message")
+                1
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("database open failed: $e")
+                2
+            }
+        }
+    }
+}

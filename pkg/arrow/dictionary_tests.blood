@@ -1,0 +1,125 @@
+namespace duckdb.arrow
+
+test "dictionary keys decode nullable borrowed ENUM rows and remain owned after close" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let _ = conn.exec("CREATE TYPE color AS ENUM('red', 'green')")?
+        let keys = {
+            let reader = query(mut conn, """
+                SELECT CASE WHEN i=1 THEN NULL ELSE (CASE WHEN i%2=0 THEN 'green' ELSE 'red' END)::color END AS color
+                FROM range(4) t(i)
+            """, 4)?
+            defer Reader.close(move reader)
+            let .Some(batch) = reader.next_view()? else { assert false; return }
+            let color = batch.column(0)?
+            assert color.data_type() is .Dictionary { .. }
+            let keys = color.dictionary_keys()?
+            assert reader.next_view()? is .None
+            keys
+        }
+        assert keys.len() == 4
+        assert keys[0] == .Some(1) && keys[1] == .None
+        assert keys[2] == .Some(1) && keys[3] == .Some(0)
+    }
+}
+
+priv fn key_bytes(width: u64, values: [i64]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for value in values {
+        if width == 1 {
+            out.push_byte(value.to_u8())
+        } else if width == 2 {
+            out.push_u16_le(value.to_u16())
+        } else if width == 4 {
+            out.push_u32_le(value.to_u32())
+        } else {
+            out.push_u64_le(value.to_u64())
+        }
+    }
+    out
+}
+
+priv fn decode_rejects_out_of_bounds(keys: arrow.PrimitiveView, key_type: arrow.DictKeyType, count: u64)
+    -> bool fails { arrow.Error } {
+    let _ = decode_dictionary_keys(keys, key_type, count) catch {
+        arrow.Error.OutOfBounds => return true,
+        e => fail e,
+    }
+    false
+}
+
+priv fn decode_rejects_width(keys: arrow.PrimitiveView, key_type: arrow.DictKeyType)
+    -> bool fails { arrow.Error } {
+    let _ = decode_dictionary_keys(keys, key_type, 1) catch {
+        arrow.Error.TypeMismatch => return true,
+        e => fail e,
+    }
+    false
+}
+
+test "dictionary keys decode every signed and unsigned width and reject invalid indices" {
+    let types: Vec<arrow.DictKeyType> = [
+        .Int8, .Int16, .Int32, .Int64,
+        .UInt8, .UInt16, .UInt32, .UInt64
+    ]
+    for key_type in types {
+        let width = key_type.byte_width()
+        let raw_bytes = key_bytes(width, [0, -1, 2])
+        let raw = raw_bytes.view_of()
+        let keys = arrow.PrimitiveView.from_parts(width, raw,
+            arrow.NullView.from_slice([0x5], 0, 3)?, 3)?
+        let decoded = decode_dictionary_keys(keys, key_type, 3)?
+        assert decoded.len() == 3 && decoded[0] == .Some(0)
+        assert decoded[1] == .None && decoded[2] == .Some(2)
+
+        let oob_bytes = key_bytes(width, [0, 3, 1])
+        let oob_raw = oob_bytes.view_of()
+        let oob = arrow.PrimitiveView.from_parts(width, oob_raw,
+            arrow.NullView.none(oob_raw, 3), 3)?
+        assert decode_rejects_out_of_bounds(oob, key_type, 3)?
+
+        if key_type is .Int8 | .Int16 | .Int32 | .Int64 {
+            let neg_bytes = key_bytes(width, [0, -1, 1])
+            let neg_raw = neg_bytes.view_of()
+            let neg = arrow.PrimitiveView.from_parts(width, neg_raw,
+                arrow.NullView.none(neg_raw, 3), 3)?
+            assert decode_rejects_out_of_bounds(neg, key_type, 3)?
+        }
+        if key_type is .UInt64 {
+            let huge_bytes = key_bytes(width, [0, -1, 1])
+            let huge_raw = huge_bytes.view_of()
+            let huge = arrow.PrimitiveView.from_parts(width, huge_raw,
+                arrow.NullView.none(huge_raw, 3), 3)?
+            assert decode_rejects_out_of_bounds(huge, key_type, 3)?
+        }
+    }
+    let mismatch_bytes = key_bytes(8, [0, 1])
+    let mismatch_raw = mismatch_bytes.view_of()
+    let mismatch = arrow.PrimitiveView.from_parts(8, mismatch_raw,
+        arrow.NullView.none(mismatch_raw, 2), 2)?
+    assert decode_rejects_width(mismatch, .Int32)?
+}
+
+priv fn dictionary_type_error(v: ColumnView) -> bool needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    let _ = v.dictionary_keys() catch {
+        arrow.Error.TypeMismatch => return true,
+        e => fail e,
+    }
+    false
+}
+
+test "dictionary keys reject non-dictionary columns with a typed error" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = query(mut conn, "SELECT 1::BIGINT AS n", 4)?
+        defer Reader.close(move reader)
+        let .Some(batch) = reader.next_view()? else { assert false; return }
+        assert dictionary_type_error(batch.column(0)?)?
+    }
+}

@@ -10,6 +10,7 @@ Add `duckdb.arrow` with `blood pkg add` from the [same platform branch](https://
 | Method | Use it when | Lifetime |
 | --- | --- | --- |
 | `reader.next_view()?` | Scan, aggregate or inspect selected columns without copying their data buffers | Finish using the batch and columns before advancing or closing the reader |
+| `column.dictionary_keys()?` | Keep nullable dictionary indices for each row without copying the dictionary | Owned `Vec<Option<u64>>` |
 | `column.to_array()?` | Retain one column and all of its children | Owned `arrow.Array` |
 | `reader.next_batch()?` | Save, pass on, append or serialize all columns | Owned `arrow.RecordBatch` |
 
@@ -63,7 +64,32 @@ test "count long labels in borrowed UTF-8" {
 }
 ```
 
-Use `column.data_type()` for the logical type and `column.len()` for the physical length. `column.sum_i64()` sums valid BIGINTs with Blood Arrow’s wrapping arithmetic. An empty or all-null column returns `.None`.
+Use `column.data_type()` for the logical type and `column.len()` for the physical length. For BIGINT, `sum_i64()` uses wrapping arithmetic and `min_i64()` and `max_i64()` return the extrema. For DOUBLE, use `sum_f64()`. These methods skip nulls, return `.None` for empty or all-null columns and reject other types with `arrow.Error.TypeMismatch`.
+
+`column.null_count()` counts nulls in the current column. For a dictionary it counts null keys. For a list it counts null lists. Use the child column to count null items.
+
+```blood
+test "compute routine stats without copying buffers" {
+    provide { duckdb.Engine } {
+        let db = duckdb.open_memory()?
+        defer duckdb.Database.close(move db)
+        let conn = db.connect()?
+        defer duckdb.Connection.close(move conn)
+        let reader = duckdb.arrow.query(mut conn, """
+            SELECT CASE WHEN i%2 = 0 THEN NULL ELSE i END AS n, i::DOUBLE AS reading
+            FROM range(5) t(i)
+        """, 8)?
+        defer duckdb.arrow.Reader.close(move reader)
+        let .Some(batch) = reader.next_view()? else { assert false; return }
+        let n = batch.column(0)?
+        let reading = batch.column(1)?
+        assert n.sum_i64()? == .Some(4)
+        assert n.min_i64()? == .Some(1) && n.max_i64()? == .Some(3)
+        assert n.null_count()? == 3
+        assert reading.data_type() is .Float64 && reading.sum_f64()? == .Some(10.0)
+    }
+}
+```
 
 | View | Interpretation |
 | --- | --- |

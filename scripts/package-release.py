@@ -25,10 +25,11 @@ REQUIRED = {
         "native-guide.md platforms.md remote-data.md"
     ),
     "examples/quickstart": "README.md main.blood",
+    "examples/typed": "main.blood",
     "examples/sales": "example_tests.blood main.blood package.blood",
     "pkg/arrow": (
-        "LICENSE README.md package.blood append.blood columnar.blood reader.blood temporal.blood "
-        "nested_write.blood view.blood append_tests.blood reader_tests.blood temporal_tests.blood "
+        "LICENSE README.md package.blood append.blood columnar.blood dictionary.blood reader.blood temporal.blood "
+        "nested_write.blood view.blood append_tests.blood dictionary_tests.blood reader_tests.blood temporal_tests.blood "
         "nested_read_tests.blood nested_write_tests.blood view_tests.blood"
     ),
     "pkg/duckdb": "LICENSE README.md package.blood DuckDB-THIRD-PARTY-NOTICES.txt",

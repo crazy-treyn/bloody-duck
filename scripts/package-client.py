@@ -116,7 +116,8 @@ def assemble(folder, target, libraries, revision):
 Experimental Blood 0.0.24 packages with DuckDB 2.0.1 linked into your app.
 The client opts into unstable v2 C functions.
 
-In a Blood project, run the following command and commit both package files.
+For a new project, run `blood toolchain use 0.0.24` in the package directory.
+Install the driver and commit `package.blood` and `package.lock` together.
 
 ```sh
 {command} --path duckdb --allow-ffi
@@ -136,7 +137,8 @@ the changes from `blood pkg update` before adding an adapter, or pin all three
 to the driver's existing commit. See the [upgrade guide](https://github.com/crazy-treyn/bloody-duck/tree/{revision}#optional-adapters).
 
 [Source and guide](https://github.com/crazy-treyn/bloody-duck/tree/{revision}) ·
-[Sales example](examples/sales/main.blood) · [Agent skill](duckdb/skills/bloody-duck/SKILL.md) ·
+[Sales example](examples/sales/main.blood) · [Typed CLI](https://github.com/crazy-treyn/bloody-duck/blob/{revision}/examples/typed/main.blood) ·
+[Agent skill](duckdb/skills/bloody-duck/SKILL.md) ·
 [Library checksums](duckdb/SHA256SUMS) · [Client license](LICENSE) ·
 [DuckDB license](duckdb/src/duckdb/LICENSE) · [Third-party notices](duckdb/DuckDB-THIRD-PARTY-NOTICES.txt)
 """

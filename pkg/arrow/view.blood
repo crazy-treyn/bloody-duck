@@ -155,15 +155,69 @@ pub fn ColumnView.visit<T>(v: ColumnView, body: |ArrayView| -> T from {}) -> T
     }
 }
 
-/// Uses Blood Arrow's wrapping sum over valid BIGINTs. All nulls yield None.
-pub fn ColumnView.sum_i64(v: ColumnView) -> Option<i64> needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+@derive(Copy)
+priv enum Int64Aggregate { Sum, Min, Max }
+
+priv fn aggregate_i64(v: ColumnView, op: Int64Aggregate) -> Option<i64>
+    needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
     if !(v.dt is .Int64) { fail arrow.Error.TypeMismatch }
     let result: Result<Option<i64>, arrow.Error> = v.visit { a: ArrayView =>
         let .Primitive(p) = a else { return Result<Option<i64>, arrow.Error>.Err(arrow.Error.TypeMismatch) }
-        try arrow.sum_i64_view(p)
+        match op {
+            .Sum => try arrow.sum_i64_view(p)
+            .Min => try arrow.min_i64_view(p)
+            .Max => try arrow.max_i64_view(p)
+        }
     }?
     match result {
         .Ok(value) => value
         .Err(err) => fail err
     }
+}
+
+/// Sum valid BIGINTs with wrapping arithmetic. Empty or all-null columns yield None.
+pub fn ColumnView.sum_i64(v: ColumnView) -> Option<i64> needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    aggregate_i64(v, .Sum)?
+}
+
+/// Minimum valid BIGINT. An empty or all-null column yields None.
+pub fn ColumnView.min_i64(v: ColumnView) -> Option<i64> needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    aggregate_i64(v, .Min)?
+}
+
+/// Maximum valid BIGINT. An empty or all-null column yields None.
+pub fn ColumnView.max_i64(v: ColumnView) -> Option<i64> needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    aggregate_i64(v, .Max)?
+}
+
+/// Uses Blood Arrow's sum over valid DOUBLEs. All nulls yield None.
+pub fn ColumnView.sum_f64(v: ColumnView) -> Option<f64> needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
+    if !(v.dt is .Float64) { fail arrow.Error.TypeMismatch }
+    let result: Result<Option<f64>, arrow.Error> = v.visit { a: ArrayView =>
+        let .Primitive(p) = a else { return Result<Option<f64>, arrow.Error>.Err(arrow.Error.TypeMismatch) }
+        try arrow.sum_f64_view(p)
+    }?
+    match result {
+        .Ok(value) => value
+        .Err(err) => fail err
+    }
+}
+
+/// Count this column's own nulls. For dictionaries this counts null keys.
+/// For nested columns the children each have a separate count.
+pub fn ColumnView.null_count(v: ColumnView) -> u64 needs { duckdb.Engine } fails { duckdb.Error } {
+    let rows = v.rows
+    v.visit { a: ArrayView =>
+        match a {
+            .Null => rows
+            .Boolean(bits) => bits.null_count()
+            .Primitive(p) => p.null_count()
+            .Binary(bytes) => bytes.null_count()
+            .FixedSizeBinary(bytes) => bytes.nulls().null_count()
+            .List { nulls, .. } => nulls.null_count()
+            .FixedSizeList(nulls) => nulls.null_count()
+            .Struct(nulls) => nulls.null_count()
+            .Dictionary(keys) => keys.null_count()
+        }
+    }?
 }

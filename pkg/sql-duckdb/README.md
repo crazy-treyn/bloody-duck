@@ -28,6 +28,29 @@ test "read typed rows from DuckDB" {
 
 Replace `duckdb.sql.Memory` with `duckdb.sql.Open("sales.duckdb")` for a persistent database. For a workspace app, depend on `duckdb` and `duckdb.sql` with `allow_ffi: true`, and on `sql` with `source: .Blood`. Grant `caps: [.Clock]` on both `duckdb.sql` and `sql`. From a source checkout of the repository (not the installed package), run the [integration tests](adapter_tests.blood) from the repository root with `./scripts/with-duckdb.sh blood test --release pkg/sql-duckdb`.
 
+## Run a typed CLI
+
+In a new `typed_sales` app, install the three packages above. Copy [main.blood](https://github.com/crazy-treyn/bloody-duck/blob/master/examples/typed/main.blood) into the package root. If your app has another name, match the namespace to your manifest's entry point.
+
+```sh
+blood run
+blood run -- 2026-02-03
+```
+
+The first run totals January sales. The second adds the February order for a total of $186.75.
+
+```text
+Sales as of 2026-01-31
+2026-01-05 | O'Brien | $42.50 | paid
+2026-01-12 | Acme Co | $27.00 | -
+2026-01-20 | O'Brien | $18.25 | invoice 104
+3 sales, total $87.75
+```
+
+- `main` provides `std.sys.Host` for arguments and output. The inner `provide { duckdb.Engine, duckdb.sql.Memory }` opens one database and connection. Failure to open exits with code 2.
+- `Sale` uses `@derive(sql.Row)` with `Option<str>` for the nullable note. Bind dates as text, filter with `CAST($as_of AS DATE)` and select `sold_on::VARCHAR` for the string field.
+- Try `blood run -- 2026-02-30`. The CLI prints DuckDB's conversion error and exits with code 1. Read `duckdb.sql.Diagnostics.last_error()` inside the layer before it closes. This also helps when a missing input file maps to `sql.Error.Connection`.
+
 ## Behavior and limits
 
 - Each layer owns one connection and serializes access. Temporary tables and session settings survive between calls. A request outside the active transaction returns `sql.Error.Busy` while that transaction is in progress. A stale transaction ID or one from another layer returns `sql.Error.Transaction`, even for an empty batch.
