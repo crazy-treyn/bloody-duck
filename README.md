@@ -7,7 +7,7 @@ Bloody Duck is an **unofficial DuckDB client for Blood**. Embed DuckDB in a sing
 [Set up with an AI agent](#ai-agents) · [Install the native package](#install-in-your-application) · [Try the browser demo](#browser-wasm) · [Performance](#performance-and-scope)
 
 > [!WARNING]
-> **Experimental (`v0.1.2`).** The native client uses unstable DuckDB APIs, and [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. Pin your dependencies and back up important data.
+> **Experimental (`v0.1.2`) — do not use in production.** The native client uses unstable DuckDB APIs, and [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. Pin your dependencies and back up important data.
 
 [Blood and DuckDB versions](docs/platforms.md#pinned-versions) · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/bloody-duck/SKILL.md)
 
@@ -29,12 +29,6 @@ Read https://raw.githubusercontent.com/crazy-treyn/bloody-duck/master/pkg/duckdb
 ```
 
 The agent installs the native package and runs a test query. For a browser app, add “Use the browser Wasm package.” For a guided example, add “Then show me the tutorials.”
-
-If the raw link is unavailable, attach [SKILL.md](pkg/duckdb/skills/bloody-duck/SKILL.md) or fetch it with GitHub CLI.
-
-```sh
-gh api -H 'Accept: application/vnd.github.raw+json' repos/crazy-treyn/bloody-duck/contents/pkg/duckdb/skills/bloody-duck/SKILL.md
-```
 
 ## Install in your application
 

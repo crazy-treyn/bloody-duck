@@ -1,7 +1,7 @@
 # Bloody Duck in a browser
 
 > [!WARNING]
-> Experimental. This package targets Blood 0.0.25 and the DuckDB-Wasm 2.0.1 engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. The host uses version-specific worker methods. Keep the client, engine, workers and extensions at one revision.
+> **Experimental — do not use in production.** This package targets Blood 0.0.25 and the DuckDB-Wasm 2.0.1 engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. The host uses version-specific worker methods. Keep the client, engine, workers and extensions at one revision.
 
 The [Blood application](demo/app.blood) runs in the page, writes SQL requests and reads Arrow data. A small [JavaScript module](host/bridge.mjs) connects it to DuckDB-Wasm inside a dedicated Web Worker.
 

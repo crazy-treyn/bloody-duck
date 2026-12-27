@@ -5,7 +5,7 @@ description: Use Bloody Duck to embed DuckDB in Blood applications. Use for duck
 
 # Bloody Duck
 
-Use `duckdb` for native apps and `duckdb.web` for browser Wasm. This experimental client targets Blood 0.0.25 and DuckDB 2.0.1. Native code uses the unstable v2 C API.
+Use `duckdb` for native apps and `duckdb.web` for browser Wasm. This experimental client targets Blood 0.0.25 and DuckDB 2.0.1 — do not use in production. Native code uses the unstable v2 C API.
 
 ## Setup and tutorials
 
