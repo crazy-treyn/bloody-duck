@@ -251,7 +251,7 @@ priv fn set_instance_option(db: u64, key: str, value: str) needs { Engine } fail
     }
 }
 
-priv fn set_instance_directories(db: u64, dirs: [str]) needs { Engine } fails { Error } {
+priv fn pack_directories(dirs: [str]) -> std.bytes.Bytes fails { Error } {
     let packed = std.bytes.Bytes.new()
     for i in 0..dirs.len {
         if dirs[i].is_empty() { fail invalid("Empty allowed directory") }
@@ -259,14 +259,20 @@ priv fn set_instance_directories(db: u64, dirs: [str]) needs { Engine } fails { 
         packed.push_str(dirs[i])
         packed.push_byte(0)
     }
-    let err: u64 = 0
-    provide { std.mem.Arena } {
-        let k = std.ffi.CStr.from_str("allowed_directories") catch { std.Malformed { .. } => fail invalid("NUL in config option name") }
-        checked(Engine.config_set_str_list(db, k, packed.view_of(), mut err), mut err)?
-    }
+    packed
 }
 
 pub fn open_with(path: str, config: Config) -> Database needs { Engine } fails { Error } {
+    // Validate all local string arguments before creating an instance or
+    // touching the filesystem so bad config never creates an empty DB file.
+    if path.contains("\0") { fail invalid("NUL in database path") }
+    if config.memory_limit.contains("\0") { fail invalid("NUL in memory limit") }
+    if config.extension_directory.contains("\0") { fail invalid("NUL in extension directory") }
+    if config.temp_directory.contains("\0") { fail invalid("NUL in temp directory") }
+    if config.max_temp_directory_size.contains("\0") { fail invalid("NUL in max temp directory size") }
+    if config.disabled_filesystems.contains("\0") { fail invalid("NUL in config option value") }
+    let packed_dirs = pack_directories(config.allowed_directories.view_of())?
+
     let env: u64 = 0
     let db: u64 = 0
     let err: u64 = 0
@@ -292,8 +298,11 @@ pub fn open_with(path: str, config: Config) -> Database needs { Engine } fails {
         let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail invalid("NUL in database path") }
         checked(Engine.attach(db, name, config.read_only, mut err), mut err)?
     }
-    if !config.allowed_directories.is_empty() {
-        set_instance_directories(db, config.allowed_directories.view_of())?
+    if !packed_dirs.is_empty() {
+        provide { std.mem.Arena } {
+            let k = std.ffi.CStr.from_str("allowed_directories") catch { std.Malformed { .. } => fail invalid("NUL in config option name") }
+            checked(Engine.config_set_str_list(db, k, packed_dirs.view_of(), mut err), mut err)?
+        }
     }
     if defer_disable_external {
         set_instance_option(db, "enable_external_access", "false")?

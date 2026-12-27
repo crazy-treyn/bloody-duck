@@ -1,9 +1,7 @@
 // Copy little-endian Arrow column buffers into one reusable DuckDB chunk.
 // The collection owns the staged rows. No Blood data is borrowed on return.
-#define DUCKDB_V2_API_ALLOW_UNSTABLE 1
-#include "duckdb/duckdb_v2.h"
+#include "bridge.h"
 #include <stdlib.h>
-#include <string.h>
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "Arrow bulk ingestion requires little-endian vectors"
@@ -584,21 +582,6 @@ int32_t bloodduck_bulk_f64(bulk_writer *b, uint64_t col, const double *values, s
                                 n * sizeof(*values), 0, NULL, 0, 0, err);
 }
 
-static bool bulk_identifier_views(const uint8_t *names, size_t length, duckdb_v2_identifier_t *views, size_t count) {
-    if (!count) return length == 0;
-    if (!names || !views) return false;
-    size_t offset = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (offset >= length) return false;
-        const uint8_t *start = names + offset;
-        const uint8_t *end = memchr(start, 0, length - offset);
-        if (!end || end == start) return false;
-        views[i] = (duckdb_v2_identifier_t){(const char *)start, (idx_t)(end - start)};
-        offset += views[i].len + 1;
-    }
-    return offset == length;
-}
-
 int32_t bloodduck_bulk_bind(bulk_writer *b, duckdb_v2_sql_statement_handle stmt,
                             duckdb_v2_error_info_handle *err) {
     if (!b || !stmt || b->sealed || b->next) return -2;
@@ -623,7 +606,7 @@ int32_t bloodduck_bulk_bind_named(bulk_writer *b, duckdb_v2_sql_statement_handle
     duckdb_v2_identifier_t *views = calloc(b->top_width, sizeof(*views));
     if (!views) return -1;
     int32_t code = -2;
-    if (bulk_identifier_views(names, names_len, views, b->top_width)) {
+    if (bloodduck_identifier_views(names, names_len, views, b->top_width)) {
         code = (int32_t)duckdb_v2_statement_add_collection(stmt, &table, b->collection, views, b->top_width, err);
         if (!code) b->sealed = true;
     }

@@ -56,7 +56,7 @@ After [setup](#setup-and-tutorials), add `duckdb` from `v0.1.2`, then download a
 blood pkg add github:crazy-treyn/bloody-duck@v0.1.2 --path pkg/duckdb --allow-ffi
 ```
 
-**Linux x86-64** (glibc, AVX2, Clang 16+, libstdc++ headers):
+**Linux x86-64** (glibc, x86-64-v3 / AVX2, Clang 18+, libstdc++ headers):
 
 ```sh
 mkdir -p ~/.cache/duckdb-v2.0.1
@@ -76,7 +76,7 @@ tar -xzf /tmp/duckdb.tar.gz -C ~/Library/Caches/duckdb-v2.0.1
 export LIBRARY_PATH="$HOME/Library/Caches/duckdb-v2.0.1"
 ```
 
-**Windows x64** (AVX2, Clang 16+, LLD, MSVC + Windows SDK, x64 Developer PowerShell):
+**Windows x64** (x86-64-v3 / AVX2, Clang 16+, LLD, MSVC + Windows SDK, x64 Developer PowerShell):
 
 ```powershell
 $dir = "$env:LOCALAPPDATA\duckdb-v2.0.1-md"

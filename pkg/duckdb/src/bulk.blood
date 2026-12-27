@@ -247,24 +247,32 @@ priv fn quoted_target(conn: Connection, target: TableRef) -> str needs { Engine 
     if !target.catalog.is_empty() && target.schema.is_empty() {
         fail invalid("Catalog requires a schema name")
     }
-    let out = ""
-    if !target.catalog.is_empty() {
-        out.push(quoted_column(target.catalog)?)
-        out.push(".")
-    } else if !target.schema.is_empty() {
+    // Validate all caller-supplied identifiers locally before issuing any SQL.
+    let table = quoted_column(target.table)?
+    let schema = if target.schema.is_empty() { "" } else { quoted_column(target.schema)? }
+    let catalog = if !target.catalog.is_empty() {
+        quoted_column(target.catalog)?
+    } else if !schema.is_empty() {
         // Two-part "schema"."table" can resolve to an attached catalog of the
-        // same name in DuckDB; qualify with the active catalog to avoid ambiguity.
-        let .Text(cat) = conn.scalar("SELECT current_catalog()", [])? else {
+        // same name in DuckDB; qualify with system.main.current_catalog() so
+        // neither attached catalogs nor user macros can redirect the insert.
+        let .Text(cat) = conn.scalar("SELECT system.main.current_catalog()", [])? else {
             fail invalid("Could not resolve current catalog")
         }
-        out.push(quoted_column(cat)?)
+        quoted_column(cat)?
+    } else {
+        ""
+    }
+    let out = ""
+    if !catalog.is_empty() {
+        out.push(catalog)
         out.push(".")
     }
-    if !target.schema.is_empty() {
-        out.push(quoted_column(target.schema)?)
+    if !schema.is_empty() {
+        out.push(schema)
         out.push(".")
     }
-    out.push(quoted_column(target.table)?)
+    out.push(table)
     out
 }
 

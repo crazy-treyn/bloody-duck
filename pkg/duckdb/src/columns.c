@@ -62,6 +62,29 @@ static int32_t decimal_param(duckdb_v2_logical_type_handle type, idx_t index, ui
     return code;
 }
 
+static int32_t read_changed_rows(duckdb_v2_data_chunk_handle chunk, idx_t *out,
+                                 duckdb_v2_error_info_handle *err) {
+    idx_t sz = 0, cols = 0;
+    CHECK(duckdb_v2_data_chunk_get_size(chunk, &sz, err));
+    CHECK(duckdb_v2_data_chunk_get_vector_count(chunk, &cols, err));
+    if (sz != 1 || cols != 1) return -4;
+    duckdb_v2_vector_handle v = NULL;
+    CHECK(duckdb_v2_data_chunk_get_vector(chunk, 0, &v, err));
+    DUCKDB_V2_VECTOR_TYPE enc = DUCKDB_V2_VECTOR_TYPE_OTHER;
+    CHECK(duckdb_v2_vector_get_vector_type(v, &enc, err));
+    if (enc != DUCKDB_V2_VECTOR_TYPE_FLAT && enc != DUCKDB_V2_VECTOR_TYPE_CONSTANT)
+        CHECK(duckdb_v2_vector_flatten(v, err));
+    duckdb_v2_vector_view view = {0};
+    CHECK(duckdb_v2_vector_get_view(v, &view, err));
+    if (view.count < 1 || !view.data) return -4;
+    if (view.validity && !(view.validity[0] & 1u)) return -4;
+    int64_t n = 0;
+    memcpy(&n, view.data, sizeof(n));
+    if (n < 0) return -4;
+    *out = (idx_t)n;
+    return 0;
+}
+
 static int32_t init_schema(batch *b, duckdb_v2_result_handle result, duckdb_v2_error_info_handle *err) {
     // DuckDB 2.0.1 returns from execute while a SET still runs on an engine
     // thread, writing settings that parsing, binding and type creation read
@@ -75,27 +98,7 @@ static int32_t init_schema(batch *b, duckdb_v2_result_handle result, duckdb_v2_e
     if (!b->streaming) {
         CHECK(duckdb_v2_result_fetch_chunk(result, &b->chunk, err));
         b->prefetched = true;
-        if (!b->chunk) {
-            b->finished = true;
-        } else {
-            DUCKDB_V2_RESULT_TYPE rtype = DUCKDB_V2_RESULT_TYPE_NOTHING;
-            if (!duckdb_v2_result_get_result_type(result, &rtype, NULL) &&
-                rtype == DUCKDB_V2_RESULT_TYPE_CHANGED_ROWS) {
-                idx_t sz = 0, cols = 0;
-                if (!duckdb_v2_data_chunk_get_size(b->chunk, &sz, NULL) && sz >= 1 &&
-                    !duckdb_v2_data_chunk_get_vector_count(b->chunk, &cols, NULL) && cols >= 1) {
-                    duckdb_v2_vector_handle v = NULL;
-                    duckdb_v2_value_handle val = NULL;
-                    int64_t n = 0;
-                    if (!duckdb_v2_data_chunk_get_vector(b->chunk, 0, &v, NULL) &&
-                        !duckdb_v2_vector_get_value(v, 0, &val, NULL)) {
-                        if (!duckdb_v2_value_get_bigint(val, &n, NULL) && n > 0)
-                            b->changed_rows = (idx_t)n;
-                        duckdb_v2_value_destroy(&val);
-                    }
-                }
-            }
-        }
+        if (!b->chunk) b->finished = true;
     }
     CHECK(duckdb_v2_result_get_schema(result, &b->schema, err));
     CHECK(duckdb_v2_schema_get_count(b->schema, &b->width, err));
@@ -109,6 +112,14 @@ static int32_t init_schema(batch *b, duckdb_v2_result_handle result, duckdb_v2_e
             CHECK(decimal_param(c->logical, 0, &c->precision, err));
             CHECK(decimal_param(c->logical, 1, &c->scale, err));
             if (!c->precision || c->precision > 38 || c->scale > c->precision) return -4;
+        }
+    }
+    if (!b->streaming && b->chunk) {
+        DUCKDB_V2_RESULT_TYPE rtype = DUCKDB_V2_RESULT_TYPE_NOTHING;
+        CHECK(duckdb_v2_result_get_result_type(result, &rtype, err));
+        if (rtype == DUCKDB_V2_RESULT_TYPE_CHANGED_ROWS) {
+            if (b->width != 1 || b->columns[0].type != DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT) return -4;
+            CHECK(read_changed_rows(b->chunk, &b->changed_rows, err));
         }
     }
     return 0;
