@@ -27,7 +27,7 @@ done
     shift
     for test in native_stress control bulk; do
         "$BLOOD_CC" "$@" -pthread "tests/$test.c" \
-            -lcore_functions_extension -ljson_extension -lparquet_extension \
+            -lcore_functions_extension -licu_extension -ljson_extension -lparquet_extension \
             -lduckdb_loadable_extensions -lduckdb_httplib -lduckdb_static -lstdc++ -ldl -lm -o "$work/$test"
         readelf -Wld "$work/$test" > "$work/elf"
         if [[ ${DUCKDB_LINK:-static} == shared ]]; then

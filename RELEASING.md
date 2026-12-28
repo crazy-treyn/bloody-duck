@@ -35,7 +35,7 @@ Every pull request runs the [native workflow](.github/workflows/native.yml) on U
 All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web`) live directly on `master` with zero prebuilt binaries committed to Git.
 
 - **Linux x64** and **macOS arm64** consumers download official DuckDB v2.0.1 static archives directly from `github.com/duckdb/duckdb/releases/tag/v2.0.1`, verify SHA-256, and pass `LIBRARY_PATH`.
-- **Windows x64** needs a `/MD`-compiled DuckDB static archive matching Blood's Windows runtime. When updating DuckDB or the Windows static library set, run the manual native workflow with `windows-engine` (or let PR CI rebuild it when `scripts/build-windows-engine.ps1` changes). [build-windows-engine.ps1](scripts/build-windows-engine.ps1) verifies the upstream source tarball and builds `duckdb_static.lib`, `duckdb_loadable_extensions.lib`, `duckdb_httplib.lib`, `core_functions_extension.lib`, `json_extension.lib`, and `parquet_extension.lib` with `/MD`. Publish `duckdb-2.0.1-windows-x64-md.tar.gz` on the GitHub Release; consumers verify its SHA-256, unpack it, and prepend the folder to `LIB`.
+- **Windows x64** needs a `/MD`-compiled DuckDB static archive matching Blood's Windows runtime. When updating DuckDB or the Windows static library set, run the manual native workflow with `windows-engine` (or let PR CI rebuild it when `scripts/build-windows-engine.ps1` changes). [build-windows-engine.ps1](scripts/build-windows-engine.ps1) verifies the upstream source tarball and builds `duckdb_static.lib`, `duckdb_loadable_extensions.lib`, `duckdb_httplib.lib`, `core_functions_extension.lib`, `icu_extension.lib`, `json_extension.lib`, and `parquet_extension.lib` with `/MD`. Publish `duckdb-2.0.1-windows-x64-md.tar.gz` on the GitHub Release; consumers verify its SHA-256, unpack it, and prepend the folder to `LIB`.
 
 The Windows 2.0.1 [engine build](https://github.com/crazy-treyn/bloody-duck/actions/runs/51656223242) produced `duckdb-2.0.1-windows-x64-md.tar.gz` with SHA-256 `1b757daafa0a6919536c63d0bb1df7c58577228b6810bc0181b1f54de2c9ccbb`.
 
@@ -171,7 +171,7 @@ work=$(mktemp -d "$HOME/duckdb-tsan.XXXXXXXX")
         -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld -DDUCKDB_EXPLICIT_VERSION=v2.0.1 \
         -DENABLE_SANITIZER=OFF -DENABLE_UBSAN=OFF -DENABLE_THREAD_SANITIZER=ON \
         -DENABLE_JEMALLOC=OFF -DBUILD_UNITTESTS=OFF -DBUILD_SHELL=OFF \
-        -DSKIP_EXTENSIONS=icu -DBUILD_EXTENSIONS="core_functions;json;parquet"
+        -DBUILD_EXTENSIONS="core_functions;icu;json;parquet"
     cmake --build build --target duckdb --parallel 3
 )
 ./scripts/test-engine-tsan.sh "$work/build/src/libduckdb.so"

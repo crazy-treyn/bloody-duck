@@ -9,6 +9,7 @@ Package {
             c_sources: ["src/bridge.c", "src/params.c", "src/arrow.c", "src/columns.c", "src/nested.c", "src/bulk.c"]
             libs: [
                 "core_functions_extension",
+                "icu_extension",
                 "parquet_extension",
                 "json_extension",
                 "duckdb_loadable_extensions",

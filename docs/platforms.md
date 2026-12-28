@@ -40,7 +40,7 @@ For installation commands on each target, see the [quickstart](../examples/quick
 Native applications download verified DuckDB v2.0.1 static archives from GitHub Releases (no Python or compiler wrappers needed), and browser applications unpack `bloody-duck-0.2.0-browser.zip` from the GitHub Release. Building from the source checkout on `master` additionally requires:
 
 - **All platforms:** Blood 0.0.25, Git, curl, and Python 3 (`python3` on Unix, `python` on Windows; maintainer tools require Python 3.9+).
-- **Linux x86-64:** Clang 18+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock`, and binutils.
+- **Linux x86-64:** Clang 18+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock`, and binutils. (Linking DuckDB's official static `.a` archives with `ld.lld` prints harmless `--icf=safe conservatively ignores SHT_LLVM_ADDRSIG ... with sh_link=0` warnings from upstream `ld -r` objects.)
 - **macOS 15+ Apple Silicon:** Xcode Command Line Tools.
 - **Windows x64:** LLVM Clang 16+, LLD (`clang.exe` and `lld-link.exe` on `PATH`), Visual Studio C++ Build Tools with the Windows SDK, `pwsh`, and `dumpbin.exe` (used by `scripts/build-native.py`).
 

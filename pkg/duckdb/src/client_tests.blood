@@ -396,6 +396,12 @@ test "error kind, statement kind and indexed script execution" {
         assert (try conn.exec("INSERT INTO t VALUES (1)")) is .Err(e) && e.kind() == .Constraint
         assert (try conn.exec("ROLLBACK")) is .Err(e) && e.kind() == .Transaction
         assert (try conn.exec("SELECT 127::TINYINT + 1::TINYINT")) is .Err(e) && e.kind() == .Decode
+        assert (try conn.exec("SELECT error('check failed')")) is .Err(e) && e.code == 2001 && e.kind() == .InvalidInput
+        assert (Error { code: 7001, message: "settings" }).kind() == .Configuration
+        assert (Error { code: 7002, message: "config" }).kind() == .Configuration
+        assert (Error { code: 3005, message: "ext" }).kind() == .MissingExtension
+        assert (Error { code: 3006, message: "autoload" }).kind() == .MissingExtension
+        assert (Error { code: 5009, message: "todo" }).kind() == .NotImplemented
         assert (Error { code: -1, message: "oom" }).kind() == .OutOfMemory
 
         let fail2 = try conn.exec_script_indexed("INSERT INTO t VALUES (2); SELECT * FROM missing_tbl; INSERT INTO t VALUES (3)")
@@ -420,5 +426,24 @@ test "error kind, statement kind and indexed script execution" {
             true
         }?
         assert tx_parse_ok
+    }
+}
+
+test "icu extension is statically registered for timezones, calendars and TIMESTAMPTZ casts" {
+    provide { Engine } {
+        let db = open_with(":memory:", Config { threads: 1 })?
+        defer Database.close(move db)
+        let conn = db.connect()?
+        defer Connection.close(move conn)
+
+        assert conn.scalar_i64("SELECT count(*) FROM duckdb_extensions() WHERE extension_name = 'icu' AND loaded")? == 1
+        assert conn.scalar("SELECT current_setting('TimeZone')", [])? is .Text(_)
+        assert conn.scalar("SELECT current_setting('Calendar')", [])? is .Text(_)
+        assert conn.scalar("SELECT icu_sort_key('a', 'en')", [])? is .Text(_)
+
+        let _ = conn.exec("SET TimeZone = 'America/Los_Angeles'")?
+        assert conn.scalar("SELECT TIMESTAMP WITH TIME ZONE '2024-01-01 00:00:00+00'::DATE::VARCHAR", [])? is .Text(la) && la == "2023-12-31"
+        let _ = conn.exec("SET TimeZone = 'UTC'")?
+        assert conn.scalar("SELECT TIMESTAMP WITH TIME ZONE '2024-01-01 00:00:00+00'::DATE::VARCHAR", [])? is .Text(utc) && utc == "2024-01-01"
     }
 }

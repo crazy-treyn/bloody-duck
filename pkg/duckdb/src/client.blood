@@ -21,6 +21,10 @@ pub enum ErrorKind {
     Transaction,
     Constraint,
     Decode,
+    InvalidInput,
+    MissingExtension,
+    NotImplemented,
+    Configuration,
     Permission,
     Interrupt,
     Timeout,
@@ -89,10 +93,14 @@ pub fn Error.kind(e: Error) -> ErrorKind {
         6002 => .Transaction
         6003 => .Constraint
         2003 | 4001 | 4002 | 4003 | 4004 | 4005 | 4006 => .Decode
+        2001 | 2002 | 2004 | 2005 => .InvalidInput
+        3005 | 3006 => .MissingExtension
+        5009 => .NotImplemented
+        7001 | 7002 => .Configuration
         7003 => .Permission
         8003 => .Interrupt
         8002 => .Fatal
-        2001 | 2002 | 2004 | 2005 | 3004 | 3005 | 3006 | 5009 | 5010 | 5011 | 7001 | 7002 => .Usage
+        3004 | 5010 | 5011 => .Usage
         _ => if e.code < 0 { .Usage } else { .Internal }
     }
 }
@@ -183,6 +191,7 @@ priv fn checked(code: i32, mut err: u64) needs { Engine } fails { Error } {
     if err == 0 {
         if code == -5 { fail invalid("Expected DuckDB v2.0.1. Check the linked library.") }
         if code == -3 { fail invalid("Could not register core functions") }
+        if code == -13 { fail invalid("Could not register ICU") }
         if code == -9 { fail invalid("Could not register JSON") }
         if code == -10 { fail invalid("Could not register Parquet") }
         if code == -11 { fail invalid("Could not register loadable extensions") }

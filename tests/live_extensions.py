@@ -44,7 +44,7 @@ def main():
 
 pub fn main() -> u8 {{ 0 }}
 
-test "live install, load, sqlite attach, httpfs, and icu autoload" {{
+test "live install, load, sqlite attach, httpfs, and tpch autoload" {{
     provide {{ duckdb.Engine }} {{
         assert duckdb.loadable_extensions_enabled()
 
@@ -78,9 +78,8 @@ test "live install, load, sqlite attach, httpfs, and icu autoload" {{
         let auto_conn = auto_db.connect()?
         defer duckdb.Connection.close(move auto_conn)
 
-        let key = auto_conn.scalar("SELECT icu_sort_key('a', 'en')", [])?
-        assert key is .Text(_)
-        assert auto_conn.scalar_i64("SELECT count(*) FROM duckdb_extensions() WHERE extension_name = 'icu' AND loaded")? == 1
+        assert auto_conn.scalar_i64("SELECT count(*) FROM tpch_queries()")? == 22
+        assert auto_conn.scalar_i64("SELECT count(*) FROM duckdb_extensions() WHERE extension_name = 'tpch' AND loaded")? == 1
     }}
 }}
 """, encoding="utf-8")
@@ -94,7 +93,7 @@ test "live install, load, sqlite attach, httpfs, and icu autoload" {{
         if "executed=1 passed=1 failed=0 skipped=0 refused=0" not in output:
             raise SystemExit("Live loadable extension test did not report 1/1 pass")
         mode = "Windows /MT" if args.windows_mt else sys.platform
-        print(f"Live loadable extensions verified ({mode}): sqlite_scanner, httpfs, icu autoload")
+        print(f"Live loadable extensions verified ({mode}): sqlite_scanner, httpfs, tpch autoload")
 
 
 if __name__ == "__main__":
