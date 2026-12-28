@@ -57,6 +57,10 @@ jobs:
             echo "Invalid SemVer version: $VERSION" >&2
             exit 1
           fi
+          if [[ "${{ inputs.rebuild_windows_engine }}" == "true" && "${{ inputs.draft }}" != "true" ]]; then
+            echo "Refusing non-draft release with rebuild_windows_engine=true: docs cannot pin the newly built Windows /MD SHA-256 yet. Build via native.yml (windows-engine), commit the SHA-256, then pass reuse_windows_run_id." >&2
+            exit 1
+          fi
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
             echo "Tag v$VERSION already exists" >&2
             exit 1
@@ -86,12 +90,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "Invalid workflow run ID: $RUN_ID" >&2; exit 1; }
           mkdir -p build/win-md
           gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n windows-md-archive -D build/win-md
-          archive=$(ls build/win-md/duckdb-*-windows-x64-md.tar.gz)
-          actual=$(sha256sum "$archive" | awk '{print toupper($1)}')
+          shopt -s nullglob
+          archives=(build/win-md/duckdb-*-windows-x64-md.tar.gz)
+          (( ${#archives[@]} == 1 )) || { echo "Expected 1 Windows /MD archive, found ${#archives[@]}" >&2; exit 1; }
+          actual=$(sha256sum "${archives[0]}" | awk '{print toupper($1)}')
           echo "Downloaded Windows /MD archive SHA-256: $actual"
-          grep -Fq "$actual" README.md || { echo "Archive SHA-256 $actual does not match README.md" >&2; exit 1; }
+          for doc in README.md pkg/duckdb/skills/bloody-duck/SKILL.md examples/quickstart/README.md; do
+            grep -Fiq "$actual" "$doc" || { echo "Archive SHA-256 $actual does not match $doc" >&2; exit 1; }
+          done
       - name: Reuse verified Windows /MD archive from previous release
         if: ${{ !inputs.rebuild_windows_engine && inputs.reuse_windows_run_id == '' }}
         env:
@@ -103,9 +112,13 @@ jobs:
           gh release download "$REUSE_TAG" -R "$GITHUB_REPOSITORY" \
             -p 'duckdb-*-windows-x64-md.tar.gz' -p 'SHA256SUMS' -D build/win-md
           (cd build/win-md && grep 'windows-x64-md\.tar\.gz$' SHA256SUMS | sha256sum --check)
-          archive=$(ls build/win-md/duckdb-*-windows-x64-md.tar.gz)
-          actual=$(sha256sum "$archive" | awk '{print toupper($1)}')
-          grep -Fq "$actual" README.md || { echo "Archive SHA-256 $actual does not match README.md" >&2; exit 1; }
+          shopt -s nullglob
+          archives=(build/win-md/duckdb-*-windows-x64-md.tar.gz)
+          (( ${#archives[@]} == 1 )) || { echo "Expected 1 Windows /MD archive, found ${#archives[@]}" >&2; exit 1; }
+          actual=$(sha256sum "${archives[0]}" | awk '{print toupper($1)}')
+          for doc in README.md pkg/duckdb/skills/bloody-duck/SKILL.md examples/quickstart/README.md; do
+            grep -Fiq "$actual" "$doc" || { echo "Archive SHA-256 $actual does not match $doc" >&2; exit 1; }
+          done
       - name: Rebuild static DuckDB for Blood's Windows /MD runtime
         if: ${{ inputs.rebuild_windows_engine }}
         shell: pwsh
@@ -135,7 +148,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, macos-15, windows-2025]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -216,7 +229,9 @@ jobs:
           & ./tests/windows-install.ps1
           python tests/live_extensions.py --windows-mt
           if ($LASTEXITCODE -ne 0) { throw 'Windows /MT live extension test failed' }
-          $winArchive = (Get-ChildItem build/win-md/duckdb-*-windows-x64-md.tar.gz | Select-Object -First 1).FullName
+          $matches = @(Get-ChildItem build/win-md/duckdb-*-windows-x64-md.tar.gz)
+          if ($matches.Count -ne 1) { throw "Expected 1 Windows /MD archive, found $($matches.Count)" }
+          $winArchive = $matches[0].FullName
           $winLibDir = Join-Path $env:RUNNER_TEMP 'duckdb-win-md'
           New-Item -ItemType Directory -Force $winLibDir | Out-Null
           tar.exe -xzf $winArchive -C $winLibDir

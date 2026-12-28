@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 BRANCH = "master"
 
 
-def invoke(env, cwd, *command, fails=False):
+def invoke(env, cwd, *command, fails=False, timeout=180):
     result = subprocess.run(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            encoding="utf-8", timeout=180)
+                            encoding="utf-8", timeout=timeout)
     if (result.returncode != 0) != fails:
         raise AssertionError(f"{command} exited {result.returncode}\n{result.stdout}\n{result.stderr}")
     return result.stdout + result.stderr if fails else result.stdout
@@ -28,6 +28,47 @@ def fixture_git(env, cwd, *args):
                   "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", *args).strip()
 
 
+def safe_temp_root():
+    base = Path(os.environ.get("RUNNER_TEMP") or gettempdir()).resolve()
+    if not re.fullmatch(r"(?:[A-Za-z]:)?/[a-zA-Z0-9._/-]+", base.as_posix()) or ROOT in (base, *base.parents):
+        if os.name == "nt":
+            raise RuntimeError("Set RUNNER_TEMP to a local directory without spaces outside the checkout")
+        base = Path("/tmp")
+    return base
+
+
+def clean_consumer_env(work, lib_dir=None):
+    env = os.environ.copy()
+    for name in subprocess.check_output(["git", "rev-parse", "--local-env-vars"], cwd=ROOT,
+                                        text=True).splitlines():
+        env.pop(name, None)
+    for name in ("BLOOD_DB", "BLOOD_DAEMON", "BLOOD_TEST_VM", "BLOOD_CC", "BLOOD_DIRECT_LD",
+                 "BLOOD_WIN_DIRECT_LLD", "LIBRARY_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
+                 "DUCKDB_LINK", "DUCKDB_SHARED_LIBRARY", "LDFLAGS", "BLOOD_NO_VERDICT_CACHE"):
+        env.pop(name, None)
+    env.update(BLOOD_PKG_ALLOW_LOCAL="1", GIT_TERMINAL_PROMPT="0",
+               BLOOD_PKG_CACHE=str(work / "cache"), BLOOD_OBJ_CACHE=str(work / "objects"))
+    if lib_dir:
+        if os.name == "nt":
+            env["LIB"] = lib_dir + (";" + env["LIB"] if env.get("LIB") else "")
+        else:
+            env["LIBRARY_PATH"] = lib_dir
+    return env
+
+
+def create_git_fixture(env, repo, packages, branch=BRANCH):
+    repo.mkdir()
+    for item in ("LICENSE", "workspace.blood", "package.lock"):
+        shutil.copyfile(ROOT / item, repo / item)
+    for sub in packages:
+        shutil.copytree(ROOT / sub, repo / sub, ignore=shutil.ignore_patterns(".blood", "__pycache__"))
+    git = partial(fixture_git, env, repo)
+    git("init", "-q", "--template=", "--object-format=sha1", "--initial-branch=" + branch)
+    git("add", "-f", "--", ".")
+    git("commit", "-qm", "Master fixture")
+    return git("rev-parse", "HEAD")
+
+
 class Installation(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -36,43 +77,15 @@ class Installation(unittest.TestCase):
             raise RuntimeError("Set DUCKDB_LIB_DIR to the verified DuckDB static library directory")
         cls.lib_dir = str(Path(lib_dir).resolve())
 
-        base = Path(os.environ.get("RUNNER_TEMP") or gettempdir()).resolve()
-        if not re.fullmatch(r"(?:[A-Za-z]:)?/[a-zA-Z0-9._/-]+", base.as_posix()) or ROOT in (base, *base.parents):
-            if os.name == "nt":
-                raise RuntimeError("Set RUNNER_TEMP to a local directory without spaces outside the checkout")
-            base = Path("/tmp")
-        temp = TemporaryDirectory(dir=base)
+        temp = TemporaryDirectory(dir=safe_temp_root())
         cls.addClassCleanup(temp.cleanup)
         cls.work = Path(temp.name)
-        cls.env = os.environ.copy()
-        for name in subprocess.check_output(["git", "rev-parse", "--local-env-vars"], cwd=ROOT,
-                                            text=True).splitlines():
-            cls.env.pop(name, None)
-        for name in ("BLOOD_DB", "BLOOD_DAEMON", "BLOOD_TEST_VM", "BLOOD_CC", "BLOOD_DIRECT_LD",
-                     "BLOOD_WIN_DIRECT_LLD", "LIBRARY_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
-                     "DUCKDB_LINK", "DUCKDB_SHARED_LIBRARY", "LDFLAGS", "BLOOD_NO_VERDICT_CACHE"):
-            cls.env.pop(name, None)
-        cls.env.update(BLOOD_PKG_ALLOW_LOCAL="1", GIT_TERMINAL_PROMPT="0",
-                       BLOOD_PKG_CACHE=str(cls.work / "cache"), BLOOD_OBJ_CACHE=str(cls.work / "objects"))
-        if os.name == "nt":
-            cls.env["LIB"] = cls.lib_dir + (";" + cls.env["LIB"] if cls.env.get("LIB") else "")
-        else:
-            cls.env["LIBRARY_PATH"] = cls.lib_dir
+        cls.env = clean_consumer_env(cls.work, cls.lib_dir)
 
         # Build a clean Git fixture containing the tracked source packages on master.
         repo = cls.work / "fixture"
-        repo.mkdir()
-        for item in ("LICENSE", "workspace.blood", "package.lock"):
-            shutil.copyfile(ROOT / item, repo / item)
-        for sub in ("pkg/duckdb", "pkg/arrow", "pkg/sql-duckdb", "examples/sales"):
-            shutil.copytree(ROOT / sub, repo / sub, ignore=shutil.ignore_patterns(".blood", "__pycache__"))
+        cls.rev = create_git_fixture(cls.env, repo, ("pkg/duckdb", "pkg/arrow", "pkg/sql-duckdb", "examples/sales"))
         cls.url = repo.as_uri()
-
-        git = partial(fixture_git, cls.env, repo)
-        git("init", "-q", "--template=", "--object-format=sha1", "--initial-branch=" + BRANCH)
-        git("add", "-f", "--", ".")
-        git("commit", "-qm", "Master fixture")
-        cls.rev = git("rev-parse", "HEAD")
 
         if sys.platform == "linux":
             tools = cls.work / "bin"
