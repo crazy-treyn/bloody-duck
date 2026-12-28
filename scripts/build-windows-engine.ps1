@@ -1,9 +1,6 @@
 # Maintainer build only. The consumer package ships native COFF archives.
 # Use the same LLVM front end and unity builds as DuckDB's Windows release.
-# Blood 0.0.25 links /MD, so compile the engine and all extensions with /MD.
-# Note: when rebuilding the Windows /MD archive for a new release, also consider
-# bundling duckdb_loadable_extensions.lib and duckdb_httplib.lib and adding them
-# to pkg/duckdb/package.blood alongside the Windows registration guard in bridge.c.
+# Blood 0.0.25 links /MD, so compile the engine, capabilities, and extensions with /MD.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($env:VSCMD_ARG_TGT_ARCH -notin @('x64', 'amd64')) { throw 'Use an x64 Developer PowerShell' }
@@ -42,15 +39,15 @@ try {
     if ($commands -notmatch ' [-/]MD ' -or $commands -match ' [-/]MT ' -or $commands -notmatch 'DUCKDB_STATIC_BUILD') {
         throw 'Expected /MD throughout the engine and extensions'
     }
-    cmake.exe --build obj --parallel 2 --target duckdb_static core_functions_extension json_extension parquet_extension
+    cmake.exe --build obj --parallel 2 --target duckdb_static duckdb_loadable_extensions duckdb_httplib core_functions_extension json_extension parquet_extension
     $null = New-Item -ItemType Directory -Path lib
-    foreach ($file in 'src/duckdb_static', 'extension/core_functions/core_functions_extension', 'extension/json/json_extension', 'extension/parquet/parquet_extension') {
+    foreach ($file in 'src/duckdb_static', 'src/main/extension/duckdb_loadable_extensions', 'src/main/http/duckdb_httplib', 'extension/core_functions/core_functions_extension', 'extension/json/json_extension', 'extension/parquet/parquet_extension') {
         Copy-Item "obj/$file.lib" lib
     }
     Get-ChildItem lib | Format-Table Name, Length
     Get-ChildItem lib | Get-FileHash | Format-Table -AutoSize
     $bundle = Join-Path $out "duckdb-$version-windows-x64-md.tar.gz"
-    tar.exe -czf $bundle -C lib duckdb_static.lib core_functions_extension.lib json_extension.lib parquet_extension.lib
+    tar.exe -czf $bundle -C lib duckdb_static.lib duckdb_loadable_extensions.lib duckdb_httplib.lib core_functions_extension.lib json_extension.lib parquet_extension.lib
     Write-Host "Archive SHA-256 $((Get-FileHash $bundle).Hash)"
 } finally {
     Pop-Location

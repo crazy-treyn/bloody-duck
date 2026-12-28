@@ -94,10 +94,8 @@ int (__cdecl *const bloodduck_preinit_v3)(void) = bloodduck_check_x86_64_v3;
 extern int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor *);
 extern int32_t duckdb_extension_json_describe(duckdb_extension_descriptor *);
 extern int32_t duckdb_extension_parquet_describe(duckdb_extension_descriptor *);
-#if defined(__linux__) || defined(__APPLE__)
 extern int32_t duckdb_extension_loadable_extensions_describe(duckdb_extension_descriptor *);
 extern int32_t duckdb_extension_httplib_describe(duckdb_extension_descriptor *);
-#endif
 
 #if defined(__linux__)
 #include <elf.h>
@@ -117,7 +115,7 @@ static bool bloodduck_can_load_extensions(void) {
     }
     return false;
 }
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) || defined(_WIN32)
 static bool bloodduck_can_load_extensions(void) { return true; }
 #else
 static bool bloodduck_can_load_extensions(void) { return false; }
@@ -156,12 +154,10 @@ int32_t bloodduck_create(environment **out, duckdb_v2_error_info_handle *err) {
         if (!code && duckdb_register_static_extension(duckdb_extension_core_functions_describe)) code = -3;
         if (!code && duckdb_register_static_extension(duckdb_extension_json_describe)) code = -9;
         if (!code && duckdb_register_static_extension(duckdb_extension_parquet_describe)) code = -10;
-#if defined(__linux__) || defined(__APPLE__)
         if (!code && bloodduck_can_load_extensions()) {
             if (duckdb_register_static_extension(duckdb_extension_loadable_extensions_describe)) code = -11;
             if (!code && duckdb_register_static_extension(duckdb_extension_httplib_describe)) code = -12;
         }
-#endif
         if (!code) code = duckdb_v2_environment_create(&root.env, err);
     }
     if (!code) {

@@ -13,7 +13,7 @@ Package {
         macos: Link { libs: ["duckdb_loadable_extensions", "duckdb_httplib", "duckdb_static", "c++"] }
         windows: Link {
             c_flags: ["-DDUCKDB_STATIC_BUILD"]
-            libs: ["duckdb_static", "rstrtmgr", "ws2_32", "bcrypt"]
+            libs: ["duckdb_loadable_extensions", "duckdb_httplib", "duckdb_static", "rstrtmgr", "ws2_32", "bcrypt"]
         }
     }
 }

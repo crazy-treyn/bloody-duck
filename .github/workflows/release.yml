@@ -7,9 +7,13 @@ on:
         type: string
         required: true
       reuse_windows_from:
-        description: Existing release tag to reuse duckdb-*-windows-x64-md.tar.gz from (ignored if rebuild_windows_engine is true)
+        description: Existing release tag to reuse duckdb-*-windows-x64-md.tar.gz from (ignored if reuse_windows_run_id or rebuild_windows_engine is set)
         type: string
         default: v0.1.0
+      reuse_windows_run_id:
+        description: Optional native.yml workflow run ID to reuse windows-md-archive from (ignored if rebuild_windows_engine is true)
+        type: string
+        default: ''
       rebuild_windows_engine:
         description: Rebuild DuckDB Windows /MD static libraries from source (only needed when upgrading DuckDB)
         type: boolean
@@ -66,14 +70,30 @@ jobs:
   windows-engine:
     name: Prepare Windows /MD DuckDB archive
     needs: preflight
+    permissions:
+      contents: read
+      actions: read
     runs-on: ${{ inputs.rebuild_windows_engine && 'windows-2022' || 'ubuntu-24.04' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Reuse verified Windows /MD archive from workflow run
+        if: ${{ !inputs.rebuild_windows_engine && inputs.reuse_windows_run_id != '' }}
+        env:
+          RUN_ID: ${{ inputs.reuse_windows_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/win-md
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n windows-md-archive -D build/win-md
+          archive=$(ls build/win-md/duckdb-*-windows-x64-md.tar.gz)
+          actual=$(sha256sum "$archive" | awk '{print toupper($1)}')
+          echo "Downloaded Windows /MD archive SHA-256: $actual"
+          grep -Fq "$actual" README.md || { echo "Archive SHA-256 $actual does not match README.md" >&2; exit 1; }
       - name: Reuse verified Windows /MD archive from previous release
-        if: ${{ !inputs.rebuild_windows_engine }}
+        if: ${{ !inputs.rebuild_windows_engine && inputs.reuse_windows_run_id == '' }}
         env:
           REUSE_TAG: ${{ inputs.reuse_windows_from }}
           GH_TOKEN: ${{ github.token }}
@@ -83,6 +103,9 @@ jobs:
           gh release download "$REUSE_TAG" -R "$GITHUB_REPOSITORY" \
             -p 'duckdb-*-windows-x64-md.tar.gz' -p 'SHA256SUMS' -D build/win-md
           (cd build/win-md && grep 'windows-x64-md\.tar\.gz$' SHA256SUMS | sha256sum --check)
+          archive=$(ls build/win-md/duckdb-*-windows-x64-md.tar.gz)
+          actual=$(sha256sum "$archive" | awk '{print toupper($1)}')
+          grep -Fq "$actual" README.md || { echo "Archive SHA-256 $actual does not match README.md" >&2; exit 1; }
       - name: Rebuild static DuckDB for Blood's Windows /MD runtime
         if: ${{ inputs.rebuild_windows_engine }}
         shell: pwsh
@@ -145,13 +168,17 @@ jobs:
           echo "$dest" >> "$GITHUB_PATH"
       - name: Test Linux native suite and external install
         if: runner.os == 'Linux'
-        run: ./scripts/ci-linux.sh
+        run: |
+          set -euo pipefail
+          ./scripts/ci-linux.sh
+          DUCKDB_LIB_DIR="$(./scripts/with-duckdb.sh --lib-dir)" python3 tests/live_extensions.py
       - name: Test Apple Silicon native suite and external install
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
           python3 scripts/build-native.py
           DUCKDB_LIB_DIR="$(./scripts/with-duckdb.sh --lib-dir)" python3 tests/installation.py
+          DUCKDB_LIB_DIR="$(./scripts/with-duckdb.sh --lib-dir)" python3 tests/live_extensions.py
       - name: Download prepared Windows /MD archive
         if: runner.os == 'Windows'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -187,6 +214,8 @@ jobs:
           python scripts/build-native.py
           if ($LASTEXITCODE -ne 0) { throw 'Build or validation failed' }
           & ./tests/windows-install.ps1
+          python tests/live_extensions.py --windows-mt
+          if ($LASTEXITCODE -ne 0) { throw 'Windows /MT live extension test failed' }
           $winArchive = (Get-ChildItem build/win-md/duckdb-*-windows-x64-md.tar.gz | Select-Object -First 1).FullName
           $winLibDir = Join-Path $env:RUNNER_TEMP 'duckdb-win-md'
           New-Item -ItemType Directory -Force $winLibDir | Out-Null
@@ -195,6 +224,8 @@ jobs:
           $env:DUCKDB_LIB_DIR = $winLibDir
           python tests/installation.py
           if ($LASTEXITCODE -ne 0) { throw 'External installation failed' }
+          python tests/live_extensions.py
+          if ($LASTEXITCODE -ne 0) { throw 'Windows /MD live extension test failed' }
 
   browser:
     name: Build and verify browser ZIP

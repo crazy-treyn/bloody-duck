@@ -414,7 +414,7 @@ test "native guide: read chunks with each_chunk and Cursor" {
 
 ## Read and write Parquet, CSV, and JSON
 
-The native package ([pkg/duckdb/package.blood](../pkg/duckdb/package.blood)) statically links `core_functions_extension`, `parquet_extension`, and `json_extension` and registers all three automatically when the first database opens. No runtime downloads or explicit registration calls are required. On ordinary dynamic-libc Linux and macOS builds, `duckdb_loadable_extensions` and `duckdb_httplib` are also linked so `INSTALL`/`LOAD` of external DuckDB extensions works on demand (`duckdb.loadable_extensions_enabled()` reports availability; fully static Linux glibc builds safely disable `dlopen`-based extensions).
+The native package ([pkg/duckdb/package.blood](../pkg/duckdb/package.blood)) statically links `core_functions_extension`, `parquet_extension`, and `json_extension` and registers all three automatically when the first database opens. No runtime downloads or explicit registration calls are required. On ordinary dynamic-libc Linux, macOS, and Windows builds, `duckdb_loadable_extensions` and `duckdb_httplib` are also linked so `INSTALL`/`LOAD` of external DuckDB extensions works on demand (`duckdb.loadable_extensions_enabled()` reports availability; fully static Linux glibc builds safely disable `dlopen`-based extensions).
 
 | Format | Registration | Write SQL (bind path as `?`) | Read SQL |
 | --- | --- | --- | --- |
