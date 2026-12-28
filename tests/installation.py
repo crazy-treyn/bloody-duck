@@ -113,6 +113,19 @@ class Installation(unittest.TestCase):
         source = (ROOT / "examples/sales/main.blood").read_text().replace("namespace sales", "namespace consumer")
         source += '\ntest "sales total" { provide { duckdb.Engine } { assert total()? == 750 } }\n'
         source += 'test "standalone pure test" { assert 1i64 + 2 == 3 }\n'
+        source += (
+            'test "loadable extensions enabled offline" {\n'
+            '    provide { duckdb.Engine } {\n'
+            '        assert duckdb.loadable_extensions_enabled()\n'
+            '        let db = duckdb.open_memory()?\n'
+            '        defer duckdb.Database.close(move db)\n'
+            '        let conn = db.connect()?\n'
+            '        defer duckdb.Connection.close(move conn)\n'
+            '        let res = try conn.exec("LOAD \'/nonexistent/bloody_duck_missing.duckdb_extension\'")\n'
+            '        assert res is .Err(e) && e.kind() == .Io\n'
+            '    }\n'
+            '}\n'
+        )
         (self.app / "main.blood").write_text(source)
         self.assertEqual((self.app / "package.lock").read_text().count("LockedDep {"), 1)
         mount = self.app / self.info("duckdb", "pkg/duckdb")["cache_path"]
@@ -127,7 +140,7 @@ class Installation(unittest.TestCase):
         invoke(no_lib, self.app, "blood", "check")
 
         self.assertEqual(self.blood("run"), "Revenue: 750 cents\n")
-        self.assertIn("passed=2 failed=0 skipped=0 refused=0", self.blood("test"))
+        self.assertIn("passed=3 failed=0 skipped=0 refused=0", self.blood("test"))
         self.blood("lint")
         binary = self.app / ("sales.exe" if os.name == "nt" else "sales")
         self.blood("build", "--release", "-o", binary.name)

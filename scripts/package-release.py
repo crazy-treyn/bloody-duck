@@ -52,7 +52,7 @@ REQUIRED = {
         "test-consumer.sh test-docs.sh test-engine-tsan.sh test-native.sh test-ownership.sh test.sh verify-release.sh "
         "shared-clang static-clang windows-clang.c with-duckdb.ps1 with-duckdb.sh"
     ),
-    "tests": "arrow_layout.c bulk.c control.c installation.py native_bundle.py native_stress.c vector_views.c windows-install.ps1",
+    "tests": "arrow_layout.c bulk.c control.c installation.py live_extensions.py native_bundle.py native_stress.c vector_views.c windows-install.ps1",
     "tests/consumer": "main.blood package.blood.in",
     "web": "README.md package.json package-lock.json package.lock workspace.blood",
     "web/checks": (

@@ -13,10 +13,12 @@ if ($env:DUCKDB_LINK -and $env:DUCKDB_LINK -ne 'static') {
 $version = 'v2.0.1'
 $archiveHash = '5dc279579e87ae657bc7b5e2988742a6fd6ca3cd1c326990c05bb0a0f9939bf0'
 $libraries = @{
-    'duckdb_static.lib'            = 'a706a4e3f41060caa4f07b874c584d5cb8461c03eb4efe25061d163b51b145fb'
-    'core_functions_extension.lib' = 'e21b85b59fea3e5e66706d9e1bd848772fa1f52432f03c676d23b43fb2b92e03'
-    'json_extension.lib'           = '4557cea2cb761b3620036bca52bc9c28115c9fc40309e3936ec6a76c97e8749e'
-    'parquet_extension.lib'        = '78f54292a5342f2cb6acbfe5077a950a9adddc55115ae3820dee823016f298ca'
+    'duckdb_static.lib'              = 'a706a4e3f41060caa4f07b874c584d5cb8461c03eb4efe25061d163b51b145fb'
+    'duckdb_loadable_extensions.lib' = 'd82b7d634dba24047748223e41a65ae220304facef2cda9ec1571814acbf37a7'
+    'duckdb_httplib.lib'             = 'b622688ea753c45dd9c2d1899524a9124f7dfa3ad043b5402a81a81d766817ec'
+    'core_functions_extension.lib'   = 'e21b85b59fea3e5e66706d9e1bd848772fa1f52432f03c676d23b43fb2b92e03'
+    'json_extension.lib'             = '4557cea2cb761b3620036bca52bc9c28115c9fc40309e3936ec6a76c97e8749e'
+    'parquet_extension.lib'          = '78f54292a5342f2cb6acbfe5077a950a9adddc55115ae3820dee823016f298ca'
 }
 
 function Find-DuckDBProgram([string]$Name) {
@@ -78,7 +80,7 @@ function Publish-DuckDBDirectory([string]$Stage, [string]$Destination) {
 }
 
 function Install-DuckDBLibraries([string]$Cache) {
-    $libs = Join-Path $Cache "static-windows-amd64-$archiveHash"
+    $libs = Join-Path $Cache "static-windows-amd64-ext-$archiveHash"
     if (![IO.Directory]::Exists($libs)) {
         $temp = [IO.Directory]::CreateDirectory((Join-Path $Cache ([guid]::NewGuid().ToString()))).FullName
         try {

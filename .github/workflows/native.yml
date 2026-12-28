@@ -8,6 +8,10 @@ on:
         type: choice
         default: both
         options: [both, macos, windows, linux, all, windows-engine]
+      rebuild_windows_engine:
+        description: Rebuild the Windows /MD static archive before running Windows checks
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -15,8 +19,48 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  detect:
+    name: Detect Windows engine rebuild
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rebuild_windows_engine: ${{ steps.check.outputs.rebuild_windows_engine }}
+      run_build: ${{ steps.check.outputs.run_build }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PLATFORM: ${{ inputs.platform }}
+          REBUILD_INPUT: ${{ inputs.rebuild_windows_engine }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          rebuild=false
+          run_build=true
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$PLATFORM" == "windows-engine" ]]; then
+              rebuild=true
+              run_build=false
+            elif [[ "$REBUILD_INPUT" == "true" ]]; then
+              rebuild=true
+            fi
+          elif [[ "$EVENT_NAME" == "pull_request" ]]; then
+            if git diff --name-only "$BASE_SHA" HEAD -- scripts/build-windows-engine.ps1 | grep -qx 'scripts/build-windows-engine.ps1'; then
+              rebuild=true
+            fi
+          fi
+          echo "rebuild_windows_engine=$rebuild" >> "$GITHUB_OUTPUT"
+          echo "run_build=$run_build" >> "$GITHUB_OUTPUT"
+
   windows-engine:
-    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'windows-engine'
+    needs: detect
+    if: needs.detect.outputs.rebuild_windows_engine == 'true'
     # VS 2022 headers support the hosted LLVM 20 toolchain.
     runs-on: windows-2022
     timeout-minutes: 120
@@ -37,12 +81,14 @@ jobs:
           ./scripts/build-windows-engine.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          name: windows-md-archive
           path: build/duckdb-*-windows-x64-md.tar.gz
           if-no-files-found: error
-          archive: false
           retention-days: 14
+
   build:
-    if: inputs.platform != 'windows-engine'
+    needs: [detect, windows-engine]
+    if: always() && needs.detect.result == 'success' && needs.detect.outputs.run_build == 'true' && (needs.windows-engine.result == 'success' || needs.windows-engine.result == 'skipped')
     name: Build and test on ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -90,18 +136,29 @@ jobs:
           clang --version
       - name: Test static and shared clients, native bridge and installation
         if: runner.os == 'Linux'
-        run: ./scripts/ci-linux.sh
+        run: |
+          set -euo pipefail
+          ./scripts/ci-linux.sh
+          DUCKDB_LIB_DIR="$(./scripts/with-duckdb.sh --lib-dir)" python3 tests/live_extensions.py
       - name: Build and test on Apple Silicon
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
           python3 scripts/build-native.py
           DUCKDB_LIB_DIR="$(./scripts/with-duckdb.sh --lib-dir)" python3 tests/installation.py
+          DUCKDB_LIB_DIR="$(./scripts/with-duckdb.sh --lib-dir)" python3 tests/live_extensions.py
+      - name: Download rebuilt Windows /MD archive
+        if: runner.os == 'Windows' && needs.detect.outputs.rebuild_windows_engine == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-md-archive
+          path: build/win-md
       - name: Install pinned Blood and build with the x64 Windows SDK
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          REBUILT_WIN_ENGINE: ${{ needs.detect.outputs.rebuild_windows_engine }}
         run: |
           $ErrorActionPreference = 'Stop'
           git config --global core.autocrlf false
@@ -131,10 +188,17 @@ jobs:
           python scripts/build-native.py
           if ($LASTEXITCODE -ne 0) { throw 'Build or validation failed' }
           & ./tests/windows-install.ps1
-          $winArchive = Join-Path $env:RUNNER_TEMP 'duckdb-2.0.1-windows-x64-md.tar.gz'
-          gh release download v0.1.0 -R $env:GITHUB_REPOSITORY -p 'duckdb-2.0.1-windows-x64-md.tar.gz' -O $winArchive
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to download Windows /MD DuckDB release archive' }
-          if ((Get-FileHash -LiteralPath $winArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '1b757daafa0a6919536c63d0bb1df7c58577228b6810bc0181b1f54de2c9ccbb') { throw 'Windows /MD archive checksum mismatch' }
+          python tests/live_extensions.py --windows-mt
+          if ($LASTEXITCODE -ne 0) { throw 'Windows /MT live extension test failed' }
+          if ($env:REBUILT_WIN_ENGINE -eq 'true') {
+            $winArchive = (Get-ChildItem build/win-md/duckdb-*-windows-x64-md.tar.gz | Select-Object -First 1).FullName
+            Write-Host "Using rebuilt Windows /MD archive SHA-256: $((Get-FileHash -LiteralPath $winArchive -Algorithm SHA256).Hash)"
+          } else {
+            $winArchive = Join-Path $env:RUNNER_TEMP 'duckdb-2.0.1-windows-x64-md.tar.gz'
+            gh release download v0.1.0 -R $env:GITHUB_REPOSITORY -p 'duckdb-2.0.1-windows-x64-md.tar.gz' -O $winArchive
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to download Windows /MD DuckDB release archive' }
+            if ((Get-FileHash -LiteralPath $winArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '1b757daafa0a6919536c63d0bb1df7c58577228b6810bc0181b1f54de2c9ccbb') { throw 'Windows /MD archive checksum mismatch' }
+          }
           $winLibDir = Join-Path $env:RUNNER_TEMP 'duckdb-win-md'
           New-Item -ItemType Directory -Force $winLibDir | Out-Null
           tar.exe -xzf $winArchive -C $winLibDir
@@ -142,6 +206,8 @@ jobs:
           $env:DUCKDB_LIB_DIR = $winLibDir
           python tests/installation.py
           if ($LASTEXITCODE -ne 0) { throw 'External installation failed' }
+          python tests/live_extensions.py
+          if ($LASTEXITCODE -ne 0) { throw 'Windows /MD live extension test failed' }
       - name: Keep the tested binary bundle
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

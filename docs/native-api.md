@@ -64,7 +64,7 @@ Local error mapping in `checked()`:
 
 | Signature | Needs / Fails | Behavior and exact errors |
 | --- | --- | --- |
-| `loadable_extensions_enabled() -> bool` | `Engine` / none | Reports whether runtime `INSTALL`/`LOAD` of external DuckDB extensions is available (true on dynamic-libc Linux and macOS builds; false on static Linux glibc and Windows `/MD` builds). |
+| `loadable_extensions_enabled() -> bool` | `Engine` / none | Reports whether runtime `INSTALL`/`LOAD` of external DuckDB extensions is available (true on dynamic-libc Linux, macOS, and Windows builds; false on fully static Linux glibc builds). |
 | `open_memory() -> Database` | `Engine` / `Error` | Equivalent to `open(":memory:")`. |
 | `open(path: str) -> Database` | `Engine` / `Error` | Equivalent to `open_with(path, Config {})`. |
 | `open_read_only(path: str) -> Database` | `Engine` / `Error` | Equivalent to `open_with(path, Config { read_only: true, external_access: false })`. Fails without creating a database or WAL file if `path` does not exist. |
