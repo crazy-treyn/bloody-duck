@@ -7,13 +7,20 @@ Package {
         symbols: ["bloodduck_*"]
         common: Link {
             c_sources: ["src/bridge.c", "src/params.c", "src/arrow.c", "src/columns.c", "src/nested.c", "src/bulk.c"]
-            libs: ["core_functions_extension", "parquet_extension", "json_extension"]
+            libs: [
+                "core_functions_extension",
+                "parquet_extension",
+                "json_extension",
+                "duckdb_loadable_extensions",
+                "duckdb_httplib",
+                "duckdb_static",
+            ]
         }
-        linux: Link { libs: ["duckdb_loadable_extensions", "duckdb_httplib", "duckdb_static", "stdc++", "dl", "m"] }
-        macos: Link { libs: ["duckdb_loadable_extensions", "duckdb_httplib", "duckdb_static", "c++"] }
+        linux: Link { libs: ["stdc++", "dl", "m"] }
+        macos: Link { libs: ["c++"] }
         windows: Link {
             c_flags: ["-DDUCKDB_STATIC_BUILD"]
-            libs: ["duckdb_loadable_extensions", "duckdb_httplib", "duckdb_static", "rstrtmgr", "ws2_32", "bcrypt"]
+            libs: ["rstrtmgr", "ws2_32", "bcrypt"]
         }
     }
 }

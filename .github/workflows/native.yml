@@ -30,7 +30,7 @@ jobs:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - id: check
         shell: bash
@@ -38,7 +38,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PLATFORM: ${{ inputs.platform }}
           REBUILD_INPUT: ${{ inputs.rebuild_windows_engine }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           rebuild=false
@@ -48,10 +47,14 @@ jobs:
               rebuild=true
               run_build=false
             elif [[ "$REBUILD_INPUT" == "true" ]]; then
-              rebuild=true
+              case "$PLATFORM" in
+                both|windows|all) rebuild=true ;;
+                *) echo "rebuild_windows_engine requires platform both, windows, or all (got $PLATFORM)" >&2; exit 1 ;;
+              esac
             fi
           elif [[ "$EVENT_NAME" == "pull_request" ]]; then
-            if git diff --name-only "$BASE_SHA" HEAD -- scripts/build-windows-engine.ps1 | grep -qx 'scripts/build-windows-engine.ps1'; then
+            changed=$(git diff --name-only HEAD^1 HEAD -- scripts/build-windows-engine.ps1)
+            if [[ "$changed" == "scripts/build-windows-engine.ps1" ]]; then
               rebuild=true
             fi
           fi
@@ -88,7 +91,7 @@ jobs:
 
   build:
     needs: [detect, windows-engine]
-    if: always() && needs.detect.result == 'success' && needs.detect.outputs.run_build == 'true' && (needs.windows-engine.result == 'success' || needs.windows-engine.result == 'skipped')
+    if: ${{ !cancelled() && needs.detect.result == 'success' && needs.detect.outputs.run_build == 'true' && (needs.windows-engine.result == 'success' || needs.windows-engine.result == 'skipped') }}
     name: Build and test on ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -102,7 +105,7 @@ jobs:
             inputs.platform == 'both' && '["macos-15","windows-2025"]' ||
             '["ubuntu-24.04","macos-15","windows-2025"]') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -191,7 +194,9 @@ jobs:
           python tests/live_extensions.py --windows-mt
           if ($LASTEXITCODE -ne 0) { throw 'Windows /MT live extension test failed' }
           if ($env:REBUILT_WIN_ENGINE -eq 'true') {
-            $winArchive = (Get-ChildItem build/win-md/duckdb-*-windows-x64-md.tar.gz | Select-Object -First 1).FullName
+            $matches = @(Get-ChildItem build/win-md/duckdb-*-windows-x64-md.tar.gz)
+            if ($matches.Count -ne 1) { throw "Expected 1 Windows /MD archive, found $($matches.Count)" }
+            $winArchive = $matches[0].FullName
             Write-Host "Using rebuilt Windows /MD archive SHA-256: $((Get-FileHash -LiteralPath $winArchive -Algorithm SHA256).Hash)"
           } else {
             $winArchive = Join-Path $env:RUNNER_TEMP 'duckdb-2.0.1-windows-x64-md.tar.gz'

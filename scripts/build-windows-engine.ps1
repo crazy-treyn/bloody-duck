@@ -1,3 +1,4 @@
+#requires -Version 7.4
 # Maintainer build only. The consumer package ships native COFF archives.
 # Use the same LLVM front end and unity builds as DuckDB's Windows release.
 # Blood 0.0.25 links /MD, so compile the engine, capabilities, and extensions with /MD.
@@ -36,7 +37,7 @@ try {
     clang-cl.exe --version
     cmake.exe -S $src -B obj -G Ninja -DCMAKE_BUILD_TYPE=Release "-DDUCKDB_EXPLICIT_VERSION=v$version" -DGIT_COMMIT_HASH=8d78114e90a53823803660bf821f6073ac87da8c -DBUILD_UNITTESTS=OFF -DBUILD_SHELL=OFF -DSKIP_EXTENSIONS=icu -DENABLE_JEMALLOC=OFF -DEXPORT_DLL_SYMBOLS=OFF
     $commands = [IO.File]::ReadAllText((Resolve-Path 'obj/compile_commands.json'))
-    if ($commands -notmatch ' [-/]MD ' -or $commands -match ' [-/]MT ' -or $commands -notmatch 'DUCKDB_STATIC_BUILD') {
+    if ($commands -notmatch ' [-/]MD ' -or $commands -match ' [-/]MTd?(?: |")' -or $commands -notmatch 'DUCKDB_STATIC_BUILD') {
         throw 'Expected /MD throughout the engine and extensions'
     }
     cmake.exe --build obj --parallel 2 --target duckdb_static duckdb_loadable_extensions duckdb_httplib core_functions_extension json_extension parquet_extension

@@ -198,8 +198,8 @@ priv fn checked(code: i32, mut err: u64) needs { Engine } fails { Error } {
 }
 
 /// Reports whether runtime `INSTALL`/`LOAD` of external DuckDB extensions is
-/// available in this binary (true on dynamic-libc Linux and macOS builds; false
-/// on fully static Linux glibc builds where `dlopen` is unsupported).
+/// available in this binary (true on dynamic-libc Linux, macOS, and Windows
+/// builds; false on fully static Linux glibc builds where `dlopen` is unsupported).
 pub fn loadable_extensions_enabled() -> bool needs { Engine } {
     Engine.loadable_extensions_enabled()
 }

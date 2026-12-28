@@ -18,10 +18,13 @@ Cutting a new release takes two steps: bump the version on `master`, then dispat
    # Normal release (reuses the verified Windows /MD archive from the previous release):
    gh workflow run release.yml -f version=X.Y.Z
 
-   # DuckDB engine upgrade (rebuilds Windows /MD static libraries from source):
+   # Windows /MD archive update (reuse a verified native.yml windows-engine run after pinning its SHA-256 in docs):
+   gh workflow run release.yml -f version=X.Y.Z -f reuse_windows_run_id=<NATIVE_RUN_ID>
+
+   # Draft-only rebuild of the Windows /MD static libraries from source:
    gh workflow run release.yml -f version=X.Y.Z -f rebuild_windows_engine=true
    ```
-   The workflow verifies all version pins and `CHANGELOG.md`, runs the full native suite on Ubuntu 24.04, macOS 15, and Windows Server 2025, builds `bloody-duck-X.Y.Z-browser.zip`, runs Playwright on Chromium, Firefox, and WebKit, generates `SHA256SUMS`, and creates a **Draft GitHub Release** (`vX.Y.Z`) with all verified assets attached. Review the draft and click **Publish release** (or pass `-f draft=false` to publish immediately).
+   The workflow verifies all version pins, `CHANGELOG.md`, and (when reusing an archive) that the Windows `/MD` SHA-256 matches `README.md`, `SKILL.md`, and `examples/quickstart/README.md`. It runs the full native suite (including live extension checks) on Ubuntu 24.04, macOS 15, and Windows Server 2025, builds `bloody-duck-X.Y.Z-browser.zip`, runs Playwright on Chromium, Firefox, and WebKit, generates `SHA256SUMS`, and creates a **Draft GitHub Release** (`vX.Y.Z`) with all verified assets attached. Review the draft and click **Publish release** (or pass `-f draft=false` to publish immediately).
 
 ## Pull request checks
 
