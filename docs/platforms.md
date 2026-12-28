@@ -14,13 +14,13 @@ The native client uses the unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`). T
 
 | Component | Version / pin | Notes |
 | --- | --- | --- |
-| Bloody Duck | `0.2.0` | Experimental (`v0.2.0`). Single `master` source repository with GitHub Release assets for the browser Wasm ZIP and Windows `/MD` static libraries. |
+| Bloody Duck | `0.2.1` | Experimental (`v0.2.1`). Single `master` source repository with GitHub Release assets for the browser Wasm ZIP and Windows `/MD` static libraries. |
 | Node.js (web workspace/tests) | `>= 22.16` | Build/test only. |
 | Python (maintainer tools) | `>= 3.9` | Source-checkout build and packaging scripts only. |
 
 ## Target matrix
 
-| Target | Package path (`master` / `@v0.2.0`) | Compiler and tools | Runtime dependencies | Verified in CI | Not yet verified |
+| Target | Package path (`master` / `@v0.2.1`) | Compiler and tools | Runtime dependencies | Verified in CI | Not yet verified |
 | --- | --- | --- | --- | --- | --- |
 | Linux x86-64 (glibc, x86-64-v3 / AVX2) | `pkg/duckdb` (+ `LIBRARY_PATH`) | Clang 18+ and libstdc++ development files | System glibc and libstdc++ for ordinary package builds (with runtime `INSTALL`/`LOAD` extension support); source checkout also supports static glibc builds (`dlopen` extensions safely disabled). Pre-`main()` CPU guard exits cleanly on non-x86-64-v3 CPUs for executables and static-embedded DSOs (for DSOs linking a separate `libduckdb.so`, the host executable must enforce x86-64-v3). | Yes (`scripts/ci-linux.sh`: static/shared tests, native bridge, cache, ownership, consumer, docs, and installation checks) | Non-x86-64-v3 hardware (CPU guard verified under QEMU); ASan/UBSan/TSan run only in `scripts/verify-release.sh`, not in CI workflows |
 | macOS 15+ Apple Silicon | `pkg/duckdb` (+ `LIBRARY_PATH`) | Xcode Command Line Tools (ARM64 terminal) | Apple system runtimes (with runtime `INSTALL`/`LOAD` extension support) | Yes (CI build and checks; ad hoc signature only) | Developer ID / notarization; Intel macOS |
@@ -33,11 +33,11 @@ For installation commands on each target, see the [quickstart](../examples/quick
 
 - All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web`) live on `master` with zero prebuilt binaries in Git.
 - One `package.lock` works across Linux, macOS, and Windows because the platform static archives are downloaded from GitHub Releases and passed via `LIBRARY_PATH` or `LIB`.
-- Pin all Bloody Duck dependencies (`duckdb`, `duckdb.arrow`, `duckdb.sql`) to the same release tag (for example `@v0.2.0`).
+- Pin all Bloody Duck dependencies (`duckdb`, `duckdb.arrow`, `duckdb.sql`) to the same release tag (for example `@v0.2.1`).
 
 ## Source-checkout build tools
 
-Native applications download verified DuckDB v2.0.1 static archives from GitHub Releases (no Python or compiler wrappers needed), and browser applications unpack `bloody-duck-0.2.0-browser.zip` from the GitHub Release. Building from the source checkout on `master` additionally requires:
+Native applications download verified DuckDB v2.0.1 static archives from GitHub Releases (no Python or compiler wrappers needed), and browser applications unpack `bloody-duck-0.2.1-browser.zip` from the GitHub Release. Building from the source checkout on `master` additionally requires:
 
 - **All platforms:** Blood 0.0.25, Git, curl, and Python 3 (`python3` on Unix, `python` on Windows; maintainer tools require Python 3.9+).
 - **Linux x86-64:** Clang 18+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock`, and binutils. (Linking DuckDB's official static `.a` archives with `ld.lld` prints harmless `--icf=safe conservatively ignores SHT_LLVM_ADDRSIG ... with sh_link=0` warnings from upstream `ld -r` objects.)

@@ -37,7 +37,7 @@ All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web
 - **Linux x64** and **macOS arm64** consumers download official DuckDB v2.0.1 static archives directly from `github.com/duckdb/duckdb/releases/tag/v2.0.1`, verify SHA-256, and pass `LIBRARY_PATH`.
 - **Windows x64** needs a `/MD`-compiled DuckDB static archive matching Blood's Windows runtime. When updating DuckDB or the Windows static library set, run the manual native workflow with `windows-engine` (or let PR CI rebuild it when `scripts/build-windows-engine.ps1` changes). [build-windows-engine.ps1](scripts/build-windows-engine.ps1) verifies the upstream source tarball and builds `duckdb_static.lib`, `duckdb_loadable_extensions.lib`, `duckdb_httplib.lib`, `core_functions_extension.lib`, `icu_extension.lib`, `json_extension.lib`, and `parquet_extension.lib` with `/MD`. Publish `duckdb-2.0.1-windows-x64-md.tar.gz` on the GitHub Release; consumers verify its SHA-256, unpack it, and prepend the folder to `LIB`.
 
-The Windows 2.0.1 [engine build](https://github.com/crazy-treyn/bloody-duck/actions/runs/51656223242) produced `duckdb-2.0.1-windows-x64-md.tar.gz` with SHA-256 `1b757daafa0a6919536c63d0bb1df7c58577228b6810bc0181b1f54de2c9ccbb`.
+The Windows 2.0.1 [engine build](https://github.com/crazy-treyn/bloody-duck/actions/runs/52208013450) produced `duckdb-2.0.1-windows-x64-md.tar.gz` (7 libraries including `icu_extension`, `duckdb_loadable_extensions`, and `duckdb_httplib`) with SHA-256 `9290acb93fc9ad0c743c5974dbcd64267534a92bea22ab84c4a61eb468fb68ad`.
 
 For an engine update, verify the DuckDB license and third-party notices against the pinned upstream source. Keep the documented SHA-256 checksums, vendored headers and library version checks in sync, tag the release on `master`, attach the Windows `/MD` archive and browser ZIP to the GitHub Release, and verify installs on Linux, macOS and Windows.
 
@@ -59,7 +59,7 @@ For a downloaded artifact, compare its SHA-256 to the hash printed by the build 
 
 ## Browser package and static site
 
-The [browser workflow](.github/workflows/browser.yml) checks the separate [web workspace](web/README.md). It builds `build/bloody-duck-0.2.0-browser.zip`, installs `web/duckdb.web` directly from `master` into fresh Blood apps, restores them offline, rebuilds all three starters, and runs the installed site in Chromium, Firefox and WebKit in a network-disabled container. The ZIP includes `duckdb-private.worker.js` beside the base worker and `SHA256SUMS`; the public demo does not load the private worker. Push and manual builds keep the ZIP for 14 days. Pull request checks skip artifact upload, live public data and private S3 checks.
+The [browser workflow](.github/workflows/browser.yml) checks the separate [web workspace](web/README.md). It builds `build/bloody-duck-0.2.1-browser.zip`, installs `web/duckdb.web` directly from `master` into fresh Blood apps, restores them offline, rebuilds all three starters, and runs the installed site in Chromium, Firefox and WebKit in a network-disabled container. The ZIP includes `duckdb-private.worker.js` beside the base worker and `SHA256SUMS`; the public demo does not load the private worker. Push and manual builds keep the ZIP for 14 days. Pull request checks skip artifact upload, live public data and private S3 checks.
 
 For a local release build, use Linux, the unpacked Blood 0.0.25 compiler first on `PATH` with its notices, Node.js 22.16+ and Info-ZIP. Start in a clean checkout. These are maintainer commands.
 
@@ -74,7 +74,7 @@ npm run package -- "$(git rev-parse HEAD)"
 npm run test:install
 ```
 
-`npm run build` builds the static demo and test fixtures under `build/web/`. `npm run package` rebuilds and stages only the reviewed files, with checksums and [third-party notices](web/notices/README.md). Supply the full Git revision to enforce clean source and pin the package guide. Omit it only for local experiments or an unpacked source archive. Verify the hash of `build/bloody-duck-0.2.0-browser.zip` and its extracted `SHA256SUMS`, including both workers, before distribution. `npm test` runs the Node unit checks and the offline browser suite with synthetic private grants. `npm run test:node` runs the Node unit checks alone; `npm run test:presigned` runs the live signed-link check described below.
+`npm run build` builds the static demo and test fixtures under `build/web/`. `npm run package` rebuilds and stages only the reviewed files, with checksums and [third-party notices](web/notices/README.md). Supply the full Git revision to enforce clean source and pin the package guide. Omit it only for local experiments or an unpacked source archive. Verify the hash of `build/bloody-duck-0.2.1-browser.zip` and its extracted `SHA256SUMS`, including both workers, before distribution. `npm test` runs the Node unit checks and the offline browser suite with synthetic private grants. `npm run test:node` runs the Node unit checks alone; `npm run test:presigned` runs the live signed-link check described below.
 
 The installation check restores clean sales, CSV and Parquet apps offline, runs their Blood tests and rebuilds each Wasm module from the starter source in `web/{example,files,stream}/app.blood`. Use the workflow's pinned Playwright container, or install matching browser dependencies locally. These commands run from `web/` after the installation check.
 
@@ -129,7 +129,7 @@ Run `node checks/private-aws.mjs` in `web/` with Chromium installed. Pipe one JS
 
 ### Publish the browser bundle
 
-Attach `build/bloody-duck-0.2.0-browser.zip` and `build/bloody-duck-0.2.0-browser.zip.sha256` to the GitHub Release for the tagged commit on `master`. Blood uses the host Clang and `wasm-ld`, so locally compiled application binaries and ZIP checksums can vary across LLVM versions. Keep development on `master`.
+Attach `build/bloody-duck-0.2.1-browser.zip` and `build/bloody-duck-0.2.1-browser.zip.sha256` to the GitHub Release for the tagged commit on `master`. Blood uses the host Clang and `wasm-ld`, so locally compiled application binaries and ZIP checksums can vary across LLVM versions. Keep development on `master`.
 
 ## Linux source release
 
@@ -137,7 +137,7 @@ Use the toolchain listed in the [README](README.md), including Git, binutils and
 
 ```sh
 ./scripts/verify-release.sh
-(cd build && sha256sum --check bloody-duck-0.2.0.tar.gz.sha256)
+(cd build && sha256sum --check bloody-duck-0.2.1.tar.gz.sha256)
 ```
 
 The verifier builds a deterministic source archive, unpacks it into a clean directory, rebuilds it byte-for-byte and runs the checks below from that copy. It compares the working sources again before placing the archive and checksum in `build/`. The gate never tags, commits or publishes the project. For a packaging-only dry run use `./scripts/package-release.py /path/to/output`.

@@ -2,15 +2,15 @@
 
 A guide and reference for running DuckDB inside a browser Web Worker with Blood (`duckdb.web`), Arrow IPC, and the JavaScript host (`engine.js`).
 
-This project is experimental and pre-1.0 (`v0.2.0`). It is pinned to Blood 0.0.25 and DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` `1.33.1-dev136.0`.
+This project is experimental and pre-1.0 (`v0.2.1`). It is pinned to Blood 0.0.25 and DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` `1.33.1-dev136.0`.
 
-To try a prebuilt page, unpack `bloody-duck-0.2.0-browser.zip` from the `v0.2.0` GitHub Release and serve it over HTTPS or localhost. To edit the Blood code, use Blood 0.0.25, Clang with the WebAssembly target, and LLD. The browser package needs no `--allow-ffi`. Try the build before installing extra tools. A compiler launcher may supply `wasm-ld` even if your shell cannot find it. If the build reports a missing linker, put LLVM’s `wasm-ld` on `PATH` and retry.
+To try a prebuilt page, unpack `bloody-duck-0.2.1-browser.zip` from the `v0.2.1` GitHub Release and serve it over HTTPS or localhost. To edit the Blood code, use Blood 0.0.25, Clang with the WebAssembly target, and LLD. The browser package needs no `--allow-ffi`. Try the build before installing extra tools. A compiler launcher may supply `wasm-ld` even if your shell cannot find it. If the build reports a missing linker, put LLVM’s `wasm-ld` on `PATH` and retry.
 
 ## Install and build
 
 Each starter includes editable Blood source in this repository and a working page in the browser ZIP.
 
-| Library | Starter source on `v0.2.0` | Build output | What to check |
+| Library | Starter source on `v0.2.1` | Build output | What to check |
 | --- | --- | --- | --- |
 | `sales_web` | `web/example/app.blood` | `site/sales.wasm` | `/sales.html` shows `Revenue: 750 cents` |
 | `files_web` | `web/files/app.blood` | `site/files.wasm` | `/files.html` groups a local CSV by department |
@@ -24,8 +24,8 @@ blood new --lib "${starter}_web"
 cd "${starter}_web"
 blood toolchain use 0.0.25
 blood --version
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.0 --path web/duckdb.web
-curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.0/bloody-duck-0.2.0-browser.zip -o browser.zip
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.1 --path web/duckdb.web
+curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.1/bloody-duck-0.2.1-browser.zip -o browser.zip
 unzip -q browser.zip -d site
 ```
 
@@ -35,7 +35,7 @@ The unpacked `site/` folder is a complete prebuilt site (`index.html` runs the i
 rm "site/$starter.wasm" site/SHA256SUMS
 dir=$starter
 if [ "$starter" = sales ]; then dir=example; fi
-curl -fsSL "https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.2.0/web/$dir/app.blood" -o lib.blood
+curl -fsSL "https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.2.1/web/$dir/app.blood" -o lib.blood
 ```
 
 Keep the Git dependency in your app's `package.blood`. Add **one** of these lines inside `Package { … }`. These symbols are Wasm exports. The package needs no `--allow-ffi`.

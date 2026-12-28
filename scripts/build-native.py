@@ -16,7 +16,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 LINK = (["pwsh", "-NoProfile", "-File", str(ROOT / "scripts/with-duckdb.ps1"), "blood"]
         if os.name == "nt" else [str(ROOT / "scripts/with-duckdb.sh"), "blood"])
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 BLOOD_NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt")
 
 

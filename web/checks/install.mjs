@@ -14,7 +14,7 @@ const pkgPath = 'web/duckdb.web'
 const name = 'duckdb.web'
 const buildDir = fileURLToPath(new URL('../../build/', import.meta.url))
 const webBuild = join(buildDir, 'web')
-const zipPath = join(buildDir, 'bloody-duck-0.2.0-browser.zip')
+const zipPath = join(buildDir, 'bloody-duck-0.2.1-browser.zip')
 const sha = async (file) =>
   createHash('sha256')
     .update(await readFile(file))

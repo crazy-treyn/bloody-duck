@@ -9,7 +9,7 @@ on:
       reuse_windows_from:
         description: Existing release tag to reuse duckdb-*-windows-x64-md.tar.gz from (ignored if reuse_windows_run_id or rebuild_windows_engine is set)
         type: string
-        default: v0.1.0
+        default: v0.2.1
       reuse_windows_run_id:
         description: Optional native.yml workflow run ID to reuse windows-md-archive from (ignored if rebuild_windows_engine is true)
         type: string

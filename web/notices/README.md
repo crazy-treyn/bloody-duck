@@ -3,7 +3,7 @@
 The browser build (`web/host/build.mjs`) concatenates the client `LICENSE`,
 the DuckDB `LICENSE`, the DuckDB third-party notices, the Blood license and
 notices, and `web/notices/{README.md,JavaScript.txt,WebAssembly.txt}` into a
-single `NOTICE.txt`. The release `bloody-duck-0.2.0-browser.zip` ships that file as
+single `NOTICE.txt`. The release `bloody-duck-0.2.1-browser.zip` ships that file as
 `NOTICE.txt` at the root of the archive; keep it with the browser assets. The two
 source files below collect upstream texts with section headings and normalized
 line endings and trailing whitespace.

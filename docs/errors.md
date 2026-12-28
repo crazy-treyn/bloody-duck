@@ -2,7 +2,7 @@
 
 Find Bloody Duck error messages and failure codes by symptom, with causes and fixes for native apps, adapters and browser apps.
 
-This project is experimental and pre-1.0 (`v0.2.0`). It is pinned to Blood 0.0.25 and DuckDB 2.0.1.
+This project is experimental and pre-1.0 (`v0.2.1`). It is pinned to Blood 0.0.25 and DuckDB 2.0.1.
 
 ## Error model at a glance
 
@@ -245,7 +245,7 @@ No. OPFS and persistent storage are disabled in the browser host.
 No. CI exercises Windows on Windows Server only; desktop Windows 10/11 has not yet been verified.
 
 **How do I upgrade or keep a pinned version?**
-Each release tag (such as `@v0.2.0`) is pinned to Blood 0.0.25 and DuckDB 2.0.1. To keep your current commit, replace `tag` with the `source.commit` SHA from `blood pkg info duckdb --json` across all DuckDB dependencies and run `blood pkg lock`. To upgrade intentionally, update the tag and run `blood pkg update`, then review the lockfile.
+Each release tag (such as `@v0.2.1`) is pinned to Blood 0.0.25 and DuckDB 2.0.1. To keep your current commit, replace `tag` with the `source.commit` SHA from `blood pkg info duckdb --json` across all DuckDB dependencies and run `blood pkg lock`. To upgrade intentionally, update the tag and run `blood pkg update`, then review the lockfile.
 
 ## Next
 

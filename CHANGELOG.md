@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-27
+
+### Added
+
+- Full Windows x64 parity for on-the-fly DuckDB extension `INSTALL`, `LOAD`, and autoloading across both `/MT` source builds and `/MD` consumer builds (bundling `duckdb_loadable_extensions.lib` and `duckdb_httplib.lib` in the 7-library Windows `/MD` release archive and enabling registration on `_WIN32` in `bridge.c`).
+- Statically bundled and auto-registered `icu_extension` across Linux x86-64, macOS arm64, and Windows x64, enabling `TimeZone` / `Calendar` settings, `TIMESTAMPTZ` casts, and `icu_sort_key` out of the box with no downloads or autoloading.
+- Live end-to-end extension verification (`tests/live_extensions.py`) covering `sqlite_scanner` (with SQLite `ATTACH`), `httpfs`, and `tpch` autoload across Linux, macOS, Windows `/MT`, and Windows `/MD`.
+- Dedicated `ErrorKind` variants (`InvalidInput`, `MissingExtension`, `NotImplemented`, `Configuration`) separating DuckDB SQL `error('...')` (`2001`), missing/autoload extension errors (`3005`/`3006`), unimplemented features (`5009`), and configuration errors (`7001`/`7002`) from local driver `Usage` errors (`-2`).
+
+### Changed
+
+- Consolidated all seven DuckDB static archives (`core_functions_extension`, `icu_extension`, `parquet_extension`, `json_extension`, `duckdb_loadable_extensions`, `duckdb_httplib`, `duckdb_static`) into `common.libs` in `pkg/duckdb/package.blood` and versioned macOS/Windows local library cache keys for clean 7-library upgrades.
+- Updated `native.yml` to automatically rebuild and test the Windows `/MD` archive when `scripts/build-windows-engine.ps1` changes, and updated `release.yml` to support reusing verified `windows-engine` workflow artifacts while enforcing checksum parity across `README.md`, `SKILL.md`, and `examples/quickstart/README.md`.
+- Added explicit `--name` and `--allow-ffi` install commands to `pkg/arrow/README.md` and `pkg/sql-duckdb/README.md`, and documented DuckDB v2 process-wide file-open rules, Blood 0.0.25 `shareable service` `layer` database ownership, and harmless `ld.lld` ICF warnings.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added

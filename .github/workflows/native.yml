@@ -200,9 +200,9 @@ jobs:
             Write-Host "Using rebuilt Windows /MD archive SHA-256: $((Get-FileHash -LiteralPath $winArchive -Algorithm SHA256).Hash)"
           } else {
             $winArchive = Join-Path $env:RUNNER_TEMP 'duckdb-2.0.1-windows-x64-md.tar.gz'
-            gh release download v0.1.0 -R $env:GITHUB_REPOSITORY -p 'duckdb-2.0.1-windows-x64-md.tar.gz' -O $winArchive
+            gh release download v0.2.1 -R $env:GITHUB_REPOSITORY -p 'duckdb-2.0.1-windows-x64-md.tar.gz' -O $winArchive
             if ($LASTEXITCODE -ne 0) { throw 'Failed to download Windows /MD DuckDB release archive' }
-            if ((Get-FileHash -LiteralPath $winArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '1b757daafa0a6919536c63d0bb1df7c58577228b6810bc0181b1f54de2c9ccbb') { throw 'Windows /MD archive checksum mismatch' }
+            if ((Get-FileHash -LiteralPath $winArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9290acb93fc9ad0c743c5974dbcd64267534a92bea22ab84c4a61eb468fb68ad') { throw 'Windows /MD archive checksum mismatch' }
           }
           $winLibDir = Join-Path $env:RUNNER_TEMP 'duckdb-win-md'
           New-Item -ItemType Directory -Force $winLibDir | Out-Null
