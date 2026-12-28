@@ -1,6 +1,6 @@
 Package {
     name: "duckdb"
-    version: "0.1.2"
+    version: "0.2.0"
     src: "src"
     test_caps: [.Fs, .Env, .Clock, .Scheduler]
     ffi: Ffi {

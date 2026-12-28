@@ -2,7 +2,7 @@
 
 A step-by-step tutorial for Blood developers using the native `duckdb` package. It covers file databases, configuration, SQL execution shapes, prepared statements, transactions, columnar inserts, chunked scans, Parquet/CSV/JSON files, progress and cancellation, parallel queries, and error handling.
 
-This project is experimental and pre-1.0 (`v0.1.2`). It is pinned to Blood 0.0.25 and DuckDB 2.0.1.
+This project is experimental and pre-1.0 (`v0.2.0`). It is pinned to Blood 0.0.25 and DuckDB 2.0.1.
 
 **What you need:** Blood 0.0.25 and the native `duckdb` package installed with `allow_ffi: true`. For platform prerequisites and installation commands, see the [quickstart](../examples/quickstart/README.md). Driver functions require the `duckdb.Engine` capability and report failures with `duckdb.Error`. Provide `duckdb.Engine` at your application or test boundary.
 

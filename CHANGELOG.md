@@ -4,6 +4,35 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-27
+
+### Added
+
+- On-the-fly extension `INSTALL` and `LOAD` support on dynamic-libc Linux and macOS builds via `duckdb_loadable_extensions` and `duckdb_httplib` (`duckdb.loadable_extensions_enabled()` reports availability; static and `-static-pie` Linux binaries safely disable `dlopen`-based extensions via ELF `PT_INTERP` detection).
+- Read-only and configured open helpers: `duckdb.open_read_only(path)`, `Pool.open_with`, `Pool.open_read_only`, `Pool.shutdown_and_wait()`, `duckdb.sql.OpenWith`, and `duckdb.sql.OpenReadOnly`.
+- Expanded `Config` security and runtime options: `async_threads`, `external_threads`, `autoload_extensions`, `allow_community_extensions`, `allow_unsigned_extensions`, `allow_persistent_secrets`, `extension_directory`, `temp_directory`, `max_temp_directory_size`, `max_execution_time`, typed `allowed_directories` (`LIST(VARCHAR)`), `disabled_filesystems`, and `lock_configuration`.
+- Structured error classification (`ErrorKind` / `Error.kind()`), `Cursor.finish()` returning affected row counts, `Connection.exec_script_indexed()` (`ScriptError` with 1-based statement ordinals), `Connection.statement_kind()` (`StatementKind`), `HugeInt.to_exact_text()`, and `Value.to_exact_text()`.
+- Catalog/schema-qualified bulk writes (`TableRef`, `Connection.insert_columns_into`, `duckdb.arrow.append_into`) and reusable `ColumnBatch.reset()`.
+- Bounded `O(1 batch)` Arrow IPC streaming (`Reader.write_ipc_stream` with `IpcWriteOptions`) and `ARROW_FLAG_NULLABLE` propagation into Arrow schemas.
+- Pre-`main()` `x86-64-v3` CPU guards on Linux (`.preinit_array` / `constructor(101)`) and Windows (`.CRT$XIU` CPUID + `XGETBV`) that exit with a diagnostic instead of `SIGILL` on unsupported CPUs.
+
+### Changed
+
+- Tightened default `Config` settings: `autoload_extensions`, `allow_community_extensions`, `allow_unsigned_extensions`, and `allow_persistent_secrets` now default to `false`, and `async_threads` is bounded by default instead of spawning `4 × CPU cores` per instance.
+- Funneled all 138 native FFI bindings in `pkg/duckdb` through `bloodduck_*` C shims (removing direct `duckdb_v2_*` exports from Blood), ordered static extension archives ahead of `duckdb_static`, and added `ws2_32` and `bcrypt` to Windows native link libraries.
+- Raised the documented Linux x86-64 compiler minimum to Clang 18+ (for complete `x86-64-v3` detection) and versioned the macOS DuckDB archive cache layout for the six-archive set.
+- Accelerated columnar scans and bulk writes with `O(1)` `CONSTANT` vector fast paths, 64-bit word validity sweeps, and single-pass Arrow buffer validation/copying.
+- Simplified `README.md` install and optional adapter instructions and removed private-repo fallback wording from `SKILL.md`.
+
+### Fixed
+
+- Preserved parsed statement type across prepared `scan()`, `scan_named()`, and `arrow_stream()`, fixing active-result leak tracking on pool return and avoiding eager chunk/batch prefetch before `.next()` or `.advance()`.
+- Interrupted unfinished streaming `Cursor` and `ArrowStream` handles on `close()` only when the exact handle is still active, eliminating blocking stalls on early stop without cancelling newer queries or breaking explicit transactions.
+- Cached `CHANGED_ROWS` counts from prefetched DML chunks with checked zero-allocation extraction so `Cursor.finish()` reports exact affected rows both before and after `next()`.
+- Qualified schema-only `TableRef` targets via `system.main.current_catalog()` after local column and table validation, preventing misrouting to same-named attached catalogs or shadowed `current_catalog()` macros.
+- Validated local `Config` strings and directories before creating or attaching a database file on disk, ordered `enable_external_access` last during startup and post-attach setup, and serialized `Pool` shutdown/drain state under one mutex with cancellation reporting (`CANCELLED`).
+- Hardened `Error.is_conflict()` and `no_transaction()` under `SET errors_as_json = true` (including `"Transaction conflict:"`), added Arrow offset/dictionary-key bounds checks and empty-batch destination checks, latched `Reader.write_ipc_stream` failures on retry, and added C bridge NULL/bounds guards, `UNION` tag validation, and `ERROR_RESOURCE_IN_USE`-aware environment teardown.
+
 ## [0.1.2] - 2026-12-27
 
 ### Changed
