@@ -3,7 +3,14 @@
 > [!WARNING]
 > **duckdb.sql is experimental and pre-1.0 (`v0.2.0`) — do not use in production.** This adapter targets Blood 0.0.25 and DuckDB 2.0.1; Blood is in early pre-alpha. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
 
-Follow the [package instructions](https://github.com/crazy-treyn/bloody-duck#optional-adapters) to grant Clock and install this adapter. Use Blood's [SQL package](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/sql) against an embedded DuckDB 2.0.1 database. This optional package supplies the `sql.Db` capability and `duckdb.sql.Diagnostics`. The native driver remains independent of Blood SQL and Arrow.
+Install Blood's `sql` package and `duckdb.sql` from the [same release tag](https://github.com/crazy-treyn/bloody-duck#optional-adapters) as `duckdb` (pass `--name duckdb.sql`, `--allow-ffi`, and `--caps Clock`):
+
+```sh
+blood pkg add sql --caps Clock
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.0 --path pkg/sql-duckdb --name duckdb.sql --allow-ffi --caps Clock
+```
+
+Use Blood's [SQL package](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/sql) against an embedded DuckDB 2.0.1 database. This optional package supplies the `sql.Db` capability and `duckdb.sql.Diagnostics`. The native driver remains independent of Blood SQL and Arrow.
 
 ```blood
 @derive(sql.Row)
@@ -85,7 +92,7 @@ Sales as of 2026-01-31
 ## Behavior and limits
 
 - Each layer owns one connection and serializes access. Temporary tables and session settings survive between calls. A request outside the active transaction returns `sql.Error.Busy` while that transaction is in progress. A stale transaction ID or one from another layer returns `sql.Error.Transaction`, even for an empty batch.
-- Statically linked core functions, JSON, and Parquet extensions are registered automatically when the engine opens, so `read_parquet`, `read_json`, and JSON functions work directly inside `duckdb.sql.Memory` and `duckdb.sql.Open(path)`.
+- Statically linked core functions, ICU, JSON, and Parquet extensions are registered automatically when the engine opens, so timezone settings, `TIMESTAMPTZ` casts, `read_parquet`, `read_json`, and JSON functions work directly inside `duckdb.sql.Memory` and `duckdb.sql.Open(path)`.
 - Use `sql.tx` or `sql.tx_write` for atomic work. Only `ReadOnly` sends `BEGIN TRANSACTION READ ONLY`; all other transaction modes send the same plain `BEGIN TRANSACTION`. Use the supplied transaction handle or `sql.InTx` inside the callback. DuckDB lacks savepoints. Nesting through `sql.InTx`/`sql.tx` fails with `sql.Error.Usage` from the savepoint path before issuing SQL; a second direct `Db.begin` on the same adapter layer while a transaction is active returns `sql.Error.Busy`.
 - Use `sql.exec_script` for trusted setup commands outside a managed transaction. The adapter checks every statement in a script or batch before the first write and keeps the connection locked through execution. Later execution errors can leave earlier statements committed in autocommit mode. Use `sql.Batch.run_in` inside `sql.tx` for atomic batches.
 - The adapter returns `sql.Error.Usage` for statements DuckDB classifies as transaction control, `EXPLAIN` or `PRAGMA`. DuckDB can classify an assignment such as `PRAGMA threads=1` as a setting and allow it. DuckDB can execute transaction commands inside `EXPLAIN ANALYZE` or the script loaded by `IMPORT DATABASE`, which it parses as a pragma. The C API exposes only the outer statement type. Use the native connection outside a managed transaction for query plans and imports.

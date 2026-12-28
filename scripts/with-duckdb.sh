@@ -10,7 +10,7 @@ fi
 version=v2.0.1
 mode=${DUCKDB_LINK:-static}
 host=$(uname -sm)
-files=(libduckdb_static.a libcore_functions_extension.a libparquet_extension.a libjson_extension.a libduckdb_loadable_extensions.a libduckdb_httplib.a)
+files=(libduckdb_static.a libcore_functions_extension.a libicu_extension.a libparquet_extension.a libjson_extension.a libduckdb_loadable_extensions.a libduckdb_httplib.a)
 case "$host" in
 'Darwin arm64')
     if [[ $mode != static ]]; then
@@ -19,9 +19,9 @@ case "$host" in
     fi
     digest=adaada35202db67d010b06277320aa700f1313d9997b549a948349c9fd749a41
     asset=duckdb-static-libs-osx-arm64.tar.gz
-    # Include the archive-layout generation so existing 4-library macOS caches
-    # cleanly extract the 6-library layout without manual intervention.
-    name="static-osx-arm64-ext-$digest"
+    # Include the archive-layout generation so existing 4- or 6-library macOS
+    # caches cleanly extract the 7-library layout without manual intervention.
+    name="static-osx-arm64-v2-$digest"
     base="${XDG_CACHE_HOME:-$HOME/Library/Caches}/bloody-duck"
     # Link the DuckDB archives statically alongside Apple's dynamic system libraries.
     compiler=shared-clang
@@ -85,6 +85,7 @@ verify_macos() (
     shasum -a 256 --check --status <<'PINS'
 f2a263301f663ce554fae98f68692f23e6569d505ac801f3b613ad0ac93c3ced  libduckdb_static.a
 04afa455403f58b47049305d214b67f09c7ef6f8f1df31e0444b831d35b08c00  libcore_functions_extension.a
+397b2e800a5198a5569b584ca261460785eebe81adb984e37a794d0f8b6efdb3  libicu_extension.a
 012af7566f8768a7653eb1271fb3b0bbbec43b5d8817f2d711ed6788b32e6d36  libjson_extension.a
 865d22fd26f135cd18d2c80796a58b41d64d1d268bd5010f632976eb708ddfbe  libparquet_extension.a
 988a6e5e96d96f56bba1e85ad388923b0154fae787efd090aa705ab439f90d9c  libduckdb_loadable_extensions.a
@@ -163,7 +164,7 @@ install_linux() (
         # This .so supplies both core and extension symbols. Keep Blood's
         # package manifest and response file identical for both modes.
         printf 'INPUT(-lduckdb)\n' > "$stage/lib/libduckdb_static.a"
-        for ext in core_functions parquet json; do
+        for ext in core_functions icu parquet json; do
             ar rcs "$stage/lib/lib${ext}_extension.a"
         done
         for cap in duckdb_loadable_extensions duckdb_httplib; do

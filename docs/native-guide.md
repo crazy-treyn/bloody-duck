@@ -414,7 +414,7 @@ test "native guide: read chunks with each_chunk and Cursor" {
 
 ## Read and write Parquet, CSV, and JSON
 
-The native package ([pkg/duckdb/package.blood](../pkg/duckdb/package.blood)) statically links `core_functions_extension`, `parquet_extension`, and `json_extension` and registers all three automatically when the first database opens. No runtime downloads or explicit registration calls are required. On ordinary dynamic-libc Linux, macOS, and Windows builds, `duckdb_loadable_extensions` and `duckdb_httplib` are also linked so `INSTALL`/`LOAD` of external DuckDB extensions works on demand (`duckdb.loadable_extensions_enabled()` reports availability; fully static Linux glibc builds safely disable `dlopen`-based extensions).
+The native package ([pkg/duckdb/package.blood](../pkg/duckdb/package.blood)) statically links `core_functions_extension`, `icu_extension`, `parquet_extension`, and `json_extension` and registers all four automatically when the first database opens (giving timezone/calendar settings, `TIMESTAMPTZ` casts, Parquet, and JSON out of the box with no downloads). On ordinary dynamic-libc Linux, macOS, and Windows builds, `duckdb_loadable_extensions` and `duckdb_httplib` are also linked so `INSTALL`/`LOAD` of external DuckDB extensions works on demand (`duckdb.loadable_extensions_enabled()` reports availability; fully static Linux glibc builds safely disable `dlopen`-based extensions).
 
 | Format | Registration | Write SQL (bind path as `?`) | Read SQL |
 | --- | --- | --- | --- |
@@ -422,7 +422,7 @@ The native package ([pkg/duckdb/package.blood](../pkg/duckdb/package.blood)) sta
 | JSON | Automatic on first open (no extra call needed). | `COPY ... TO (?) (FORMAT JSON)` | `read_json(?)`, `read_ndjson(?)` |
 | CSV | Core function; no extra call needed. | `COPY ... TO (?) (FORMAT CSV, HEADER)` | `read_csv(?)` |
 
-Failure during static registration returns `"Could not register core functions"`, `"Could not register JSON"`, or `"Could not register Parquet"`.
+Failure during static registration returns `"Could not register core functions"`, `"Could not register ICU"`, `"Could not register JSON"`, or `"Could not register Parquet"`.
 
 ### File access and paths
 
@@ -684,6 +684,8 @@ test "native guide: borrow one database in several tasks" {
 Blood and the driver set these limits:
 
 - The compiler refuses to share a `Connection`, `Statement`, `Cursor`, `ColumnBatch` or `ArrowStream` between tasks.
+- DuckDB v2 uses one process-wide `environment`: opening a file read-write while another read-only or read-write `Database` (or retained `Connection`) on the same canonical path is still open in the same process fails. Open each file once and share one `Database` or `Pool`, or close all handles before reopening in another mode.
+- When moving a `duckdb.Database` into a Blood 0.0.25 `shareable service` `layer`, bind it with `let db: duckdb.Database = keep(move database)` and release it through a named helper (`defer close_db(move db)`) rather than `view duckdb.Database` or method syntax `defer database.close()` inside a `layer` step.
 - `par_map` closures cannot fail. Return `try job(db, x)` and unwrap each result afterwards.
 - A connection can move to another task through a `std.sync.Channel`. Close everything made from it first. Until then, statements on another thread fail with `"Close the statements, cursors, batches and streams of this connection before using it on another thread."`
 - [duckdb.sql](adapters.md#sql-adapter-duckdbsql) runs queries one at a time on a single connection. Parallel tasks need the native driver.

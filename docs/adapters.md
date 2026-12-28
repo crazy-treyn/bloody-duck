@@ -137,7 +137,7 @@ test "adapters guide: typed query with duckdb.sql" {
 
 ## Combining all three packages
 
-See [tests/consumer/main.blood](../tests/consumer/main.blood) for a complete external application that exports Parquet with `duckdb`, queries it with `duckdb.sql`, and round-trips nested Arrow batches with `duckdb.arrow`. Statically linked JSON and Parquet extensions are registered automatically when the first database opens.
+See [tests/consumer/main.blood](../tests/consumer/main.blood) for a complete external application that exports Parquet with `duckdb`, queries it with `duckdb.sql`, and round-trips nested Arrow batches with `duckdb.arrow`. Statically linked core functions, ICU, JSON, and Parquet extensions are registered automatically when the first database opens.
 
 ## Next
 

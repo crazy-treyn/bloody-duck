@@ -28,7 +28,7 @@ test "native api: minimal smoke query" {
 | --- | --- | --- |
 | `duckdb.Engine` | `pub shareable extern service Engine` | Capability required by all native functions; all methods private. |
 | `duckdb.Error` | `@derive(Show) pub struct Error { pub code: i32, pub message: str }` | Positive codes come from DuckDB ([duckdb_v2.h](../pkg/duckdb/src/duckdb/duckdb_v2.h)); negative codes indicate local failures. `message` is an owned Blood string. |
-| `duckdb.ErrorKind` | `@derive(Copy, Eq, Show) pub enum ErrorKind { Busy, OutOfMemory, Connection, Io, Syntax, Binder, Catalog, Transaction, Constraint, Decode, Permission, Interrupt, Timeout, Closed, Cancelled, Usage, Fatal, Internal }` | Structured category returned by `Error.kind(e)`. |
+| `duckdb.ErrorKind` | `@derive(Copy, Eq, Show) pub enum ErrorKind { Busy, OutOfMemory, Connection, Io, Syntax, Binder, Catalog, Transaction, Constraint, Decode, InvalidInput, MissingExtension, NotImplemented, Configuration, Permission, Interrupt, Timeout, Closed, Cancelled, Usage, Fatal, Internal }` | Structured category returned by `Error.kind(e)`. SQL `error('...')` (`2001`) maps to `InvalidInput`, distinct from local driver `Usage` (`-2`). |
 | `duckdb.ScriptError` | `@derive(Show) pub struct ScriptError { pub statement: u64, pub error: Error }` | Failure from `Connection.exec_script_indexed`, carrying the 1-based failing statement ordinal (or `0` for pre-parse/guard failures). |
 | `duckdb.StatementKind` | `@derive(Copy, Eq, Show) pub enum StatementKind { Select, Insert, Update, Create, Delete, Prepare, Execute, Alter, Transaction, Copy, Explain, Drop, Pragma, Call, Set, Load, Attach, Detach, Multi, MergeInto, Other }` | Parsed SQL statement kind returned by `Connection.statement_kind(sql)`. |
 
@@ -44,7 +44,7 @@ test "native api: minimal smoke query" {
 
 Local error mapping in `checked()`:
 - Internal code `-5` with no native error (version mismatch at startup; must equal `v2.0.1`) maps to `code = -2`, `"Expected DuckDB v2.0.1. Check the linked library."`.
-- Internal codes `-3`, `-9`, `-10`, `-11`, `-12` map to `code = -2` with registration failure messages for core functions, JSON, Parquet, loadable extensions, and HTTP extension support.
+- Internal codes `-3`, `-9`, `-10`, `-11`, `-12`, `-13` map to `code = -2` with registration failure messages for core functions, JSON, Parquet, loadable extensions, HTTP extension support, and ICU.
 - Any other non-zero code with no native error maps to `Error { code, message: "DuckDB call failed ($code)" }`.
 - Otherwise, DuckDB's error text is copied into `message`.
 

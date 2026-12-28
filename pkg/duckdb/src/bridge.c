@@ -92,6 +92,7 @@ int (__cdecl *const bloodduck_preinit_v3)(void) = bloodduck_check_x86_64_v3;
 #endif
 
 extern int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor *);
+extern int32_t duckdb_extension_icu_describe(duckdb_extension_descriptor *);
 extern int32_t duckdb_extension_json_describe(duckdb_extension_descriptor *);
 extern int32_t duckdb_extension_parquet_describe(duckdb_extension_descriptor *);
 extern int32_t duckdb_extension_loadable_extensions_describe(duckdb_extension_descriptor *);
@@ -152,6 +153,7 @@ int32_t bloodduck_create(environment **out, duckdb_v2_error_info_handle *err) {
         code = duckdb_v2_library_version(&version, err);
         if (!code && (version.len != 6 || memcmp(version.ptr, "v2.0.1", 6))) code = -5;
         if (!code && duckdb_register_static_extension(duckdb_extension_core_functions_describe)) code = -3;
+        if (!code && duckdb_register_static_extension(duckdb_extension_icu_describe)) code = -13;
         if (!code && duckdb_register_static_extension(duckdb_extension_json_describe)) code = -9;
         if (!code && duckdb_register_static_extension(duckdb_extension_parquet_describe)) code = -10;
         if (!code && bloodduck_can_load_extensions()) {

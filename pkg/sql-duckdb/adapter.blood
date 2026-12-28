@@ -47,7 +47,7 @@ priv fn remember(mut st: State, code: i32, move message: str) -> sql.Error {
         .Syntax => .Syntax { at: 0 }
         .Transaction => .Transaction
         .Constraint => .Constraint
-        .Binder | .Catalog | .Permission | .Usage => .Usage
+        .Binder | .Catalog | .InvalidInput | .MissingExtension | .NotImplemented | .Configuration | .Permission | .Usage => .Usage
         .OutOfMemory | .Interrupt | .Cancelled | .Fatal | .Internal => .Internal
     }
 }
