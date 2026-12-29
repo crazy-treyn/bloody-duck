@@ -172,8 +172,10 @@ test "a nested checkout times out instead of deadlocking" {
     provide { Engine } {
         let pool = memory_pool(1, 20)?
         defer pool.close()
+        let nested = pool.share()
+        defer nested.close()
         let code = pool.with { mut _c: Connection =>
-            let inner = try pool.with { mut c: Connection => c.scalar_i64("SELECT 1::BIGINT")? }
+            let inner = try nested.with { mut c: Connection => c.scalar_i64("SELECT 1::BIGINT")? }
             match inner { .Ok(_) => 0, .Err(e) => e.code }
         }?
         assert code == POOL_TIMEOUT

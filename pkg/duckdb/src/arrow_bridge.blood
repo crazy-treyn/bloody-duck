@@ -105,7 +105,7 @@ pub fn ArrowStream.length(s: ArrowStream, path: [u64]) -> u64 needs { Engine } f
 
 /// Borrow the validity bitmap, values (or offsets) and variable-width data
 /// until the closure returns. The result may not borrow these slices.
-pub fn ArrowStream.with_buffers<T>(
+pub fn ArrowStream.with_buffers<T: std.Storable>(
     s: ArrowStream, path: [u64], body: |[u8], [u8], [u8]| -> T from {}
 ) -> T needs { Engine } fails { Error } {
     let result: Option<T> = .None

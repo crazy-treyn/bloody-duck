@@ -126,7 +126,7 @@ priv fn visit_array<T>(array: ArrayView, body: |ArrayView| -> T from {}) -> T { 
 
 /// Visit the original DuckDB Arrow buffers synchronously. Return an owned
 /// result, or update captured state. Neither the view nor its slices escape.
-pub fn ColumnView.visit<T>(v: ColumnView, body: |ArrayView| -> T from {}) -> T
+pub fn ColumnView.visit<T: std.Storable>(v: ColumnView, body: |ArrayView| -> T from {}) -> T
     needs { duckdb.Engine } fails { duckdb.Error } {
     // An empty list can have a zero-length decimal child. Only in that case
     // is there no payload from which to recover its physical byte width.
@@ -157,7 +157,7 @@ pub fn ColumnView.visit<T>(v: ColumnView, body: |ArrayView| -> T from {}) -> T
 
 /// Visit a borrowed column with a checked Arrow decoder. Return `try decode(a)`
 /// from the callback. Propagate its Arrow error after the buffer is released.
-pub fn ColumnView.try_visit<T>(v: ColumnView, body: |ArrayView| -> Result<T, arrow.Error> from {})
+pub fn ColumnView.try_visit<T: std.Storable>(v: ColumnView, body: |ArrayView| -> Result<T, arrow.Error> from {})
     -> T needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
     let result = v.visit(body)?
     result?
