@@ -2,9 +2,9 @@
 
 A step-by-step tutorial for Blood developers using the native `duckdb` package. It covers file databases, configuration, SQL execution shapes, prepared statements, transactions, columnar inserts, chunked scans, Parquet/CSV/JSON files, progress and cancellation, parallel queries, and error handling.
 
-This project is experimental and pre-1.0 (`v0.2.1`). It is pinned to Blood 0.0.25 and DuckDB 2.0.1.
+This project is experimental and pre-1.0 (`v0.2.1`). It is pinned to Blood 0.0.28 and DuckDB 2.0.1.
 
-**What you need:** Blood 0.0.25 and the native `duckdb` package installed with `allow_ffi: true`. For platform prerequisites and installation commands, see the [quickstart](../examples/quickstart/README.md). Driver functions require the `duckdb.Engine` capability and report failures with `duckdb.Error`. Provide `duckdb.Engine` at your application or test boundary.
+**What you need:** Blood 0.0.28 and the native `duckdb` package installed with `allow_ffi: true`. For platform prerequisites and installation commands, see the [quickstart](../examples/quickstart/README.md). Driver functions require the `duckdb.Engine` capability and report failures with `duckdb.Error`. Provide `duckdb.Engine` at your application or test boundary.
 
 ## Open and reopen a file database
 
@@ -685,7 +685,7 @@ Blood and the driver set these limits:
 
 - The compiler refuses to share a `Connection`, `Statement`, `Cursor`, `ColumnBatch` or `ArrowStream` between tasks.
 - DuckDB v2 uses one process-wide `environment`: opening a file read-write while another read-only or read-write `Database` (or retained `Connection`) on the same canonical path is still open in the same process fails. Open each file once and share one `Database` or `Pool`, or close all handles before reopening in another mode.
-- When moving a `duckdb.Database` into a Blood 0.0.25 `shareable service` `layer`, bind it with `let db: duckdb.Database = keep(move database)` and release it through a named helper (`defer close_db(move db)`) rather than `view duckdb.Database` or method syntax `defer database.close()` inside a `layer` step.
+- When moving a `duckdb.Database` into a Blood 0.0.28 `shareable service` `layer`, bind it with `let db: duckdb.Database = keep(move database)` and release it through a named helper (`defer close_db(move db)`) rather than `view duckdb.Database` or method syntax `defer database.close()` inside a `layer` step.
 - `par_map` closures cannot fail. Return `try job(db, x)` and unwrap each result afterwards.
 - A connection can move to another task through a `std.sync.Channel`. Close everything made from it first. Until then, statements on another thread fail with `"Close the statements, cursors, batches and streams of this connection before using it on another thread."`
 - [duckdb.sql](adapters.md#sql-adapter-duckdbsql) runs queries one at a time on a single connection. Parallel tasks need the native driver.

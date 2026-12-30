@@ -32,14 +32,14 @@ The agent installs the native package and runs a test query. For a browser app, 
 
 ## Install in your application
 
-Requires [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Git, `curl`, and a C/C++ toolchain. Building for the browser? Skip to [Browser Wasm](#browser-wasm).
+Requires [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Git, `curl`, and a C/C++ toolchain. Building for the browser? Skip to [Browser Wasm](#browser-wasm).
 
 1. **Add the package:**
 
 ```sh
 blood new my_app
 cd my_app
-blood toolchain use 0.0.25
+blood toolchain use 0.0.28
 blood pkg add github:crazy-treyn/bloody-duck@v0.2.1 --path pkg/duckdb --allow-ffi
 ```
 
@@ -138,7 +138,7 @@ For a new browser app, add `duckdb.web` from `v0.2.1` and download the matching 
 ```sh
 blood new --lib sales_web
 cd sales_web
-blood toolchain use 0.0.25
+blood toolchain use 0.0.28
 blood pkg add github:crazy-treyn/bloody-duck@v0.2.1 --path web/duckdb.web
 curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.1/bloody-duck-0.2.1-browser.zip -o browser.zip
 unzip -q browser.zip -d site
@@ -163,13 +163,13 @@ The [sales example](examples/sales/main.blood) opens an in-memory database, inse
 
 These instructions are for contributors building the source checkout on `master`. Applications using [Git dependencies](#install-in-your-application) download the same verified DuckDB static archives once and pass `LIBRARY_PATH` / `LIB`.
 
-Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Git, curl, Python 3 (`python3` on Unix, `python` on Windows; 3.9+ for maintainer tools) and the corresponding toolchain.
+Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Git, curl, Python 3 (`python3` on Unix, `python` on Windows; 3.9+ for maintainer tools) and the corresponding toolchain.
 
 | Target | Build requirements |
 | --- | --- |
 | Linux x86-64 (x86-64-v3 / AVX2) | Clang 18+, static glibc and libstdc++ toolchain, Bash, tar, gzip, coreutils, util-linux `flock` and binutils |
 | macOS 15+ on Apple Silicon | Xcode Command Line Tools and an ARM64 terminal |
-| Windows x64 (x86-64-v3 / AVX2) | LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK. Tested in CI on Windows Server only; Windows 10/11 desktop is not yet verified. Blood's [Windows support](https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-bootstrap.md) is experimental. |
+| Windows x64 (x86-64-v3 / AVX2) | LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK. Tested in CI on Windows Server only; Windows 10/11 desktop is not yet verified. Blood's [Windows support](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md) is experimental. |
 
 ### Linux and macOS
 
@@ -224,7 +224,7 @@ LD_LIBRARY_PATH="$PWD/build" ./build/sales-dev
 | Static (core, JSON, Parquet) | 57.6 MiB | 20.6 MiB | None |
 | Shared (core, JSON, Parquet) | 211 KiB | 105 KiB | 92.1 MiB |
 
-Measured from the source checkout with Blood 0.0.25 and Clang 23.1.5 on Linux x86-64. Results vary with the application and toolchain. The [size check](scripts/measure-size.sh) runs each variant, checks JSON/Parquet and sales output, and inspects ELF dependencies. A static glibc executable may still depend on the host for services such as account or name lookup. The release test runs a static Parquet, SQL and Arrow consumer in a filesystem with no installed libraries, extension cache or network when Bubblewrap is available.
+Measured from the source checkout with Blood 0.0.28 and Clang 23.1.5 on Linux x86-64. Results vary with the application and toolchain. The [size check](scripts/measure-size.sh) runs each variant, checks JSON/Parquet and sales output, and inspects ELF dependencies. A static glibc executable may still depend on the host for services such as account or name lookup. The release test runs a static Parquet, SQL and Arrow consumer in a filesystem with no installed libraries, extension cache or network when Bubblewrap is available.
 
 Use `blood check` for quick feedback without linking. The normal application build links a cached DuckDB archive. It never recompiles DuckDB's C++ sources. Reproduce clean builds, small edits and the link portion separately with `./bench/compile.py --samples 5`.
 

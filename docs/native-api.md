@@ -2,7 +2,7 @@
 
 Complete public API reference for the native `duckdb` package (`pkg/duckdb`). Every type, function, parameter, return type, capability, default, and error string below matches the package source.
 
-This project is experimental and pre-1.0 (`v0.2.1`). It is pinned to Blood 0.0.25 and DuckDB 2.0.1. The native client targets DuckDB's unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`).
+This project is experimental and pre-1.0 (`v0.2.1`). It is pinned to Blood 0.0.28 and DuckDB 2.0.1. The native client targets DuckDB's unstable v2 C API (`DUCKDB_V2_API_ALLOW_UNSTABLE`).
 
 For a step-by-step walkthrough, see the [native guide](native-guide.md).
 

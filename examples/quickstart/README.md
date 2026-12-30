@@ -4,7 +4,7 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
 
 ## Steps
 
-1. Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Git and the platform compiler:
+1. Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Git and the platform compiler:
    - **Linux x86-64** (x86-64-v3 / AVX2, glibc): Clang 18+ and the libstdc++ development files.
    - **macOS 15+ on Apple Silicon**: the Xcode Command Line Tools.
    - **Windows x64** (x86-64-v3 / AVX2): LLVM Clang 16+, LLD and Visual Studio C++ Build Tools with the Windows SDK, in an x64 Developer PowerShell. Blood's Windows support is experimental.
@@ -14,11 +14,11 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
    ```sh
    blood new quickstart
    cd quickstart
-   blood toolchain use 0.0.25
+   blood toolchain use 0.0.28
    blood --version
    ```
 
-3. Check that the project reports `blood 0.0.25`. See [compiler setup](../../docs/errors.md#compiler-version-and-stale-locks) if it reports a different version.
+3. Check that the project reports `blood 0.0.28`. See [compiler setup](../../docs/errors.md#compiler-version-and-stale-locks) if it reports a different version.
 
 4. Add `duckdb` from `v0.2.1` and fetch the verified DuckDB v2.0.1 static archives once per machine:
 
@@ -77,4 +77,4 @@ Try Bloody Duck on Linux, macOS or Windows in two minutes. The example opens an 
    Bloody Duck OK
    ```
 
-The Linux x86-64 steps were verified with Blood 0.0.25 on Linux x86-64. The macOS and Windows steps follow the documented commands in the project README and have not yet been run on a desktop Mac or Windows 10/11 machine.
+The Linux x86-64 steps were verified with Blood 0.0.28 on Linux x86-64. The macOS and Windows steps follow the documented commands in the project README and have not yet been run on a desktop Mac or Windows 10/11 machine.
