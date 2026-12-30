@@ -103,7 +103,7 @@ try {
     const app = join(work, project)
     blood(work, 'new', '--lib', project)
     blood(app, 'toolchain', 'use', '0.0.28')
-    assert.match(blood(app, '--version'), /^blood 0\.0\.25 /)
+    assert.match(blood(app, '--version'), /^blood 0\.0\.28 /)
     blood(app, 'pkg', 'add', source, '--branch', branch, '--path', pkgPath)
     const installed = info(app)
     assert.equal(installed.source.commit, commit)
