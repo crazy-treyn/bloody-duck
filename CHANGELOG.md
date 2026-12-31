@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-31
+
+### Changed
+
+- Pin the native and browser workspaces, lockfiles (`arrow`, `lz4`, `sql`), CI workflows, build/verification scripts, and documentation to Blood 0.0.28 (DuckDB remains at 2.0.1).
+- Add `std.Storable` bounds to `ArrowStream.with_buffers`, `duckdb.arrow.ColumnView.visit`, and `duckdb.arrow.ColumnView.try_visit`, and share the pool handle for the nested pool checkout timeout test in `pkg/duckdb/src/pool_tests.blood`.
+- Document explicit `blood pkg add arrow` alongside `duckdb.arrow` in `README.md`, `pkg/arrow/README.md`, `docs/adapters.md`, and `SKILL.md` for Blood 0.0.28 direct-dependency checks.
+
+### Fixed
+
+- Update the browser package install check (`web/checks/install.mjs`) to assert Blood 0.0.28, update `scripts/test-ownership.sh` for `std.Storable` `type_argument` rejections on Arrow views, and add explicit `blood pkg add arrow` in `tests/installation.py`.
+
 ## [0.2.1] - 2026-12-27
 
 ### Added

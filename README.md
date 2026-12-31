@@ -7,7 +7,7 @@ Bloody Duck is an **unofficial DuckDB client for Blood**. Embed DuckDB in a sing
 [Set up with an AI agent](#ai-agents) · [Install the native package](#install-in-your-application) · [Try the browser demo](#browser-wasm) · [Performance](#performance-and-scope)
 
 > [!WARNING]
-> **Experimental (`v0.2.1`) — do not use in production.** The native client uses unstable DuckDB APIs, and [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. Pin your dependencies and back up important data.
+> **Experimental (`v0.2.2`) — do not use in production.** The native client uses unstable DuckDB APIs, and [Blood](https://github.com/anomalyco/blood#readme) is in early pre-alpha. Pin your dependencies and back up important data.
 
 [Blood and DuckDB versions](docs/platforms.md#pinned-versions) · [MIT license](LICENSE) · [Agent skill](pkg/duckdb/skills/bloody-duck/SKILL.md)
 
@@ -40,7 +40,7 @@ Requires [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
 blood new my_app
 cd my_app
 blood toolchain use 0.0.28
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.1 --path pkg/duckdb --allow-ffi
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path pkg/duckdb --allow-ffi
 ```
 
 2. **Download DuckDB v2.0.1 static libraries** (once per machine) and set `LIBRARY_PATH` (or `LIB` on Windows):
@@ -70,7 +70,7 @@ export LIBRARY_PATH="$HOME/Library/Caches/duckdb-v2.0.1"
 ```powershell
 $dir = "$env:LOCALAPPDATA\duckdb-v2.0.1-md"
 New-Item -ItemType Directory -Force $dir | Out-Null
-curl.exe -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.1/duckdb-2.0.1-windows-x64-md.tar.gz -o "$dir\duckdb.tar.gz"
+curl.exe -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.2/duckdb-2.0.1-windows-x64-md.tar.gz -o "$dir\duckdb.tar.gz"
 if ((Get-FileHash "$dir\duckdb.tar.gz" -Algorithm SHA256).Hash -ne '9290ACB93FC9AD0C743C5974DBCD64267534A92BEA22AB84C4A61EB468FB68AD') { throw 'Checksum mismatch' }
 tar.exe -xzf "$dir\duckdb.tar.gz" -C $dir
 $env:LIB = "$dir;$env:LIB"
@@ -103,15 +103,16 @@ If Blood warns that the native archives are too large for the test cache, the te
 
 ### Optional adapters
 
-Add optional adapters from the same release tag (`@v0.2.1`):
+Add optional adapters from the same release tag (`@v0.2.2`):
 
 ```sh
 # Arrow (zero-copy views, owned batches, nested appends)
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.1 --path pkg/arrow --name duckdb.arrow --allow-ffi
+blood pkg add arrow
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path pkg/arrow --name duckdb.arrow --allow-ffi
 
 # Typed SQL (Blood sql.Db adapter; requires Clock)
 blood pkg add sql --caps Clock
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.1 --path pkg/sql-duckdb --name duckdb.sql --allow-ffi --caps Clock
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path pkg/sql-duckdb --name duckdb.sql --allow-ffi --caps Clock
 ```
 
 See [pkg/arrow](pkg/arrow/README.md), [pkg/sql-duckdb](pkg/sql-duckdb/README.md), the [typed sales CLI](examples/typed/main.blood), and the [native guide](docs/native-guide.md) for full examples.
@@ -133,14 +134,14 @@ See [pkg/arrow](pkg/arrow/README.md), [pkg/sql-duckdb](pkg/sql-duckdb/README.md)
 
 ## Browser Wasm
 
-For a new browser app, add `duckdb.web` from `v0.2.1` and download the matching browser runtime ZIP (`bloody-duck-0.2.1-browser.zip`) from the [v0.2.1 GitHub Release](https://github.com/crazy-treyn/bloody-duck/releases/tag/v0.2.1).
+For a new browser app, add `duckdb.web` from `v0.2.2` and download the matching browser runtime ZIP (`bloody-duck-0.2.2-browser.zip`) from the [v0.2.2 GitHub Release](https://github.com/crazy-treyn/bloody-duck/releases/tag/v0.2.2).
 
 ```sh
 blood new --lib sales_web
 cd sales_web
 blood toolchain use 0.0.28
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.1 --path web/duckdb.web
-curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.1/bloody-duck-0.2.1-browser.zip -o browser.zip
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path web/duckdb.web
+curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.2/bloody-duck-0.2.2-browser.zip -o browser.zip
 unzip -q browser.zip -d site
 ```
 

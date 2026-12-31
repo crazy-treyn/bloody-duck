@@ -175,6 +175,7 @@ class Installation(unittest.TestCase):
 
     def test_optional_adapters_and_parquet(self):
         self.add("pkg/duckdb", "--allow-ffi")
+        self.blood("pkg", "add", "arrow")
         self.add("pkg/arrow", "--name", "duckdb.arrow", "--allow-ffi")
         self.blood("pkg", "add", "sql", "--caps", "Clock")
         self.add("pkg/sql-duckdb", "--name", "duckdb.sql", "--allow-ffi", "--caps", "Clock")

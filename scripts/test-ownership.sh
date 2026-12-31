@@ -117,7 +117,7 @@ pub fn misuse(conn: duckdb.Connection) needs { duckdb.Engine } fails { duckdb.Er
     }?
 }
 BLOOD
-reject view_escapes return-raw-buffer <<'BLOOD'
+reject type_argument return-raw-buffer <<'BLOOD'
 pub fn leak(s: duckdb.ArrowStream) -> [u8] needs { duckdb.Engine } fails { duckdb.Error } {
     s.with_buffers([0]) { valid: [u8], values: [u8], data: [u8] => values }?
 }
@@ -130,12 +130,12 @@ pub fn misuse(s: duckdb.ArrowStream) -> u64 needs { duckdb.Engine } fails { duck
     values.len
 }
 BLOOD
-reject view_escapes return-typed-view <<'BLOOD'
+reject type_argument return-typed-view <<'BLOOD'
 pub fn escape(col: duckdb.arrow.ColumnView) -> duckdb.arrow.ArrayView needs { duckdb.Engine } fails { duckdb.Error } {
     col.visit { x: duckdb.arrow.ArrayView => x.clone() }?
 }
 BLOOD
-reject view_escapes return-checked-view <<'BLOOD'
+reject type_argument return-checked-view <<'BLOOD'
 pub fn escape(col: duckdb.arrow.ColumnView) -> duckdb.arrow.ArrayView
     needs { duckdb.Engine } fails { duckdb.Error, arrow.Error } {
     col.try_visit { x: duckdb.arrow.ArrayView =>
