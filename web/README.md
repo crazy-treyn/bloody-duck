@@ -19,8 +19,8 @@ blood new --lib sales_web
 cd sales_web
 blood toolchain use 0.0.30
 blood --version
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path web/duckdb.web
-curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.2/bloody-duck-0.2.2-browser.zip -o browser.zip
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.3 --path web/duckdb.web
+curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.3/bloody-duck-0.2.3-browser.zip -o browser.zip
 unzip -q browser.zip -d site
 ```
 

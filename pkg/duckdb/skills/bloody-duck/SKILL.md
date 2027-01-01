@@ -35,7 +35,7 @@ copy_bloody_duck_skill() (
 )
 ```
 
-For native projects, run `copy_bloody_duck_skill duckdb .claude/skills` (Claude Code) or `copy_bloody_duck_skill duckdb .agents/skills` (`.agents` clients). For browser-only projects, download `SKILL.md` directly from `https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.2.2/pkg/duckdb/skills/bloody-duck/SKILL.md`.
+For native projects, run `copy_bloody_duck_skill duckdb .claude/skills` (Claude Code) or `copy_bloody_duck_skill duckdb .agents/skills` (`.agents` clients). For browser-only projects, download `SKILL.md` directly from `https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.2.3/pkg/duckdb/skills/bloody-duck/SKILL.md`.
 
 ### Tutorials
 
@@ -43,17 +43,17 @@ For native projects, run `copy_bloody_duck_skill duckdb .claude/skills` (Claude 
 
 | Tutorial | Builds |
 | --- | --- |
-| [Quickstart](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/examples/quickstart/README.md) | A CLI that binds parameters and prints a total |
-| [Transactions and cursors](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/examples/sales/example_tests.blood) | An atomic batch insert and a streaming read, with tests |
-| [Files](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/docs/native-guide.md#read-and-write-parquet-csv-and-json) | Parquet, CSV and JSON reads and writes |
-| [Browser app](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/web/README.md) | A Wasm page that runs SQL locally |
+| [Quickstart](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/examples/quickstart/README.md) | A CLI that binds parameters and prints a total |
+| [Transactions and cursors](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/examples/sales/example_tests.blood) | An atomic batch insert and a streaming read, with tests |
+| [Files](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/docs/native-guide.md#read-and-write-parquet-csv-and-json) | Parquet, CSV and JSON reads and writes |
+| [Browser app](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/web/README.md) | A Wasm page that runs SQL locally |
 
 ## Native quickstart
 
-After [setup](#setup-and-tutorials), add `duckdb` from `v0.2.2`, then download and verify the DuckDB v2.0.1 static archives once per machine. `blood check` and `blood lint` work even before `LIBRARY_PATH` / `LIB` is set.
+After [setup](#setup-and-tutorials), add `duckdb` from `v0.2.3`, then download and verify the DuckDB v2.0.1 static archives once per machine. `blood check` and `blood lint` work even before `LIBRARY_PATH` / `LIB` is set.
 
 ```sh
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path pkg/duckdb --allow-ffi
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.3 --path pkg/duckdb --allow-ffi
 ```
 
 **Linux x86-64** (glibc, x86-64-v3 / AVX2, Clang 18+, libstdc++ headers):
@@ -81,7 +81,7 @@ export LIBRARY_PATH="$HOME/Library/Caches/duckdb-v2.0.1"
 ```powershell
 $dir = "$env:LOCALAPPDATA\duckdb-v2.0.1-md"
 New-Item -ItemType Directory -Force $dir | Out-Null
-curl.exe -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.2/duckdb-2.0.1-windows-x64-md.tar.gz -o "$dir\duckdb.tar.gz"
+curl.exe -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.3/duckdb-2.0.1-windows-x64-md.tar.gz -o "$dir\duckdb.tar.gz"
 if ((Get-FileHash "$dir\duckdb.tar.gz" -Algorithm SHA256).Hash -ne '9290ACB93FC9AD0C743C5974DBCD64267534A92BEA22AB84C4A61EB468FB68AD') { throw 'Checksum mismatch' }
 tar.exe -xzf "$dir\duckdb.tar.gz" -C $dir
 $env:LIB = "$dir;$env:LIB"
@@ -115,7 +115,7 @@ test "bind an order and read it back" {
 }
 ```
 
-In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `try` on a fallible helper. Return 0 on success and report the error before returning 1 on failure. Find runnable examples in [examples/quickstart/main.blood](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/examples/quickstart/main.blood) and [examples/typed/main.blood](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/examples/typed/main.blood). In a new app, copy one to `main.blood` and match its namespace to the package name. Keep or adapt its tests when changing the query. `std.os.args()` starts at the first user argument. A `duckdb.Error` carries `message` and `code`: positive for DuckDB, −2 for driver checks, or `duckdb.CLOSED`, `duckdb.POOL_TIMEOUT` and `duckdb.CANCELLED` from a pool.
+In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `try` on a fallible helper. Return 0 on success and report the error before returning 1 on failure. Find runnable examples in [examples/quickstart/main.blood](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/examples/quickstart/main.blood) and [examples/typed/main.blood](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/examples/typed/main.blood). In a new app, copy one to `main.blood` and match its namespace to the package name. Keep or adapt its tests when changing the query. `std.os.args()` starts at the first user argument. A `duckdb.Error` carries `message` and `code`: positive for DuckDB, −2 for driver checks, or `duckdb.CLOSED`, `duckdb.POOL_TIMEOUT` and `duckdb.CANCELLED` from a pool.
 
 ## Choose a native operation
 
@@ -133,7 +133,7 @@ In `pub fn main() -> u8`, provide `{ duckdb.Engine, std.sys.Host }` and match `t
 - Open a file once with `duckdb.open(path)?`. For parallel work see [below](#run-queries-in-parallel). Close cursors and Arrow readers before reusing the connection.
 - To cancel, pass `let control = conn.control()?` to another task and call `control.interrupt()?`. A control is copyable and needs no close. Once the session has ended, `interrupt` returns `false` and `progress` returns `.None`.
 - Core functions, ICU (timezones/calendars/`TIMESTAMPTZ` casts), Parquet, and JSON are registered automatically on first open (CSV needs no registration either). Ordinary dynamic-libc Linux, macOS, and Windows builds also support runtime `INSTALL`/`LOAD` of external DuckDB extensions (`duckdb.loadable_extensions_enabled()` reports availability; static Linux glibc builds disable `dlopen`-based extensions). Bind paths as in `conn.scalar_i64_params("SELECT count(*) FROM read_parquet(?)", [.Text(path.clone())])?`.
-- For known CSV layouts specify `auto_detect=false`, delimiter, quote, escape and column types. Automatic dialect detection can accept an unmatched quote. Explicit columns match by position, so validate header names in order before importing a known feed. Typed NDJSON can coerce `399.7` into `400`. For strict JSON integers check `json_type` before casting. Bind export paths with `COPY (…) TO (?)`. See [checked CSV and NDJSON to Parquet](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/docs/native-guide.md#read-and-write-parquet-csv-and-json).
+- For known CSV layouts specify `auto_detect=false`, delimiter, quote, escape and column types. Automatic dialect detection can accept an unmatched quote. Explicit columns match by position, so validate header names in order before importing a known feed. Typed NDJSON can coerce `399.7` into `400`. For strict JSON integers check `json_type` before casting. Bind export paths with `COPY (…) TO (?)`. See [checked CSV and NDJSON to Parquet](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/docs/native-guide.md#read-and-write-parquet-csv-and-json).
 - Even in memory, the engine can access host files. For read-only files without exports, use `duckdb.open_read_only(path)?` (sets `read_only: true` and `external_access: false`). For apps without file imports or exports, consider `duckdb.open_with(path, duckdb.Config { external_access: false })?`. Auto-install, auto-load, community/unsigned extensions, and persistent secrets all default to `false`, and `async_threads` is bounded by default. Use `e.kind()` (`duckdb.ErrorKind`) for structured error classification and `conn.exec_script_indexed(sql)` to identify the 1-based failing statement in scripts.
 
 ## Reuse statements and group writes
@@ -168,7 +168,7 @@ test "write atomically and scan scoped chunks" {
 }
 ```
 
-For named parameters, exact types, vector writes and progress see the [native guide](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/docs/native-guide.md) and [API reference](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/docs/native-api.md).
+For named parameters, exact types, vector writes and progress see the [native guide](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/docs/native-guide.md) and [API reference](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/docs/native-api.md).
 
 ## Run queries in parallel
 
@@ -206,11 +206,11 @@ test "count each region in parallel" {
 
 ## Optional native adapters
 
-Add optional adapters from the same release tag (`@v0.2.2`). One `package.lock` works across Linux, macOS, and Windows.
+Add optional adapters from the same release tag (`@v0.2.3`). One `package.lock` works across Linux, macOS, and Windows.
 
 ```sh
 # Driver
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path pkg/duckdb --allow-ffi
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.3 --path pkg/duckdb --allow-ffi
 ```
 
 Add only the adapters you need:
@@ -218,13 +218,13 @@ Add only the adapters you need:
 ```sh
 # Typed SQL
 blood pkg add sql --caps Clock
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path pkg/sql-duckdb --name duckdb.sql --allow-ffi --caps Clock
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.3 --path pkg/sql-duckdb --name duckdb.sql --allow-ffi --caps Clock
 ```
 
 ```sh
 # Arrow
 blood pkg add arrow
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path pkg/arrow --name duckdb.arrow --allow-ffi
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.3 --path pkg/arrow --name duckdb.arrow --allow-ffi
 ```
 
 ### Typed rows with sql.Db
@@ -251,7 +251,7 @@ test "read a typed order summary" {
 
 Use `query_one<T>()` for one required row, `query_opt<T>()` for zero or one and `query_as<T>()` for a vector. The first two reject duplicates.
 
-In a CLI, provide `duckdb.Engine` and `std.sys.Host` in `main`. Handle opening `duckdb.sql.Memory` separately from running queries. On a query failure, read `duckdb.sql.Diagnostics.last_error()` inside the layer for the native message. Local decode errors leave the previous diagnostic unchanged. Bind dates as text with `CAST($as_of AS DATE)` and return `day::VARCHAR` for a `str` field. See the [complete typed CLI](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/examples/typed/main.blood).
+In a CLI, provide `duckdb.Engine` and `std.sys.Host` in `main`. Handle opening `duckdb.sql.Memory` separately from running queries. On a query failure, read `duckdb.sql.Diagnostics.last_error()` inside the layer for the native message. Local decode errors leave the previous diagnostic unchanged. Bind dates as text with `CAST($as_of AS DATE)` and return `day::VARCHAR` for a `str` field. See the [complete typed CLI](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/examples/typed/main.blood).
 
 Use `duckdb.sql.Open(path)`, `duckdb.sql.OpenWith(path, config)`, or `duckdb.sql.OpenReadOnly(path)` in place of `duckdb.sql.Memory` for persistence. The SQL layer owns one connection, runs queries one at a time and materializes rows. For parallel queries use the native driver. Use `sql.tx` and the transaction handle it supplies when grouping SQL operations. A separate native in-memory database has its own tables.
 
@@ -286,15 +286,15 @@ test "read list values through borrowed Arrow columns" {
 
 ## Verify a native app
 
-Run `blood check`, `blood test` and `blood lint` (with `LIBRARY_PATH` or `LIB` pointing at the verified DuckDB v2.0.1 static libraries for link/run steps). Include empty, NULL and rollback cases as appropriate. For binaries, run the actual query and `blood build --release`. Keep the manifest and lockfile together. For link failures check `LIBRARY_PATH` / `LIB`, compiler version, and space in the temporary directory. See [docs/errors.md](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/docs/errors.md). [Building from source](https://github.com/crazy-treyn/bloody-duck#build-from-source) is a separate workflow.
+Run `blood check`, `blood test` and `blood lint` (with `LIBRARY_PATH` or `LIB` pointing at the verified DuckDB v2.0.1 static libraries for link/run steps). Include empty, NULL and rollback cases as appropriate. For binaries, run the actual query and `blood build --release`. Keep the manifest and lockfile together. For link failures check `LIBRARY_PATH` / `LIB`, compiler version, and space in the temporary directory. See [docs/errors.md](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/docs/errors.md). [Building from source](https://github.com/crazy-treyn/bloody-duck#build-from-source) is a separate workflow.
 
 ## Browser Wasm
 
-After [setup](#setup-and-tutorials), install `duckdb.web` from `v0.2.2` (no `--allow-ffi` needed) and unpack the matching browser runtime ZIP (`bloody-duck-0.2.2-browser.zip`) from the `v0.2.2` GitHub Release. For custom builds, try `blood build` before installing extra tools. A launcher can supply `wasm-ld` even when the shell cannot find it. If linking fails, check Clang’s Wasm target and LLD.
+After [setup](#setup-and-tutorials), install `duckdb.web` from `v0.2.3` (no `--allow-ffi` needed) and unpack the matching browser runtime ZIP (`bloody-duck-0.2.3-browser.zip`) from the `v0.2.3` GitHub Release. For custom builds, try `blood build` before installing extra tools. A launcher can supply `wasm-ld` even when the shell cannot find it. If linking fails, check Clang’s Wasm target and LLD.
 
 ```sh
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path web/duckdb.web
-curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.2/bloody-duck-0.2.2-browser.zip -o browser.zip
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.3 --path web/duckdb.web
+curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.3/bloody-duck-0.2.3-browser.zip -o browser.zip
 unzip -q browser.zip -d site
 ```
 
@@ -302,25 +302,25 @@ The unpacked `site/` contains matching workers, runtime, notices, extensions and
 
 ### Build a starter from source
 
-| New library | Starter source on `v0.2.2` | Export pattern | Output | Page |
+| New library | Starter source on `v0.2.3` | Export pattern | Output | Page |
 | --- | --- | --- | --- | --- |
 | `sales_web` | `web/example/app.blood` | `sales_*` | `site/sales.wasm` | `/sales.html` |
 | `files_web` | `web/files/app.blood` | `files_*` | `site/files.wasm` | `/files.html` |
 | `stream_web` | `web/stream/app.blood` | `stream_*` | `site/stream.wasm` | `/stream.html` |
 
-1. Use the project matching your starter. Pin `0.0.30`, add `web/duckdb.web`, and unpack `bloody-duck-0.2.2-browser.zip` into `site/`. Remove `site/SHA256SUMS` and the chosen prebuilt Wasm file (`site/sales.wasm`, `site/files.wasm`, or `site/stream.wasm`).
-2. Replace `lib.blood` with the matching starter source from `https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.2.2/<starter>`. Keep the Git dependency and add `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` in `package.blood`. Substitute `files_*` for CSV or `stream_*` for Parquet.
+1. Use the project matching your starter. Pin `0.0.30`, add `web/duckdb.web`, and unpack `bloody-duck-0.2.3-browser.zip` into `site/`. Remove `site/SHA256SUMS` and the chosen prebuilt Wasm file (`site/sales.wasm`, `site/files.wasm`, or `site/stream.wasm`).
+2. Replace `lib.blood` with the matching starter source from `https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.2.3/<starter>`. Keep the Git dependency and add `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` in `package.blood`. Substitute `files_*` for CSV or `stream_*` for Parquet.
 3. Run `blood check`, `blood test` and `blood lint`. Build with `blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm` with the chosen library and output. Serve `site/` with same-origin workers and `application/wasm`. Check the matching page in a real browser.
 
 ### Custom apps
 
-For a site without demo pages, keep only the runtime files listed in [docs/deployment.md](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/docs/deployment.md). See [docs/browser.md](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/docs/browser.md) for the column types, Wasm exports and JS calls.
+For a site without demo pages, keep only the runtime files listed in [docs/deployment.md](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/docs/deployment.md). See [docs/browser.md](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/docs/browser.md) for the column types, Wasm exports and JS calls.
 
 - Import `loadApplication` and `attach` from `./engine.js`. Use one `duckdb.web.Client` per host. Await `host.drain()` after queueing work. Close the host before dropping the Blood handle.
 - For local uploads follow `web/files/app.blood` and `web/files/files.js`. Enable `{ files: true }`, copy at most 16 MiB per Blood payload and free the temporary allocation in `finally`. After `register_file("upload.csv", bytes)` completes with `.Done`, query `files/upload.csv`. Enable `extensions: ['parquet']` for Parquet or `['json']` for JSON.
 - For larger files follow `web/stream/app.blood` and `web/stream/stream.js`. Set `maxUploadBytes` on `attach` (up to 64 MiB). Call `await host.registerFile(name, bytes)` before the query and `await host.dropFile(name)` after consuming it. Await each file call between drains. Results and Blood payloads still have a 16 MiB ceiling.
 - Match `client.complete` events to request IDs. Handle `.Failed(message)` and consume `.Result` or `.Batch` bytes inside the callback. Read Arrow with `duckdb.web.reader(data)`, `next_layout` and the typed views. For SQL `BOOLEAN`, use `duckdb.web.is_boolean(field)` and `duckdb.web.bool_view(batch, data, i)?.get(row)?` to handle `arrow.bool8` and packed booleans. Check nulls before access. Keep the cursor from `.Opened(cursor)` and check the schema with `duckdb.web.reader(data)` before the first batch. Request another batch with `next(cursor)`. A stream ends automatically on `.End` or a failed `next`. Use `close_stream` only to stop early.
-- Use `exec` or `exec_prepared` for writes without output. Check transaction state before retrying after delivery failure. For `insert_arrow` match names in table order or stage and insert `BY NAME`. See the [browser guide](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/docs/browser.md).
+- Use `exec` or `exec_prepared` for writes without output. Check transaction state before retrying after delivery failure. For `insert_arrow` match names in table order or stage and insert `BY NAME`. See the [browser guide](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/docs/browser.md).
 
 ### Remote Parquet in the browser
 
@@ -328,4 +328,4 @@ Pass `extensions: ['parquet']` to `attach` or `openEngine`. Query `read_parquet(
 
 - Public HTTPS objects use `remoteFiles: { 'sales.parquet': publicHttpsUrl }`.
 - For experimental read-only private access prefer `presignedFiles: { 'sales.parquet': signedGetUrl }`. For multiple S3 keys use exact `s3://bucket/key` mappings in `remoteFiles` and `s3: { region, credentials: getSession }`. Never embed or log secrets or signed URLs.
-- Follow the [remote data guide](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.2/docs/remote-data.md) for providers, expiry, CORS and worker CSP. Verify HTTP 206 range reads and anonymous denial for private objects. Close active streams before new statements. Grant changes can invalidate streams on other connections. Close affected streams and explicitly reissue the read.
+- Follow the [remote data guide](https://github.com/crazy-treyn/bloody-duck/blob/v0.2.3/docs/remote-data.md) for providers, expiry, CORS and worker CSP. Verify HTTP 206 range reads and anonymous denial for private objects. Close active streams before new statements. Grant changes can invalidate streams on other connections. Close affected streams and explicitly reissue the read.

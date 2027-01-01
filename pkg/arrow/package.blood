@@ -1,6 +1,6 @@
 Package {
     name: "duckdb.arrow"
-    version: "0.2.2"
+    version: "0.2.3"
     deps: [
         Dep { name: "duckdb", allow_ffi: true },
         Dep { name: "arrow", source: .Blood }

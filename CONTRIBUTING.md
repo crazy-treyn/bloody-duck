@@ -37,7 +37,7 @@ Run `bash scripts/test-docs.sh` from the repository root after changing document
 
 ## Single-branch layout
 
-All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web`) live on `master` with zero prebuilt binaries in Git. Release archives (`bloody-duck-0.2.2-browser.zip` and `duckdb-2.0.1-windows-x64-md.tar.gz`) are published on GitHub Releases as described in [RELEASING.md](RELEASING.md).
+All Blood packages (`pkg/duckdb`, `pkg/arrow`, `pkg/sql-duckdb`, `web/duckdb.web`) live on `master` with zero prebuilt binaries in Git. Release archives (`bloody-duck-0.2.3-browser.zip` and `duckdb-2.0.1-windows-x64-md.tar.gz`) are published on GitHub Releases as described in [RELEASING.md](RELEASING.md).
 
 ## Tests and pull requests
 

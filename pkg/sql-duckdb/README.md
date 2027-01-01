@@ -1,13 +1,13 @@
 # duckdb.sql
 
 > [!WARNING]
-> **duckdb.sql is experimental and pre-1.0 (`v0.2.2`) — do not use in production.** This adapter targets Blood 0.0.30 and DuckDB 2.0.1; Blood is in early pre-alpha. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
+> **duckdb.sql is experimental and pre-1.0 (`v0.2.3`) — do not use in production.** This adapter targets Blood 0.0.30 and DuckDB 2.0.1; Blood is in early pre-alpha. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
 
 Install Blood's `sql` package and `duckdb.sql` from the [same release tag](https://github.com/crazy-treyn/bloody-duck#optional-adapters) as `duckdb` (pass `--name duckdb.sql`, `--allow-ffi`, and `--caps Clock`):
 
 ```sh
 blood pkg add sql --caps Clock
-blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path pkg/sql-duckdb --name duckdb.sql --allow-ffi --caps Clock
+blood pkg add github:crazy-treyn/bloody-duck@v0.2.3 --path pkg/sql-duckdb --name duckdb.sql --allow-ffi --caps Clock
 ```
 
 Use Blood's [SQL package](https://github.com/anomalyco/blood/tree/v0.0.30/pkg/sql) against an embedded DuckDB 2.0.1 database. This optional package supplies the `sql.Db` capability and `duckdb.sql.Diagnostics`. The native driver remains independent of Blood SQL and Arrow.
