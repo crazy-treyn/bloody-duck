@@ -283,7 +283,7 @@ test "mismatched value and validity slice offsets" {
         defer duckdb.Connection.close(move conn)
         let _ = conn.exec("CREATE TABLE t(i UTINYINT, flag BOOLEAN, n TINYINT)")?
         let p = arrow.PrimitiveArray.from_parts(.UInt8, slice_bytes([99, 9, 10, 11, 12, 13, 14, 15]), arrow.NullBuffer.none(7), 1, 7)?
-        let v = arrow.NullBuffer.from_buffer(slice_bytes([0x6c, 0x01]), 2, 7)?
+        let v = arrow.NullBuffer.from_parts(slice_bytes([0x6c, 0x01]), 2, 7)?
         let f = arrow.BooleanArray.from_parts(slice_bytes([0x80, 0x2a]), move v, 7, 7)?
         let n = arrow.PrimitiveArray.from_parts(.Int8, slice_bytes([1, 2, 3, 4, 5, 6, 7]), arrow.NullBuffer.new_null(7), 0, 7)?
         let fields: Vec<arrow.Field> = [arrow.Field.new("i", .UInt8, false), arrow.Field.new("flag", .Boolean, true), arrow.Field.new("n", .Int8, true)]
@@ -348,7 +348,7 @@ test "large UTF8 and binary offsets are independent of null bit offsets after sl
                 offsets.push_u64_le(data.len())
             }
             // The entry with a nonempty "hidden" payload is null at bit 7.
-            let validity = arrow.NullBuffer.from_buffer(slice_bytes([0x7f, 0x01]), 2, 7)?
+            let validity = arrow.NullBuffer.from_parts(slice_bytes([0x7f, 0x01]), 2, 7)?
             let kind: arrow.BinaryKind = if binary { .LargeBinary } else { .LargeUtf8 }
             let col = arrow.BinaryArray.from_parts(kind, arrow.Buffer.from_bytes(move offsets),
                 arrow.Buffer.from_bytes(move data), move validity, 1, 7)?
@@ -388,7 +388,7 @@ test "temporal widening skips invalid null payloads and preserves finite extreme
             for n in [std.i64.MAX, std.i64.MAX, limits[i], if i == 3 { 0i64 } else { -limits[i] }] {
                 if i == 3 { raw.push_u32_le(n.to_u32()) } else { raw.push_u64_le(n.to_u64()) }
             }
-            let validity = arrow.NullBuffer.from_buffer(slice_bytes([0x60]), 4, 3)?
+            let validity = arrow.NullBuffer.from_parts(slice_bytes([0x60]), 4, 3)?
             let col = arrow.PrimitiveArray.from_parts(fields[i].data_type.clone(), arrow.Buffer.from_bytes(move raw),
                 move validity, 1, 3)?
             cols.push(.Primitive(move col))
@@ -424,7 +424,7 @@ test "invalid decimal payloads fail before insertion and null payloads are ignor
             }
             for invalid in [true, false] {
                 let mask = if invalid { 3u8 } else { 1u8 }
-                let valid = arrow.NullBuffer.from_buffer(slice_bytes([mask]), 0, 2)?
+                let valid = arrow.NullBuffer.from_parts(slice_bytes([mask]), 0, 2)?
                 let p = arrow.PrimitiveArray.from_parts(dt.clone(), slice_bytes(raw.view_of()), move valid, 0, 2)?
                 let schema = arrow.Schema.new([arrow.Field.new("v", dt.clone(), true)])
                 let batch = arrow.RecordBatch.new(move schema, [.Primitive(move p)])?

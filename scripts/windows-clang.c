@@ -1,4 +1,4 @@
-// Blood 0.0.28 selects the DLL CRT. DuckDB's Windows archives use the static CRT.
+// Blood 0.0.30 selects the DLL CRT. DuckDB's Windows archives use the static CRT.
 // Adapt the compiler and final link together. The wrapper supplies CLANG_PATH
 // as an absolute wide string and disables Blood's direct lld-link shortcut.
 #include <process.h>

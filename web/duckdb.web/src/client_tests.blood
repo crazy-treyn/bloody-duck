@@ -23,7 +23,7 @@ priv fn open_test(mut c: Client) -> Connection fails { Error, std.Malformed } {
 
 priv fn fixture(values: [Option<i64>]) -> std.bytes.Bytes fails { arrow.Error } {
     let schema = arrow.Schema.new([arrow.Field.new("total", .Int64, true)])
-    let batch = arrow.RecordBatch.new(schema.clone(), [arrow.Array.from_i64_options(values)])?
+    let batch = arrow.RecordBatch.new(schema.clone(), [arrow.Array.from_options<i64>(values)])?
     arrow.write_stream(schema, [move batch])?
 }
 

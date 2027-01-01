@@ -183,7 +183,7 @@ test "dictionary keys decode every signed and unsigned width and reject invalid 
         let raw_bytes = key_bytes(width, [0, -1, 2])
         let raw = raw_bytes.view_of()
         let keys = arrow.PrimitiveView.from_parts(width, raw,
-            arrow.NullView.from_slice([0x5], 0, 3)?, 3)?
+            arrow.NullView.from_parts([0x5], 0, 3)?, 3)?
         let decoded = decode_dictionary_keys(keys, key_type, 3)?
         assert decoded.len() == 3 && decoded[0] == .Some(0)
         assert decoded[1] == .None && decoded[2] == .Some(2)

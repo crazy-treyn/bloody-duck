@@ -4,9 +4,9 @@ Lock {
       name: "arrow"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.28"
-      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
-      hash: "blake3:7cde5729787e5d2393cf29027c6b9270bd39356be07ef1451133431db8899bee"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:7f677143f42af2ef9ea14768f74eb0280b7d572f531b8dc02578b2a27c64911d"
       path: "pkg/arrow"
       deps: ["lz4"]
     }
@@ -14,17 +14,17 @@ Lock {
       name: "lz4"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
-      hash: "blake3:86c47c4816531f9432cbe6f105aa520f59c1a99865b19c42318f41d57abf9533"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:3406febd2e46c00e23262c0be085db9e1a48bc3a1a610015146f28533c96f380"
       path: "pkg/lz4"
     }
     LockedDep {
       name: "sql"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.28"
-      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
-      hash: "blake3:7efb306ca9de9fd09325c8bac414d3e7377efff0e469fa869c1299bbddab10f0"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:2d376e9b7098bb51021edfa5004a341c19e4f44e659c80743fae0d1a02451b4d"
       path: "pkg/sql"
       caps: [.Clock]
     }

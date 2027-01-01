@@ -41,8 +41,8 @@ jobs:
           dest="$RUNNER_TEMP/blood"
           mkdir "$dest"
           curl --proto '=https' -fsSL --retry 3 -o "$dest/compiler.tar.gz" \
-            'https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz'
-          echo '6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  compiler.tar.gz' | (cd "$dest" && sha256sum -c -)
+            'https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz'
+          echo '634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  compiler.tar.gz' | (cd "$dest" && sha256sum -c -)
           tar -xzf "$dest/compiler.tar.gz" -C "$dest"
           "$dest/blood" --version
           echo "$dest" >> "$GITHUB_PATH"

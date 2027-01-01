@@ -83,7 +83,7 @@ def package(work, host, exe, imports, blood):
     (work / "README.txt").write_text(
         f"{stem}\n\n"
         f"Open a terminal here and run {app}\nExpected output: Revenue: 750 cents\n\n"
-        "This is the Bloody Duck sales example compiled with Blood 0.0.28 and embedded DuckDB 2.0.1.\n"
+        "This is the Bloody Duck sales example compiled with Blood 0.0.30 and embedded DuckDB 2.0.1.\n"
         "The client is experimental and uses unstable functions in the DuckDB v2 C API.\n"
         "It uses an in-memory database. No DuckDB installation or network access is needed.\n"
         f"Development build for local testing. {requirements[host]}\n\n"
@@ -114,16 +114,16 @@ def main():
     os.environ.update(DUCKDB_LINK="static", BLOOD_NO_VERDICT_CACHE="1")
     tool = shutil.which("blood")
     if not tool:
-        raise SystemExit("Put the Blood 0.0.28 release on PATH before building a bundle")
+        raise SystemExit("Put the Blood 0.0.30 release on PATH before building a bundle")
     compiler = Path(tool).resolve()
     blood = compiler.parent
     if os.name == "nt":
         blood = blood.parent
     # A workspace pin can select a different compiler from the one whose
     # license files we are about to ship. Check outside the workspace.
-    if (not capture(compiler, "--version", cwd=compiler.parent).startswith("blood 0.0.28 ")
+    if (not capture(compiler, "--version", cwd=compiler.parent).startswith("blood 0.0.30 ")
             or not all((blood / name).is_file() for name in BLOOD_NOTICES)):
-        raise SystemExit(f"Found {compiler}. Put the unpacked Blood 0.0.28 compiler with its "
+        raise SystemExit(f"Found {compiler}. Put the unpacked Blood 0.0.30 compiler with its "
                          "license and notices first on PATH before building a bundle.")
     subprocess.run([tool, "pkg", "fetch"], check=True)
     with TemporaryDirectory(prefix="Bloody Duck ") as tmp:

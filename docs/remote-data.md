@@ -2,7 +2,7 @@
 
 Reference for reading public HTTPS Parquet files and experimental private S3 objects from DuckDB-Wasm (`duckdb.web` and `engine.js`).
 
-This project is experimental and pre-1.0 (`v0.2.2`). It is pinned to Blood 0.0.28 and DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` `1.33.1-dev136.0`. Private S3 reads are experimental and read-only.
+This project is experimental and pre-1.0 (`v0.2.2`). It is pinned to Blood 0.0.30 and DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` `1.33.1-dev136.0`. Private S3 reads are experimental and read-only.
 
 **What you need:** `extensions: ['parquet']` served from the page origin (see [browser guide](browser.md)), HTTPS bucket CORS for your exact page origin, and `connect-src` CSP entries for the exact object URL/path (see [deployment](deployment.md)).
 

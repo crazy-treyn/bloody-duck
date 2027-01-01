@@ -5,12 +5,12 @@ description: Use Bloody Duck to embed DuckDB in Blood applications. Use for duck
 
 # Bloody Duck
 
-Use `duckdb` for native apps and `duckdb.web` for browser Wasm. This experimental client targets Blood 0.0.28 and DuckDB 2.0.1 — do not use in production. Native code uses the unstable v2 C API.
+Use `duckdb` for native apps and `duckdb.web` for browser Wasm. This experimental client targets Blood 0.0.30 and DuckDB 2.0.1 — do not use in production. Native code uses the unstable v2 C API.
 
 ## Setup and tutorials
 
-1. Check for [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) before creating a project. If `blood` is missing, install the compiler for your platform and put it on `PATH`. With an existing launcher on Linux or macOS, use `blood toolchain install 0.0.28` if needed. Leave global defaults alone.
-2. Inspect `package.blood`, any enclosing `workspace.blood` and `package.lock`. For a new [native](#native-quickstart) app run `blood new my_app`. For [Wasm](#browser-wasm) run `blood new --lib sales_web`, substituting `files_web` for CSV or `stream_web` for Parquet. Enter the new project and run `blood toolchain use 0.0.28`. **Check both `blood --version` and the manifest pin before adding packages.** Report any mismatch.
+1. Check for [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) before creating a project. If `blood` is missing, install the compiler for your platform and put it on `PATH`. With an existing launcher on Linux or macOS, use `blood toolchain install 0.0.30` if needed. Leave global defaults alone.
+2. Inspect `package.blood`, any enclosing `workspace.blood` and `package.lock`. For a new [native](#native-quickstart) app run `blood new my_app`. For [Wasm](#browser-wasm) run `blood new --lib sales_web`, substituting `files_web` for CSV or `stream_web` for Parquet. Enter the new project and run `blood toolchain use 0.0.30`. **Check both `blood --version` and the manifest pin before adding packages.** Report any mismatch.
 3. On a fresh checkout with a lockfile, run `blood pkg fetch`. If it refers back to itself after an intentional compiler change, confirm the version, run `blood pkg lock` then `blood pkg fetch` and review the lockfile diff. Keep the `.blood` store.
 4. Install only missing packages. With SQL or Arrow, [pin the driver and adapter together](#optional-native-adapters) from the start. Run the checks for the chosen target and report the results. Offer tutorials and a local copy of this skill.
 
@@ -308,7 +308,7 @@ The unpacked `site/` contains matching workers, runtime, notices, extensions and
 | `files_web` | `web/files/app.blood` | `files_*` | `site/files.wasm` | `/files.html` |
 | `stream_web` | `web/stream/app.blood` | `stream_*` | `site/stream.wasm` | `/stream.html` |
 
-1. Use the project matching your starter. Pin `0.0.28`, add `web/duckdb.web`, and unpack `bloody-duck-0.2.2-browser.zip` into `site/`. Remove `site/SHA256SUMS` and the chosen prebuilt Wasm file (`site/sales.wasm`, `site/files.wasm`, or `site/stream.wasm`).
+1. Use the project matching your starter. Pin `0.0.30`, add `web/duckdb.web`, and unpack `bloody-duck-0.2.2-browser.zip` into `site/`. Remove `site/SHA256SUMS` and the chosen prebuilt Wasm file (`site/sales.wasm`, `site/files.wasm`, or `site/stream.wasm`).
 2. Replace `lib.blood` with the matching starter source from `https://raw.githubusercontent.com/crazy-treyn/bloody-duck/v0.2.2/<starter>`. Keep the Git dependency and add `ffi: Ffi { symbols: ["sales_*", "duckdb_next", "duckdb_receive"] }` in `package.blood`. Substitute `files_*` for CSV or `stream_*` for Parquet.
 3. Run `blood check`, `blood test` and `blood lint`. Build with `blood build sales_web --target wasm32-unknown-unknown --emit cdylib --release -o site/sales.wasm` with the chosen library and output. Serve `site/` with same-origin workers and `application/wasm`. Check the matching page in a real browser.
 

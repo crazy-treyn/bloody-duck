@@ -35,7 +35,7 @@ def main():
 
         app = work / "consumer"
         invoke(env, work, "blood", "new", "consumer")
-        invoke(env, app, "blood", "toolchain", "use", "0.0.28")
+        invoke(env, app, "blood", "toolchain", "use", "0.0.30")
         invoke(env, app, "blood", "pkg", "add", repo.as_uri(), "--branch", BRANCH, "--path", "pkg/duckdb", "--allow-ffi")
 
         ext_dir = (work / "extensions").as_posix()

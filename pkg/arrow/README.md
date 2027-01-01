@@ -1,7 +1,7 @@
 # duckdb.arrow
 
 > [!WARNING]
-> **duckdb.arrow is experimental and pre-1.0 (`v0.2.2`) — do not use in production.** This adapter targets Blood 0.0.28 and DuckDB 2.0.1; Blood is in early pre-alpha. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
+> **duckdb.arrow is experimental and pre-1.0 (`v0.2.2`) — do not use in production.** This adapter targets Blood 0.0.30 and DuckDB 2.0.1; Blood is in early pre-alpha. These interfaces can change without backward compatibility. Pin your dependencies and keep backups of important data.
 
 Install Blood's `arrow` package and `duckdb.arrow` from the [same release tag](https://github.com/crazy-treyn/bloody-duck#optional-adapters) as `duckdb` (pass both `--name duckdb.arrow` and `--allow-ffi` so the package name matches `package.blood` and FFI calls to `duckdb.Engine` are permitted):
 

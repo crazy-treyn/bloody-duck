@@ -1,7 +1,7 @@
 Package {
     name: "duckprobe"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     ffi: Ffi {
         symbols: ["duckdb_v2_*"]
         common: Link { libs: ["duckdb_static", "core_functions_extension", "stdc++", "m"] }

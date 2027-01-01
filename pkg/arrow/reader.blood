@@ -209,7 +209,7 @@ priv fn column(s: duckdb.ArrowStream, path: [u64], dt: arrow.DataType, n: u64) -
     let nulls = if valid.is_empty() {
         arrow.NullBuffer.none(n)
     } else {
-        arrow.NullBuffer.from_buffer(arrow.Buffer.from_bytes(move valid), 0, n)?
+        arrow.NullBuffer.from_parts(arrow.Buffer.from_bytes(move valid), 0, n)?
     }
     // Struct and fixed-list parents have only a validity bitmap. List
     // parents carry offsets, with the flattened values in their one child.
@@ -264,7 +264,7 @@ pub fn Reader.next_batch(mut r: Reader) -> Option<arrow.RecordBatch>
     for i in 0..r.schema.fields.len() {
         columns.push(column(r.stream, [i], r.schema.fields[i].data_type, n)?)
     }
-    .Some(arrow.RecordBatch.with_row_count(r.schema.clone(), move columns, n)?)
+    .Some(arrow.RecordBatch.new(r.schema.clone(), move columns, .Some(n))?)
 }
 
 /// Stream all remaining batches as an Arrow IPC stream with bounded O(1 batch)
@@ -288,9 +288,9 @@ pub fn Reader.write_ipc_stream(
     let total_rows: u64 = 0
     while r.next_batch()? is .Some(batch) {
         total_rows += batch.num_rows()
-        arrow.write_batch_dictionaries(mut wire, batch, options, mut scratch, mut dummy_blocks, mut emitted_dicts)?
+        arrow.write_batch_dictionaries(mut wire, batch, .AllowReplacement, mut scratch, mut dummy_blocks, mut emitted_dicts, options)?
         dummy_blocks.clear()
-        let _ = arrow.write_record_batch_message(mut wire, batch, options, mut scratch)?
+        let _ = arrow.write_record_batch_message(mut wire, batch, mut scratch, options)?
         sink(wire.view_of())?
         wire.clear()
     }

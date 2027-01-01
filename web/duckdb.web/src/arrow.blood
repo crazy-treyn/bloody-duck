@@ -36,7 +36,7 @@ priv fn check_stream(ipc: [u8]) -> arrow.IpcReadOptions fails { Error } {
 /// next_batch() for owned columns or next_layout() for flat, borrowed views.
 pub fn reader(ipc: [u8]) -> arrow.StreamReader fails { Error } {
     let options = check_stream(ipc)?
-    arrow.StreamReader.with_options(ipc, options) ?? fail .InvalidArrow
+    arrow.StreamReader.new(ipc, options) ?? fail .InvalidArrow
 }
 
 priv fn scalar_layout(ipc: [u8]) -> arrow.BatchLayout fails { Error } {

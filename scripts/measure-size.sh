@@ -9,7 +9,7 @@ cd "$work"
 unset BLOOD_DB
 mkdir plain
 cp -R "$root/pkg/duckdb" "$root/examples/sales" .
-echo 'Workspace { toolchain: "0.0.28", members: ["duckdb", "sales", "plain"] }' > workspace.blood
+echo 'Workspace { toolchain: "0.0.30", members: ["duckdb", "sales", "plain"] }' > workspace.blood
 echo 'Package { name: "plain" }' >plain/package.blood
 cat >plain/main.blood <<'BLOOD'
 namespace plain

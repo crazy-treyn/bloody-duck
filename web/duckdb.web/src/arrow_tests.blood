@@ -141,7 +141,7 @@ test "packed boolean IPC exposes bits and null validity through BoolView" {
     let field = arrow.Field.new("flag", .Boolean, true)
     let values: [u8; 2] = [0xb6, 0x01]
     let valid: [u8; 2] = [0xbb, 0x03]
-    let nulls = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice(valid), 0, 10)?
+    let nulls = arrow.NullBuffer.from_parts(arrow.Buffer.from_slice(valid), 0, 10)?
     let column = arrow.BooleanArray.from_parts(arrow.Buffer.from_slice(values), move nulls, 0, 10)?
     let wire = single_column(move field, .Boolean(move column))?
     let batch = first_layout(wire.view_of())?
@@ -169,7 +169,7 @@ test "arrow.bool8 Int8 IPC treats nonzero bytes as true and honors null validity
     }
     let bytes: [u8; 9] = [0x00, 0x01, 0xff, 0x02, 0x00, 0xff, 0x80, 0x00, 0x7f]
     let valid: [u8; 2] = [0xcf, 0x01]
-    let nulls = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice(valid), 0, 9)?
+    let nulls = arrow.NullBuffer.from_parts(arrow.Buffer.from_slice(valid), 0, 9)?
     let column = arrow.PrimitiveArray.from_parts(.Int8, arrow.Buffer.from_slice(bytes), move nulls, 0, 9)?
     let wire = single_column(move field, .Primitive(move column))?
     let batch = first_layout(wire.view_of())?

@@ -1,4 +1,4 @@
 Workspace {
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     members: ["pkg/duckdb", "examples/sales", "pkg/arrow", "pkg/sql-duckdb", "bench"]
 }

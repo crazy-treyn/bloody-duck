@@ -2,9 +2,9 @@
 
 A guide and reference for running DuckDB inside a browser Web Worker with Blood (`duckdb.web`), Arrow IPC, and the JavaScript host (`engine.js`).
 
-This project is experimental and pre-1.0 (`v0.2.2`). It is pinned to Blood 0.0.28 and DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` `1.33.1-dev136.0`.
+This project is experimental and pre-1.0 (`v0.2.2`). It is pinned to Blood 0.0.30 and DuckDB-Wasm 2.0.1 in `@duckdb/duckdb-wasm` `1.33.1-dev136.0`.
 
-To try a prebuilt page, unpack `bloody-duck-0.2.2-browser.zip` from the `v0.2.2` GitHub Release and serve it over HTTPS or localhost. To edit the Blood code, use Blood 0.0.28, Clang with the WebAssembly target, and LLD. The browser package needs no `--allow-ffi`. Try the build before installing extra tools. A compiler launcher may supply `wasm-ld` even if your shell cannot find it. If the build reports a missing linker, put LLVM’s `wasm-ld` on `PATH` and retry.
+To try a prebuilt page, unpack `bloody-duck-0.2.2-browser.zip` from the `v0.2.2` GitHub Release and serve it over HTTPS or localhost. To edit the Blood code, use Blood 0.0.30, Clang with the WebAssembly target, and LLD. The browser package needs no `--allow-ffi`. Try the build before installing extra tools. A compiler launcher may supply `wasm-ld` even if your shell cannot find it. If the build reports a missing linker, put LLVM’s `wasm-ld` on `PATH` and retry.
 
 ## Install and build
 
@@ -22,7 +22,7 @@ On Linux or macOS, start in an empty directory. Choose `starter=sales`, `starter
 starter=sales
 blood new --lib "${starter}_web"
 cd "${starter}_web"
-blood toolchain use 0.0.28
+blood toolchain use 0.0.30
 blood --version
 blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path web/duckdb.web
 curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.2/bloody-duck-0.2.2-browser.zip -o browser.zip

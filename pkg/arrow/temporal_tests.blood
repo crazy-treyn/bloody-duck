@@ -107,7 +107,7 @@ test "Arrow temporal checks respect sliced null bitmaps and precede the first in
             let ticks = if i < 2 || i == 129 { std.i64.MAX } else { std.i64.MAX - 1 }
             bytes.push_u64_le(ticks.to_u64())
         }
-        let nulls = arrow.NullBuffer.from_buffer(arrow.Buffer.from_bytes(move mask), 0, 130)?
+        let nulls = arrow.NullBuffer.from_parts(arrow.Buffer.from_bytes(move mask), 0, 130)?
         let p = arrow.PrimitiveArray.from_parts(dt.clone(), arrow.Buffer.from_bytes(move bytes), move nulls, 0, 130)?
         let s = arrow.Schema.new([arrow.Field.new("v", move dt, true)])
         let b = arrow.RecordBatch.new(move s, [.Primitive(move p)])?

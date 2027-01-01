@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Blood 0.0.28 restricts package ld_flags. Select static linkage at the application boundary.
+# Blood 0.0.30 restricts package ld_flags. Select static linkage at the application boundary.
 for arg in "$@"; do
     case "$arg" in
         -c|-E|-S|--version) exec clang "$@" ;;

@@ -1,14 +1,14 @@
 # duckdb.web
 
 > [!WARNING]
-> **Experimental and pre-1.0 — do not use in production.** Built for Blood 0.0.28 and the DuckDB-Wasm 2.0.1 engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. Pin the package and serve the matching runtime files together.
+> **Experimental and pre-1.0 — do not use in production.** Built for Blood 0.0.30 and the DuckDB-Wasm 2.0.1 engine in `@duckdb/duckdb-wasm@1.33.1-dev136.0`. Pin the package and serve the matching runtime files together.
 
 Run SQL in a browser worker and read Arrow results from Blood. Use `sales_web` for a single query, `files_web` for CSV or `stream_web` for Parquet.
 
 ```sh
 blood new --lib sales_web
 cd sales_web
-blood toolchain use 0.0.28
+blood toolchain use 0.0.30
 blood --version
 blood pkg add github:crazy-treyn/bloody-duck@v0.2.2 --path web/duckdb.web
 curl -fsSL https://github.com/crazy-treyn/bloody-duck/releases/download/v0.2.2/bloody-duck-0.2.2-browser.zip -o browser.zip

@@ -23,14 +23,14 @@ for (const dir of process.env.PATH.split(delimiter)) {
     if (error.code !== 'ENOENT') throw error
   }
 }
-if (!compiler) throw Error('Expected Blood 0.0.28 on PATH')
+if (!compiler) throw Error('Expected Blood 0.0.30 on PATH')
 // A workspace pin can hide a different default compiler. Ship notices from
 // the same distribution as the compiler used to build the Wasm modules.
 const version = execFileSync(compiler, ['--version'], { cwd: dirname(compiler), encoding: 'utf8' })
 const compilerRoot = windows ? dirname(dirname(compiler)) : dirname(compiler)
 const compilerNotices = ['LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt']
-if (!version.startsWith('blood 0.0.28 ') || !compilerNotices.every((name) => existsSync(join(compilerRoot, name)))) {
-  throw Error('Found ' + compiler + '. Put the unpacked Blood 0.0.28 compiler with its license and notices first on PATH.')
+if (!version.startsWith('blood 0.0.30 ') || !compilerNotices.every((name) => existsSync(join(compilerRoot, name)))) {
+  throw Error('Found ' + compiler + '. Put the unpacked Blood 0.0.30 compiler with its license and notices first on PATH.')
 }
 const blood = (...args) => execFileSync(compiler, args, { cwd: root, stdio: 'inherit' })
 blood('pkg', 'fetch')

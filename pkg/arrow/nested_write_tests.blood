@@ -21,10 +21,10 @@ test "Arrow lists skip hidden child spans and preserve independent slice offsets
         defer duckdb.Connection.close(move conn)
         let _ = conn.exec("CREATE TABLE target(v BIGINT[])")?
         for large in [false, true] {
-            let values = arrow.Array.from_i64_options([.Some(80), .Some(81), .Some(82),
+            let values = arrow.Array.from_options<i64>([.Some(80), .Some(81), .Some(82),
                 .Some(1), .None, .Some(3), .Some(99), .Some(-4), .Some(5), .Some(10)])
             let offsets = packed_offsets([0, 1, 2, 3, 6, 7, 7, 9, 10], large)
-            let valid = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([0xd8, 1]), 3, 6)?
+            let valid = arrow.NullBuffer.from_parts(arrow.Buffer.from_slice([0xd8, 1]), 3, 6)?
             let list = arrow.ListArray.from_parts(arrow.Field.new("item", .Int64, true), large,
                 move offsets, move values, move valid, 2, 6)?
             let batch = one_arrow_column(.List(move list))?
@@ -47,7 +47,7 @@ test "Arrow fixed-size binaries use the active window and preserve zero widths" 
         defer duckdb.Connection.close(move conn)
         let _ = conn.exec("CREATE TABLE bytes_table(v BLOB)")?
         let raw = arrow.Buffer.from_slice([1, 2, 3, 4, 0, 255, 6, 7, 8, 0, 9, 9])
-        let valid = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([0x58]), 3, 4)?
+        let valid = arrow.NullBuffer.from_parts(arrow.Buffer.from_slice([0x58]), 3, 4)?
         let fixed = arrow.FixedSizeBinaryArray.from_parts(2, move raw, move valid, 1, 4)?
         let batch = one_arrow_column(.FixedSizeBinary(move fixed))?
         let slice = arrow.RecordBatch.into_slice(move batch, 1, 3)?
@@ -75,7 +75,7 @@ test "Arrow fixed arrays ignore invalid dates hidden by parent nulls and slices"
             vals.push_u64_le(millis.to_u64())
         }
         let child = arrow.PrimitiveArray.from_parts(.Date64, arrow.Buffer.from_bytes(move vals), arrow.NullBuffer.none(12), 0, 12)?
-        let valid = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([0x60, 3]), 5, 5)?
+        let valid = arrow.NullBuffer.from_parts(arrow.Buffer.from_slice([0x60, 3]), 5, 5)?
         let fixed = arrow.FixedSizeListArray.from_parts(arrow.Field.new("", .Date64, false), 2,
             .Primitive(move child), move valid, 1, 5)?
         let batch = one_arrow_column(.FixedSizeList(move fixed))?
@@ -97,7 +97,7 @@ priv fn coded_records(kt: arrow.DictKeyType) -> arrow.RecordBatch fails { arrow.
         bytes.push_byte(n)
         bytes.resize(bytes.len() + kt.byte_width() - 1, 0)
     }
-    let mask = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([0xbc, 1]), 2, 7)?
+    let mask = arrow.NullBuffer.from_parts(arrow.Buffer.from_slice([0xbc, 1]), 2, 7)?
     let keys = arrow.PrimitiveArray.from_parts(kt.to_data_type(), arrow.Buffer.from_bytes(move bytes),
         move mask, 1, 7)?
     let fields: Vec<arrow.Field> = [
@@ -107,7 +107,7 @@ priv fn coded_records(kt: arrow.DictKeyType) -> arrow.RecordBatch fails { arrow.
         arrow.Field.new("nums", .List { item: std.Box.new(arrow.Field.new("item", .Int32, false)) }, true)
     ]
     let list = arrow.ListArray.from_parts(arrow.Field.new("item", .Int32, false), false,
-        packed_offsets([1, 3, 4, 5], false), arrow.Array.from_i32s([99, 1, 2, 999, 3]), arrow.NullBuffer.none(3), 0, 3)?
+        packed_offsets([1, 3, 4, 5], false), arrow.Array.from_slice<i32>([99, 1, 2, 999, 3]), arrow.NullBuffer.none(3), 0, 3)?
     let fixed = arrow.FixedSizeBinaryArray.from_parts(2, arrow.Buffer.from_slice([0, 255, 0, 0, 3, 4]),
         arrow.NullBuffer.none(3), 0, 3)?
     let columns: Vec<arrow.Array> = [
@@ -115,7 +115,7 @@ priv fn coded_records(kt: arrow.DictKeyType) -> arrow.RecordBatch fails { arrow.
         arrow.Array.from_str_options([.Some("déjà\0vu"), .Some("hidden"), .None])?,
         .FixedSizeBinary(move fixed), .List(move list)
     ]
-    let valid = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([5]), 0, 3)?
+    let valid = arrow.NullBuffer.from_parts(arrow.Buffer.from_slice([5]), 0, 3)?
     let values = arrow.StructArray.from_parts(move fields, move columns, move valid, 3)?
     let dictionary = arrow.DictionaryArray.from_parts(kt, true, move keys, .Struct(move values))?
     let batch = one_arrow_column(.Dictionary(move dictionary))?
@@ -161,13 +161,13 @@ test "nested Arrow batches stage several chunks before a single atomic insert" {
             numbers.push(i.to_i64())
             indexes.push((i % 3).to_i32())
         }
-        let child = arrow.Array.from_i32s(indexes.view_of())
+        let child = arrow.Array.from_slice<i32>(indexes.view_of())
         let .Primitive(keys) = move child else { fail arrow.Error.InvalidSchema }
         let lists = arrow.ListArray.from_parts(arrow.Field.new("item", .Int32, false), false,
-            packed_offsets([0, 0, 1, 3], false), arrow.Array.from_i32s([1, 2, 3]), arrow.NullBuffer.none(3), 0, 3)?
+            packed_offsets([0, 0, 1, 3], false), arrow.Array.from_slice<i32>([1, 2, 3]), arrow.NullBuffer.none(3), 0, 3)?
         let values = arrow.Array.Dictionary(arrow.DictionaryArray.from_parts(.Int32, false, move keys, .List(move lists))?)
         let schema = arrow.Schema.new([arrow.Field.new("v", values.data_type(), false), arrow.Field.new("id", .Int64, false)])
-        let batch = arrow.RecordBatch.new(move schema, [move values, arrow.Array.from_i64s(numbers.view_of())])?
+        let batch = arrow.RecordBatch.new(move schema, [move values, arrow.Array.from_slice<i64>(numbers.view_of())])?
         let slice = arrow.RecordBatch.into_slice(move batch, 5, 5000)?
         assert (try append(conn, "dest", slice)) is .Err(_)
         assert conn.scalar_i64("SELECT count(*) FROM dest")? == 1
@@ -224,7 +224,7 @@ test "Arrow dictionary gathers validate selected decimals and allow all-null key
             raw.push_u64_le(n.to_u64())
             raw.push_u64_le(if n < 0 { std.u64.MAX } else { 0u64 })
         }
-        let valid = arrow.NullBuffer.from_buffer(arrow.Buffer.from_slice([0xe0, 0]), 5, 4)?
+        let valid = arrow.NullBuffer.from_parts(arrow.Buffer.from_slice([0xe0, 0]), 5, 4)?
         let values = arrow.PrimitiveArray.from_parts(dt.clone(), arrow.Buffer.from_bytes(move raw), move valid, 1, 4)?
         let keys = arrow.PrimitiveArray.from_parts(.Int8, arrow.Buffer.from_slice([0, 2, 1, 3, 2]),
             arrow.NullBuffer.none(5), 0, 5)?
@@ -266,10 +266,10 @@ test "contiguous sliced Arrow structs and fixed arrays keep nested offsets acros
             items.push(-i.to_i32())
         }
         let pairs = arrow.Array.FixedSizeList(arrow.FixedSizeListArray.from_parts(
-            arrow.Field.new("item", .Int32, false), 2, arrow.Array.from_i32s(items.view_of()),
+            arrow.Field.new("item", .Int32, false), 2, arrow.Array.from_slice<i32>(items.view_of()),
             arrow.NullBuffer.none(n), 1, n)?)
         let fields: Vec<arrow.Field> = [arrow.Field.new("id", .Int64, false), arrow.Field.new("pair", pairs.data_type(), false)]
-        let records = arrow.StructArray.from_parts(move fields, [arrow.Array.from_i64s(ids.view_of()), move pairs],
+        let records = arrow.StructArray.from_parts(move fields, [arrow.Array.from_slice<i64>(ids.view_of()), move pairs],
             arrow.NullBuffer.none(n), n)?
         let batch = one_arrow_column(.Struct(move records))?
         let slice = arrow.RecordBatch.into_slice(move batch, 3, 4101)?
@@ -295,7 +295,7 @@ test "Arrow temporal diagnostics identify top-level columns and rows across nest
         }
         let p = arrow.PrimitiveArray.from_parts(.Date64, arrow.Buffer.from_bytes(move dates), arrow.NullBuffer.none(n), 0, n)?
         let ls = arrow.ListArray.from_parts(arrow.Field.new("item", .Int64, true), false,
-            arrow.Buffer.from_bytes(move off), arrow.Array.from_i64s([]), arrow.NullBuffer.none(n), 0, n)?
+            arrow.Buffer.from_bytes(move off), arrow.Array.from_slice<i64>([]), arrow.NullBuffer.none(n), 0, n)?
         let lhs = arrow.Array.List(move ls)
         let schema = arrow.Schema.new([arrow.Field.new("v", lhs.data_type(), true), arrow.Field.new("dt", .Date64, true)])
         let batch = arrow.RecordBatch.new(move schema, [move lhs, .Primitive(move p)])?

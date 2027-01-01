@@ -137,7 +137,7 @@ pub fn ColumnView.visit<T: std.Storable>(v: ColumnView, body: |ArrayView| -> T f
     let result: Result<T, duckdb.Error> = v.stream.with_buffers(v.path.view_of()) {
         valid: [u8], values: [u8], data: [u8] =>
         let nulls = if valid.len == 0 { arrow.NullView.none(valid, v.rows) } else {
-            arrow.NullView.from_slice(valid, 0, v.rows) catch {
+            arrow.NullView.from_parts(valid, 0, v.rows) catch {
                 _ => return Result<T, duckdb.Error>.Err(unsupported("invalid validity bitmap"))
             }
         }
